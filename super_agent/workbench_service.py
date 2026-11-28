@@ -36,9 +36,7 @@ import os
 import uuid
 from pathlib import Path
 
-from . import agent_config
-from . import agent_config_view
-from . import workbench_root
+from . import agent_config, agent_config_view, workbench_root
 
 #: What ``init`` creates, and what ``inspect`` reports on. Relative to the root.
 #: ``archive/issues`` is the #81 archive location; ``backups`` and ``trash`` are
@@ -89,11 +87,6 @@ def _result(operation: str, *, ok: bool = True, code: str = "ok",
             "warnings": list(warnings or [])}
 
 
-def _note(result: dict, message: str) -> dict:
-    result["warnings"].append(message)
-    return result
-
-
 # ------------------------------------------------------------------ inspect
 def inspect(root=None, *, env=None, inferred=None) -> dict:
     """What this deployment resolves to. Read-only; never raises for a bad root.
@@ -108,7 +101,9 @@ def inspect(root=None, *, env=None, inferred=None) -> dict:
         # name); the workbench above it is derived here, so the evidence check
         # happens in one place -- ``infer_from_runtime`` -- rather than twice.
         resolved, source = workbench_root.resolve_root(
-            root, env=env, inferred=workbench_root.infer_from_runtime(inferred))
+            root, env=env,
+            inferred=workbench_root.infer_from_runtime(
+                inferred, checkout=agent_config.CHECKOUT))
     except workbench_root.WorkbenchRootMissing as exc:
         return _result("inspect", ok=False, code="root_missing", errors=[str(exc)])
     warnings: list[str] = []
@@ -145,13 +140,13 @@ def inspect(root=None, *, env=None, inferred=None) -> dict:
         evidence["projects"] = len(_project_table(doc))
     else:
         warnings.append(f"{CONFIG_REL} 不存在：工作台未初始化，跑 init --root <path>")
-    evidence["token"] = _token_source(resolved, doc)
+    evidence["token"] = _token_source(resolved, doc, env)
     evidence["redacted"] = agent_config_view.describe_redacted(
         agent_config, doc=doc, config_path=cfg_path, root=resolved)
     return _result("inspect", evidence=evidence, warnings=warnings)
 
 
-def _token_source(root: Path, doc: dict | None = None) -> dict:
+def _token_source(root: Path, doc: dict | None = None, env=None) -> dict:
     """Which credential source is configured — the *source*, never the value.
 
     ``configured`` means "a value is reachable", checked without reading it into
@@ -164,7 +159,14 @@ def _token_source(root: Path, doc: dict | None = None) -> dict:
     ``auth/github.env`` while describing somebody else's workbench (measured).
     A relative path is resolved against the root; nothing is expanded against
     the process working directory.
+
+    ``env`` is honoured, ``{}`` included (QA 7245728744 P1-2): it used to reach
+    ``resolve_root`` only, so every ``inspect(..., env={})`` read the real
+    ``os.environ`` and the test isolation was fiction. ``{GITHUB_TOKEN: "x"}``
+    must report present and ``{}`` must report absent — that is what the
+    parameter means.
     """
+    environ = os.environ if env is None else env
     env_name, token_file = agent_config.token_source()
     if doc is not None:
         github = (doc.get("github") or {}) if isinstance(doc, dict) else {}
@@ -173,7 +175,7 @@ def _token_source(root: Path, doc: dict | None = None) -> dict:
     path = Path(token_file).expanduser() if token_file else root / "auth" / "github.env"
     if not path.is_absolute():
         path = root / path
-    present_env = bool((os.environ.get(env_name) or "").strip())
+    present_env = bool(str(environ.get(env_name) or "").strip())
     size = path.stat().st_size if path.is_file() else 0
     return {"env": env_name, "env_present": present_env,
             "file": str(path), "file_bytes": size,
@@ -241,7 +243,7 @@ def _candidate_revision(candidate: dict) -> str:
 
 
 # --------------------------------------------------------------------- init
-def init(root=None, *, env=None, force: bool = False) -> dict:
+def init(root=None, *, force: bool = False) -> dict:
     """Create the skeleton a fresh workbench needs. Never overwrites a file.
 
     Refuses a root that already holds a ``config/agent.json`` unless ``force``
@@ -255,15 +257,15 @@ def init(root=None, *, env=None, force: bool = False) -> dict:
     explicit = workbench_root.normalize(root)
     if not explicit:
         return _result("init", ok=False, code="root_required",
-                       errors=["init 需要一个空目录：--root <path>（"
-                               f"或先设 ${workbench_root.WORKBENCH_ENV}）"])
+                       errors=[("init 需要一个空目录：--root <path>（"
+                                f"或先设 ${workbench_root.WORKBENCH_ENV}）")])
     target = Path(explicit).resolve()
     cfg_path = target / CONFIG_REL
     if cfg_path.exists() and not force:
         return _result("init", ok=False, code="already_initialized",
                        evidence={"root": str(target), "config_path": str(cfg_path)},
-                       errors=[f"{cfg_path} 已存在：init 不覆盖已有配置"
-                               "（确要重建请加 --force）"])
+                       errors=[(f"{cfg_path} 已存在：init 不覆盖已有配置"
+                                "（确要重建请加 --force）")])
     created: list[str] = []
     try:
         for name in DIRS:
@@ -293,5 +295,14 @@ def init(root=None, *, env=None, force: bool = False) -> dict:
     return _result("init", evidence=evidence)
 
 
-__all__ = ["ALLOWLIST_FLOOR", "AGENT_FLOOR", "CONFIG_REL", "DIRS",
-           "ENGINE_FLOOR", "REQUIRED_DIRS", "init", "inspect", "validate"]
+__all__ = [
+    "AGENT_FLOOR",
+    "ALLOWLIST_FLOOR",
+    "CONFIG_REL",
+    "DIRS",
+    "ENGINE_FLOOR",
+    "REQUIRED_DIRS",
+    "init",
+    "inspect",
+    "validate",
+]

@@ -112,58 +112,6 @@ _CACHE: dict | None = None
 _CACHE_PATH: str | None = None
 
 
-def config_path_for(root=None, *, env=None) -> Path:
-    """The private file for a workbench ``root`` (``agent.json`` under it).
-
-    ``root`` is a *directory*; ``$SAFKC_AGENT_CONFIG`` still wins because it
-    names a file directly and that is a narrower statement than a directory.
-    Both unset leaves :func:`config_path`'s checkout-relative answer, which is
-    the fresh-clone shape and must stay working.
-    """
-    raw = _workbench_root.normalize(root)
-    if raw:
-        return Path(raw).resolve().joinpath(*CONFIG_REL)
-    return config_path()
-
-
-def root() -> tuple[Path, str]:
-    """``(workbench root, source)``: argument → ``$SAFKC_WORKBENCH`` → refusal.
-
-    The reverse inference is **not** attempted here: it needs a runtime root,
-    which only a caller with a ``cfg`` has. Callers that have one pass
-    ``inferred=`` to :func:`super_agent.workbench_root.resolve_root` themselves,
-    so the WARN it owes the operator is printed where the evidence was found.
-    """
-    return _workbench_root.resolve_root()
-
-
-def schema_problem(doc) -> str:
-    """Why ``doc`` cannot be declared ``schema_version`` :data:`SCHEMA_VERSION`.
-
-    ``""`` means fine. A missing key is fine too -- the version was introduced
-    after deployments already had a file, and refusing them would break every
-    upgrade. What is **not** fine is a *different* integer: that file was
-    written for other rules, and reading it under these is the "looks
-    configured, is not" failure this checkout keeps paying for.
-    """
-    if not isinstance(doc, dict):
-        return f"顶层应是 JSON 对象，实际是 {type(doc).__name__}"
-    declared = doc.get("schema_version")
-    if declared is None:
-        return ""
-    if isinstance(declared, bool) or not isinstance(declared, int):
-        return f"schema_version 应是整数，实际是 {declared!r}"
-    if declared != SCHEMA_VERSION:
-        return (f"schema_version={declared} 高于/低于本机支持的 {SCHEMA_VERSION}："
-                "这份配置是另一套规则写的，不能按当前规则解释")
-    return ""
-
-
-def revision_of(path) -> str:
-    """The file's revision, or ``""`` when the file does not exist."""
-    return _workbench_root.revision(path)
-
-
 def config_path() -> Path:
     """The private file this checkout would read: ``$SAFKC_AGENT_CONFIG`` or the
     untracked ``new_workbench/config/agent.json``."""
@@ -274,19 +222,40 @@ def allowlist_file() -> str:
     return path_rules.declared(get("github.allowlist_file"))
 
 
+def root() -> tuple[Path, str]:
+    """``(workbench root, source)``; the rule lives in ``workbench_root``."""
+    return _workbench_root.resolve_root()
+
+
+def anchor() -> Path:
+    """The directory a relative declared path resolves against."""
+    raw = _workbench_root.normalize(os.environ.get(WORKBENCH_ENV))
+    return _workbench_root.anchor(config_path(), root=raw or None)
+
+
+def schema_problem(doc) -> str:
+    """Why ``doc`` cannot be declared :data:`SCHEMA_VERSION`; ``""`` means fine."""
+    return _workbench_root.schema_problem(doc)
+
+
+def revision_of(path) -> str:
+    """The file's revision, or ``""`` when the file does not exist."""
+    return _workbench_root.revision(path)
+
+
 def state_dir() -> str:
-    """The declared session/state root anchored at this checkout (see #98)."""
-    return path_rules.anchored(get("paths.state_dir"), CHECKOUT)
+    """The declared session/state root, anchored at this deployment's root."""
+    return path_rules.anchored(get("paths.state_dir"), anchor())
 
 
 def engine_state_dir() -> str:
     """The engine/AT artifact root, independent of the session ledger root."""
-    return path_rules.anchored(get("paths.engine_state_dir"), CHECKOUT)
+    return path_rules.anchored(get("paths.engine_state_dir"), anchor())
 
 
 def project_env_dir() -> str:
-    """The declared project-environment directory, anchored at this checkout."""
-    return path_rules.anchored(get("paths.project_env_dir"), CHECKOUT)
+    """The declared project-environment directory, anchored the same way."""
+    return path_rules.anchored(get("paths.project_env_dir"), anchor())
 
 
 def sessions_dir() -> str:
@@ -386,6 +355,22 @@ def overrides() -> dict:
     return _view.overrides(sys.modules[__name__])
 
 
+def runtime_root_hint() -> str:
+    """Where this deployment's runtime root would be — for the reverse inference.
+
+    Same answer ``overrides()`` gives the engine (declared root, else
+    ``config.DEFAULTS.state_dir`` under this checkout), computed without building
+    a full cfg. It is a *hint*: the caller still has to find real evidence there,
+    and a root with no ``events.jsonl`` is refused by the inference.
+    """
+    from . import config as config_mod
+
+    declared = state_dir()
+    if declared:
+        return declared
+    return str((CHECKOUT / str(config_mod.DEFAULTS.get("state_dir") or "data")).resolve())
+
+
 def describe() -> dict:
     """A printable summary for ``doctor``-style checks; never a secret."""
     return _view.describe(sys.modules[__name__])
@@ -404,16 +389,16 @@ def _reset_cache() -> None:
 
 
 __all__ = [
-    "AgentConfigError", "ENV", "DEFAULTS", "SCHEMA_VERSION", "WORKBENCH_ENV",
+    "AgentConfigError", "ENV", "DEFAULTS", "SCHEMA_VERSION", "WORKBENCH_ENV", "anchor",
     "WorkbenchRootMissing",
     "allowlist_file", "autostart_tasks",
     "charter_map", "charter_project_prefixes", "charter_root", "config_path",
-    "config_path_for",
     "lwa_root",
     "describe", "describe_redacted", "dispatch_console", "engine_state_dir", "get",
     "load", "model_profiles_file",
     "overrides", "project_env_dir", "projects", "projects_file", "quota_config",
-    "quota_cores_dir", "revision_of", "role_prefixes", "root", "schema_problem",
+    "quota_cores_dir", "revision_of", "role_prefixes", "root", "runtime_root_hint",
+    "schema_problem",
     "sessions_dir", "state_dir",
     "token_source",
 ]

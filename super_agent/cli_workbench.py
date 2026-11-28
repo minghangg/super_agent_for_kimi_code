@@ -1,0 +1,128 @@
+"""Rendering for the workbench commands: ``cli init`` / ``cli inspect``.
+
+Why this module exists (#81 里程碑 1, QA 7245728744 P1-4)
+-------------------------------------------------------
+``cli.py`` owed a 5 % reduction and had to gain two commands. Keeping the
+rendering there made the file grow, which is the failure mode the line rule
+exists to catch. The split is real, not cosmetic: these two functions do nothing
+but turn a service result into text and an exit code, and they touch no engine,
+no store and no argument parser.
+
+Exit codes are a contract a script depends on, so they are defined once here:
+
+* ``inspect``: 0 resolved, 1 resolved with warnings, 2 nothing resolved;
+* ``init``: 0 written, 1 refused or failed.
+
+Both mirror ``doctor``'s 0/1/2 split, so one habit covers all three.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def render_inspect(out: dict, *, as_json: bool = False) -> int:
+    """Print one ``inspect`` result and return its exit code."""
+    if as_json:
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2, default=str) + "\n")
+        if not out["ok"]:
+            return 2
+        return 1 if out["warnings"] else 0
+    for line in out["errors"]:
+        print(f"inspect: {line}", file=sys.stderr)
+    if not out["ok"]:
+        return 2
+    ev = out["evidence"]
+    print(f"workbench  root={ev['root']} source={ev['root_source']}")
+    print(f"config     {ev['config_path']} exists={ev['config_exists']} "
+          f"revision={ev['revision'] or '-'} schema={ev['schema_version']}")
+    missing = [k for k, v in ev["dirs"].items() if not v]
+    print(f"dirs       present={sum(1 for v in ev['dirs'].values() if v)}"
+          f"/{len(ev['dirs'])}" + (f" missing={','.join(missing)}" if missing else ""))
+    token = ev["token"]
+    print(f"token      env={token['env']} env_present={token['env_present']} "
+          f"file={token['file']} bytes={token['file_bytes']} "
+          f"configured={token['configured']}")
+    for warn in out["warnings"]:
+        print(f"WARN {warn}", file=sys.stderr)
+    return 1 if out["warnings"] else 0
+
+
+def render_init(out: dict, *, as_json: bool = False) -> int:
+    """Print one ``init`` result and return its exit code."""
+    if as_json:
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2, default=str) + "\n")
+        return 0 if out["ok"] else 1
+    for line in out["errors"]:
+        print(f"init: {line}", file=sys.stderr)
+    if not out["ok"]:
+        return 1
+    ev = out["evidence"]
+    print(f"initialized {ev['root']}  created={len(ev['created'])} entries")
+    for name in ev["created"]:
+        print(f"  + {name}")
+    print(f"next: 设 $SAFKC_WORKBENCH={ev['root']}，再跑 doctor 核对")
+    return 0
+
+
+def doctor_project_view(project, config_file, overrides, resolve_path) -> int:
+    """``doctor --project``: one project's environment document (ISS-101).
+
+    Moved out of ``cli.cmd_doctor`` (#81 里程碑 1). It returns before any engine
+    exists, so it works with no bus, no source and no network -- the file is the
+    whole answer -- which makes it a rendering subject, not a command subject.
+
+    ``resolve_path`` is passed in rather than imported so the one path rule stays
+    in ``cli`` where it already lived; a second copy here would be the split the
+    QA charter forbids.
+    """
+    from . import agent_config, cli_report
+    from . import config as config_mod
+
+    cfg = config_mod.load(config_file, overrides)
+    raw = str((cfg.get("paths") or {}).get("project_env_dir") or "").strip()
+    # A ``--config`` file is the layer the operator typed **this run**, so it
+    # outranks the private file. The loader merges overrides last (right for the
+    # engine: the private file is the deployment's answer), so for this one view
+    # the file is re-read on top. Without this an explicit ``--config`` silently
+    # answered from agent.json -- measured: rc=1 "unregistered" against a
+    # directory nobody named.
+    origin = ""
+    if config_file:
+        resolved = Path(os.path.expanduser(str(config_file))).resolve()
+        declared = str((config_mod._read_json(resolved).get("paths") or {})
+                        .get("project_env_dir") or "").strip()
+        if declared:
+            raw = declared
+        origin = str(resolved)
+    else:
+        origin = str(agent_config.config_path())
+    return cli_report.doctor_project(project, resolve_path(raw), origin)
+
+
+def workbench_line() -> list[str]:
+    """The ``doctor`` workbench line, plus a WARN per missing required directory.
+
+    A root that cannot be resolved produces the refusal text instead of a guessed
+    path: the rule exists because a wrong root is worse than no answer.
+    """
+    from . import workbench_root, workbench_service
+
+    try:
+        root, source = workbench_root.resolve_root(None)
+    except workbench_root.WorkbenchRootMissing as exc:
+        return [f"workbench unresolved ({exc})"]
+    # ``data``/``state``/``trash`` are the layout the重设计 §2 names; deriving
+    # them from the root keeps one spelling of each.
+    lines = [(f"workbench root={root} source={source} "
+              f"data={root / 'data'} state={root / 'state'} trash={root / 'trash'}")]
+    for name in workbench_service.REQUIRED_DIRS:
+        if not (root / name).is_dir():
+            lines.append(f"WARN workbench 缺目录 {name}/：内容缺＝没装好")
+    return lines
+
+
+__all__ = ["doctor_project_view", "render_init", "render_inspect",
+           "workbench_line"]

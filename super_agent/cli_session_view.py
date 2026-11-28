@@ -92,7 +92,8 @@ def live_sids(live_file: str | None) -> set[str]:
     argv = configured or [sys.executable, "-m", "super_agent.console", "list"]
     if configured:
         argv = argv + ["list"]
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, cwd=str(checkout))
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                          cwd=str(checkout), check=False)
     if done.returncode != 0:
         raise RuntimeError(
             (done.stderr or done.stdout or "console list failed").strip()[:200])

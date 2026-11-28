@@ -241,7 +241,7 @@ class Validate(_Temp):
 class Init(_Temp):
     def test_creates_the_layout(self):
         target = self.root / "fresh"
-        out = workbench_service.init(str(target), env={})
+        out = workbench_service.init(str(target))
         self.assertTrue(out["ok"])
         for name in workbench_service.DIRS:
             self.assertTrue((target / name).is_dir(), name)
@@ -249,37 +249,37 @@ class Init(_Temp):
 
     def test_does_not_nest_a_second_workbench(self):
         target = self.root / "fresh"
-        workbench_service.init(str(target), env={})
+        workbench_service.init(str(target))
         self.assertFalse((target / "new_workbench").exists())
 
     def test_the_generated_engine_floor_holds_the_hold_label(self):
         target = self.root / "fresh"
-        workbench_service.init(str(target), env={})
+        workbench_service.init(str(target))
         engine = json.loads((target / "engine.json").read_text(encoding="utf-8"))
         self.assertIn("stage:on-hold", engine["github"]["on_hold_labels"])
 
     def test_refuses_to_overwrite(self):
         target = self.root / "fresh"
-        first = workbench_service.init(str(target), env={})
+        first = workbench_service.init(str(target))
         self.assertTrue(first["ok"])
-        again = workbench_service.init(str(target), env={})
+        again = workbench_service.init(str(target))
         self.assertFalse(again["ok"])
         self.assertEqual(again["code"], "already_initialized")
 
     def test_force_rebuilds(self):
         target = self.root / "fresh"
-        workbench_service.init(str(target), env={})
-        out = workbench_service.init(str(target), env={}, force=True)
+        workbench_service.init(str(target))
+        out = workbench_service.init(str(target), force=True)
         self.assertTrue(out["ok"])
 
     def test_a_root_is_required(self):
-        out = workbench_service.init(None, env={})
+        out = workbench_service.init(None)
         self.assertFalse(out["ok"])
         self.assertEqual(out["code"], "root_required")
 
     def test_writes_only_inside_the_root(self):
         target = self.root / "fresh"
-        workbench_service.init(str(target), env={})
+        workbench_service.init(str(target))
         created = list(target.rglob("*"))
         self.assertTrue(created)
         outside = [p for p in self.root.iterdir() if p != target]
@@ -287,7 +287,7 @@ class Init(_Temp):
 
     def test_init_then_inspect_round_trips(self):
         target = self.root / "fresh"
-        workbench_service.init(str(target), env={})
+        workbench_service.init(str(target))
         out = workbench_service.inspect(str(target), env={})
         self.assertTrue(out["ok"])
         self.assertTrue(out["evidence"]["config_exists"])

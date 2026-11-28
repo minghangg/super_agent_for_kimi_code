@@ -33,6 +33,11 @@ from pathlib import Path
 
 from .config import ConfigError
 
+#: This package's parent directory. Recomputed here rather than imported from
+#: ``agent_config`` (which imports *this* module): a cycle for one path is the
+#: kind of coupling that later turns into an import-order bug.
+CHECKOUT = Path(__file__).resolve().parents[1]
+
 #: ``$SAFKC_WORKBENCH``: the private workbench directory.
 WORKBENCH_ENV = "SAFKC_WORKBENCH"
 
@@ -75,12 +80,20 @@ def has_markers(candidate: Path) -> bool:
     return any((candidate / marker).exists() for marker in WORKBENCH_MARKERS)
 
 
-def infer_from_runtime(session_root) -> Path | None:
+def infer_from_runtime(session_root, *, checkout=None) -> Path | None:
     """The workbench above a runtime root, or ``None`` when the evidence is thin.
 
     Evidence required: ``<session_root>/events.jsonl`` is a real file **and**
     the candidate carries a workbench marker. Both are checked against the
     filesystem, so a directory that merely has a familiar name is not enough.
+
+    ``checkout`` is this package's own directory and is **never** accepted as the
+    answer. Its ``data/`` holds an ``events.jsonl`` whenever the engine ran from
+    here, and its ``config/allowlist.json`` is a marker, so without this guard
+    the inference answers "the safkc checkout is a workbench" — measured: a bare
+    ``inspect`` in the checkout reported ``source=inferred`` pointing at the
+    repository itself, and every path below it would then resolve into a source
+    tree that is not a deployment.
 
     The candidate is tried as itself first (a workbench whose runtime root is
     the workbench), then as its parent (``<wb>/data``). Order matters: taking
@@ -92,9 +105,14 @@ def infer_from_runtime(session_root) -> Path | None:
     root = Path(session_root)
     if not (root / "events.jsonl").is_file():
         return None
+    refused = Path(checkout).resolve() if checkout is not None else None
     for candidate in (root, root.parent):
-        if has_markers(candidate):
-            return candidate.resolve()
+        if not has_markers(candidate):
+            continue
+        resolved = candidate.resolve()
+        if refused is not None and resolved == refused:
+            continue
+        return resolved
     return None
 
 
@@ -143,7 +161,71 @@ def revision(path) -> str:
     return hashlib.sha256(raw).hexdigest()[:REVISION_CHARS]
 
 
+def config_root(config_path) -> Path | None:
+    """The workbench root a private file belongs to, or ``None`` when unclear.
+
+    The one structural rule: a workbench keeps its private file at
+    ``<root>/config/agent.json`` (:data:`CONFIG_REL`). So the grandparent of a
+    path ending in that shape **is** the root — the same answer for the checkout's
+    default ``new_workbench/config/agent.json`` and for a root ``init`` built.
+
+    Checked by shape, not by directory name near the cwd: a file at
+    ``<tmp>/agent.json`` has no root to point at, and answering "its parent" for
+    it would anchor a deployment's state dir at an arbitrary temp directory.
+    """
+    if not config_path:
+        return None
+    path = Path(config_path)
+    if tuple(path.parts[-len(CONFIG_REL):]) != CONFIG_REL:
+        return None
+    return path.parents[len(CONFIG_REL) - 1]
+
+
+def schema_problem(doc) -> str:
+    """Why ``doc`` cannot be declared :data:`SCHEMA_VERSION`; ``""`` means fine.
+
+    A missing key is fine: the version was introduced after deployments already
+    had a file, and refusing them would break every upgrade. A *different*
+    integer is not: that file was written for other rules, and reading it under
+    these is the "looks configured, is not" failure this repository keeps paying
+    for.
+    """
+    if not isinstance(doc, dict):
+        return f"顶层应是 JSON 对象，实际是 {type(doc).__name__}"
+    declared = doc.get("schema_version")
+    if declared is None:
+        return ""
+    if isinstance(declared, bool) or not isinstance(declared, int):
+        return f"schema_version 应是整数，实际是 {declared!r}"
+    if declared != SCHEMA_VERSION:
+        return (f"schema_version={declared} 高于/低于本机支持的 {SCHEMA_VERSION}："
+                "这份配置是另一套规则写的，不能按当前规则解释")
+    return ""
+
+
+def anchor(config_path=None, *, root=None) -> Path:
+    """The directory a **relative** declared path resolves against.
+
+    Ordered: an explicit workbench root, then the root the private file belongs
+    to, then — when the file says nothing about a root — this package's checkout,
+    which is the pre-#81 answer every existing deployment relies on.
+
+    This is the join that was missing (QA 7245728744 P0-1): the root rule lived
+    in one module and the anchoring in another, so ``init`` wrote ``"data"`` into
+    a fresh workbench and the loader resolved it against *this* checkout. A
+    generated workbench wrote its runtime into the safkc repository, which is the
+    "two sources of truth" failure #81 exists to remove, one layer down.
+    """
+    if root is not None:
+        return Path(root)
+    derived = config_root(config_path)
+    if derived is not None:
+        return derived
+    return CHECKOUT
+
+
 __all__ = [
-    "REVISION_CHARS", "SCHEMA_VERSION", "WORKBENCH_ENV", "WorkbenchRootMissing",
-    "has_markers", "infer_from_runtime", "normalize", "resolve_root", "revision",
+    "CONFIG_REL", "REVISION_CHARS", "SCHEMA_VERSION", "WORKBENCH_ENV",
+    "WorkbenchRootMissing", "anchor", "config_root", "has_markers",
+    "infer_from_runtime", "normalize", "resolve_root", "revision", "schema_problem",
 ]
