@@ -501,6 +501,26 @@ def cmd_inspect(args) -> int:
     return cli_workbench.render_inspect(out, as_json=bool(getattr(args, "json", False)))
 
 
+def cmd_backup(args) -> int:
+    """``backup``: snapshot a workbench; rendering lives in ``cli_workbench``."""
+    from . import workbench_service
+
+    out = workbench_service.backup_create(
+        getattr(args, "root", None),
+        out=getattr(args, "out", None),
+        mode=getattr(args, "backup_mode", None) or "auto")
+    return cli_workbench.render_backup(out, as_json=bool(getattr(args, "json", False)))
+
+
+def cmd_backup_verify(args) -> int:
+    """``backup-verify``: check one package before trusting it."""
+    from . import workbench_service
+
+    out = workbench_service.backup_verify(getattr(args, "package", None))
+    return cli_workbench.render_backup_verify(
+        out, as_json=bool(getattr(args, "json", False)))
+
+
 def cmd_unblock(args) -> int:
     """``blocked -> working`` for one assignment, with the reason recorded.
 

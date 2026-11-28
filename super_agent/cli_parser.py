@@ -92,6 +92,33 @@ def build_parser() -> argparse.ArgumentParser:
                            help="machine-readable result (the shape the UI reads)")
     p_inspect.set_defaults(func=cli.cmd_inspect)
 
+    p_backup = sub.add_parser(
+        "backup", help="snapshot a workbench into a verifiable package")
+    cli_options.add_common(p_backup, suppress=True)
+    p_backup.add_argument("--root", default=None,
+                          help="workbench directory (default: $SAFKC_WORKBENCH, "
+                               "then the events.jsonl reverse inference)")
+    p_backup.add_argument("--out", default=None,
+                          help="where to write the package (default: <root>/backups)")
+    # ``--mode`` is already the engine's observe/assist switch on every command,
+    # so the backup one gets its own spelling rather than overloading it.
+    p_backup.add_argument("--backup-mode", choices=["auto", "full", "config_only"],
+                          default="auto",
+                          help="auto (default) falls back to config_only while an "
+                               "engine is live; full refuses instead")
+    p_backup.add_argument("--json", action="store_true",
+                          help="machine-readable result")
+    p_backup.set_defaults(func=cli.cmd_backup)
+
+    p_bverify = sub.add_parser(
+        "backup-verify", help="check a backup package: structure, hashes, schema")
+    cli_options.add_common(p_bverify, suppress=True)
+    p_bverify.add_argument("--package", default=None, required=False,
+                           help="the package directory a backup wrote")
+    p_bverify.add_argument("--json", action="store_true",
+                           help="machine-readable result")
+    p_bverify.set_defaults(func=cli.cmd_backup_verify)
+
     p_unblock = sub.add_parser("unblock", help="move one blocked assignment back to working")
     cli_options.add_common(p_unblock, suppress=True)
     cli_options.index_options(p_unblock, suppress=True)
@@ -208,8 +235,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_recycle.set_defaults(func=cli.cmd_recycle)
 
     for sub_parser in (p_once, p_run, p_status, p_doctor, p_init, p_inspect,
-                       p_unblock, p_resolve, p_replay, p_resume, p_rec, p_brief,
-                       p_ctx, p_rep):
+                       p_backup, p_bverify, p_unblock, p_resolve, p_replay,
+                       p_resume, p_rec, p_brief, p_ctx, p_rep):
         sub_parser.set_defaults(_has_common=True)
 
     return parser

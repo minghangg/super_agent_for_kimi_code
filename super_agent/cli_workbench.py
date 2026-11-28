@@ -124,5 +124,55 @@ def workbench_line() -> list[str]:
     return lines
 
 
-__all__ = ["doctor_project_view", "render_init", "render_inspect",
-           "workbench_line"]
+def render_backup(out: dict, *, as_json: bool = False) -> int:
+    """Print one ``backup_create`` result and return its exit code.
+
+    ``config_only`` is a qualified success, so it exits 0 like a full backup but
+    says so in the first line: a script that treats "0" as "complete" would
+    otherwise migrate from a package that never held the runtime state.
+    """
+    if as_json:
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2, default=str) + "\n")
+        return 0 if out["ok"] else 1
+    for line in out["errors"]:
+        print(f"backup: {line}", file=sys.stderr)
+    if not out["ok"]:
+        return 1
+    ev = out["evidence"]
+    print(f"backup {ev['mode']} {ev['package']}")
+    print(f"  files={ev['counts']['files']} bytes={ev['counts']['bytes']} "
+          f"excluded={ev['excluded']} operation={out['operation_id']}"
+          f" code={out['code']}")
+    for rule, count in sorted((ev.get("excluded_reasons") or {}).items()):
+        print(f"  - excluded[{rule}]={count}")
+    for warn in out["warnings"]:
+        print(f"WARN {warn}", file=sys.stderr)
+    return 0
+
+
+def render_backup_verify(out: dict, *, as_json: bool = False) -> int:
+    """Print one ``backup_verify`` result and return its exit code.
+
+    Exit 1 for every failure, with each reason on its own ``verify:`` line: the
+    operator needs the file it names, not a summary of how many were wrong.
+    """
+    if as_json:
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2, default=str) + "\n")
+        return 0 if out["ok"] else 1
+    for line in out["errors"]:
+        print(f"verify: {line}", file=sys.stderr)
+    if not out["ok"]:
+        print(f"verify FAILED {out['code']} errors={len(out['errors'])}",
+              file=sys.stderr)
+        return 1
+    ev = out["evidence"]
+    print(f"verify ok {ev['package']}")
+    print(f"  checked={ev['checked']} mode={ev['mode']} "
+          f"schema={ev['schema_version']} operation={ev.get('operation_id')}")
+    for warn in out["warnings"]:
+        print(f"WARN {warn}", file=sys.stderr)
+    return 0
+
+
+__all__ = ["doctor_project_view", "render_backup", "render_backup_verify",
+           "render_init", "render_inspect", "workbench_line"]

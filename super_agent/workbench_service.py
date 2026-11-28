@@ -33,10 +33,10 @@ from __future__ import annotations
 
 import json
 import os
-import uuid
 from pathlib import Path
 
-from . import agent_config, agent_config_view, workbench_layout, workbench_root
+from . import (agent_config, agent_config_view, workbench_backup,
+               workbench_layout, workbench_result, workbench_root)
 
 #: The layout and the floor documents live in :mod:`super_agent.workbench_layout`
 #: (QA 7246069904 P1-3): a writer's subject, not a reader's. Re-exported so the
@@ -45,13 +45,10 @@ DIRS = workbench_layout.DIRS
 REQUIRED_DIRS = workbench_layout.REQUIRED_DIRS
 CONFIG_REL = workbench_layout.CONFIG_REL
 
-def _result(operation: str, *, ok: bool = True, code: str = "ok",
-            evidence=None, errors=None, warnings=None) -> dict:
-    """One answer, in the one shape every caller may rely on."""
-    return {"ok": bool(ok), "code": code, "operation": operation,
-            "operation_id": uuid.uuid4().hex[:12],
-            "evidence": evidence or {}, "errors": list(errors or []),
-            "warnings": list(warnings or [])}
+#: The answer shape has one definition, in :mod:`super_agent.workbench_result`
+#: (里程碑 2a): backup needs it too, and this module imports the backup writer,
+#: so the factory cannot keep living here without a cycle.
+_result = workbench_result.result
 
 
 # ------------------------------------------------------------------ inspect
@@ -248,4 +245,14 @@ def init(root=None, *, force: bool = False) -> dict:
     return _result("init", evidence=evidence)
 
 
-__all__ = ["CONFIG_REL", "DIRS", "REQUIRED_DIRS", "init", "inspect", "validate"]
+# ------------------------------------------------------------------- backup
+#: ``backup_create``/``backup_verify`` are re-exported from
+#: :mod:`super_agent.workbench_backup`: the重设计 keeps them in *this* service so
+#: a page and a command cannot disagree, and the file that grows with each new
+#: backup feature is that one, not this facade (#81 里程碑 2a, §3.1).
+backup_create = workbench_backup.backup_create
+backup_verify = workbench_backup.backup_verify
+
+
+__all__ = ["CONFIG_REL", "DIRS", "REQUIRED_DIRS", "backup_create",
+           "backup_verify", "init", "inspect", "validate"]
