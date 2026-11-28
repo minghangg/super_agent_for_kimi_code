@@ -444,9 +444,10 @@ def build_brief(cfg: dict, store, *, target: str = "supervisor",
         store, index=index, index_error=index_error,
         tz=str(cfg.get("display_tz") or timefmt.DEFAULT_TZ))
 
+    tz = str(cfg.get("display_tz") or timefmt.DEFAULT_TZ)
     header = [f"# brief target={target}"
               + (f" project={project}" if project else "")
-              + f" at={_now()}",
+              + f" at={timefmt.local(_now(), tz)}",
               f"# state={store.root}  limits={limits.lines}行/{limits.bytes}B"]
     if target == "pm":
         header.append(f"# 本项目：{project or '(未指定)'}；其他项目的条目已过滤")
