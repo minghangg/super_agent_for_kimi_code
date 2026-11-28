@@ -1,4 +1,4 @@
-"""Shape-matching anchor cases (#81 M1 第三轮, supervisor 裁决 甲案).
+"""Shape-matching anchor cases (#81 里程碑 1 第三轮, 裁决 cid 7246143715).
 
 Why this file exists
 -------------------
