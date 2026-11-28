@@ -89,7 +89,7 @@ _SECRET_SHAPES = (
     ("env_assignment", re.compile(
         r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*"
         r"(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|_KEY)\s*=\s*[^\s\"']{8,}\s*$",
-        re.M)),
+        re.MULTILINE)),
     ("github_token", re.compile(
         r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
     ("inline_bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{20,}")),
@@ -158,13 +158,21 @@ def scan_file(path: Path) -> str:
     return scan_text(text)
 
 
-def walk(root, *, mode: str = "full") -> tuple[list[str], list[tuple[str, str]]]:
-    """``(included, excluded)`` relative ``/``-joined paths under ``root``.
+def walk(root, *, mode: str = "full") -> tuple[list[str], list[str],
+                                               list[tuple[str, str]]]:
+    """``(included, directories, excluded)`` relative ``/``-joined paths.
 
     ``excluded`` carries ``(path, rule)`` for every skipped file and directory so
     the manifest can say why a file the operator expects is not in the package.
     A directory is recorded once, at the point the walk declines to enter it: a
     per-file entry for ``trash/`` would fill the manifest with noise.
+
+    ``directories`` is every **empty** directory inside the packed scope (QA
+    7246921728 P1-1). Without it, ``data/`` and ``handoff/`` on a fresh workbench
+    vanished from the package silently — ``files/`` held only ``config/agent.json``
+    and ``verify`` said ``ok``, so restoring it produced a tree that ``inspect``
+    reports as "内容缺＝没装好". A file list cannot express an empty directory, so
+    the manifest needs a second list rather than a convention.
 
     Deterministic order (sorted) because two runs over an unchanged tree must
     produce the same manifest — that is what makes `verify` after a restore a
@@ -174,6 +182,7 @@ def walk(root, *, mode: str = "full") -> tuple[list[str], list[tuple[str, str]]]
     tops = CONFIG_TOP if mode == "config_only" else FULL_TOP
     files = {rel.split("/", 1)[0] for rel in ARCHIVE_INDEX}
     included: list[str] = []
+    directories: list[str] = []
     excluded: list[tuple[str, str]] = []
     # Every top-level entry is considered, not just the ones in ``tops``: a
     # credential directory that was never a candidate still has to appear in the
@@ -187,18 +196,19 @@ def walk(root, *, mode: str = "full") -> tuple[list[str], list[tuple[str, str]]]
                 excluded.append((name + "/", rule))
                 continue
             if name in tops:
-                _walk_tree(base, child, included, excluded)
+                _walk_tree(base, child, included, directories, excluded)
             else:
                 excluded.append((name + "/", "outside_scope"))
         elif name in tops or name in files:
             _consider(base, child, included, excluded)
     included.sort()
+    directories.sort()
     excluded.sort()
-    return included, excluded
+    return included, directories, excluded
 
 
 def _walk_tree(base: Path, directory: Path, included: list[str],
-               excluded: list[tuple[str, str]]) -> None:
+               directories: list[str], excluded: list[tuple[str, str]]) -> None:
     for child in sorted(directory.iterdir(), key=lambda p: p.name):
         rel = child.relative_to(base).as_posix()
         if child.is_dir():
@@ -206,9 +216,11 @@ def _walk_tree(base: Path, directory: Path, included: list[str],
             if rule:
                 excluded.append((rel + "/", rule))
                 continue
-            _walk_tree(base, child, included, excluded)
+            _walk_tree(base, child, included, directories, excluded)
         elif child.is_file():
             _consider(base, child, included, excluded)
+    if not any(directory.iterdir()):
+        directories.append(directory.relative_to(base).as_posix())
 
 
 def _consider(base: Path, path: Path, included: list[str],

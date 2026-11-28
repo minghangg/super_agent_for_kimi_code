@@ -28,8 +28,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .workbench_backup_create import (FORMAT_VERSION, MANIFEST_NAME,
-                                      PAYLOAD_DIR, sha256_file)
+from .workbench_backup_create import (
+    FORMAT_VERSION,
+    MANIFEST_NAME,
+    PAYLOAD_DIR,
+    sha256_file,
+)
+from .workbench_backup_paths import escape_reason, normalize
 from .workbench_backup_plan import scan_file
 from .workbench_result import result
 
@@ -62,8 +67,8 @@ def verify(path) -> dict:
                       errors=[f"{manifest_path} 读不出：{type(exc).__name__}: {exc}"])
     if not isinstance(manifest, dict):
         return result("backup_verify", ok=False, code="manifest_invalid",
-                      errors=[f"{manifest_path} 顶层应是 JSON 对象，"
-                              f"实际是 {type(manifest).__name__}"])
+                      errors=[(f"{manifest_path} 顶层应是 JSON 对象，"
+                               f"实际是 {type(manifest).__name__}")])
     missing = [key for key in REQUIRED_KEYS if key not in manifest]
     if missing:
         return result("backup_verify", ok=False, code="manifest_incomplete",
@@ -89,9 +94,16 @@ def verify(path) -> dict:
     for rel in sorted({rel for rel in rels if rels.count(rel) > 1}):
         errors.append(f"{rel}：清单里重复登记")
 
-
     payload = pkg / PAYLOAD_DIR
     for rel, entry in sorted(listed.items()):
+        reason = escape_reason(rel)
+        if reason:
+            # A manifest entry is not a member because it is listed; it is a
+            # member because it lives inside ``files/``. Verified against the
+            # *entry* so ``files/../../x`` is refused before any path is joined
+            # (QA 7246921728 P0: it used to pass, checked+1, errors=[]).
+            errors.append(f"{rel}：清单路径{reason}，拒绝")
+            continue
         target = payload / rel
         if not target.is_file():
             errors.append(f"{rel}：清单登记了但包里没有")
@@ -115,18 +127,54 @@ def verify(path) -> dict:
         errors.append("manifest 自称含凭据（contains_credentials=true）："
                       "这样的包不应被产出，也不应被恢复")
 
+    errors.extend(_directory_errors(payload, manifest))
     unlisted = _unlisted(payload, set(listed))
     errors.extend(f"{rel}：包里有但清单未登记" for rel in unlisted)
 
     code = "ok" if not errors else "verify_failed"
-    if errors and len(errors) == 1 and "未登记" in errors[0]:
-        code = "unlisted_file"
+    if len(errors) == 1:
+        if "未登记" in errors[0]:
+            code = "unlisted_file"
+        elif "清单路径" in errors[0]:
+            code = "path_escape"
     return result("backup_verify", ok=not errors, code=code, evidence=evidence,
                   errors=errors, warnings=warnings)
 
 
+def _directory_errors(payload: Path, manifest: dict) -> list[str]:
+    """Problems with the manifest's ``directories`` list (QA P1-1).
+
+    Two directions, the same as files: a declared directory that is absent from
+    the package, and a traversal-shaped declaration. An *unlisted* directory is
+    not an error here — a parent directory is created implicitly by the files
+    inside it, and refusing that would fail every ordinary package.
+    """
+    errors: list[str] = []
+    rows = manifest.get("directories")
+    if not isinstance(rows, list):
+        # Written before this field existed. Say so rather than passing: the
+        # package is readable, but it cannot rebuild empty directories, and a
+        # silent pass is what 2b would then act on.
+        return ["manifest 没有 directories 段：这份包无法重建空目录（旧格式）"]
+    for raw in rows:
+        rel = str(raw or "")
+        reason = escape_reason(rel)
+        if reason:
+            errors.append(f"{rel}：目录路径{reason}，拒绝")
+            continue
+        if not (payload / rel).is_dir():
+            errors.append(f"{rel}：清单登记了目录但包里没有")
+    return errors
+
+
 def _listed(manifest: dict) -> dict | None:
-    """``rel -> entry``; ``None`` when ``files`` is not a list of objects."""
+    """``rel -> entry``, normalised to ``/``; ``None`` when unreadable.
+
+    Traversal entries are **kept** here and rejected by the caller: dropping them
+    would make the "manifest declares it, package has it" comparison blind to
+    exactly the entries that matter, and an error that names the entry is the
+    only kind an operator can act on.
+    """
     rows = manifest.get("files")
     if not isinstance(rows, list):
         return None
@@ -134,7 +182,7 @@ def _listed(manifest: dict) -> dict | None:
     for row in rows:
         if not isinstance(row, dict):
             return None
-        rel = str(row.get("path") or "").replace("\\", "/").strip()
+        rel = normalize(row.get("path"))
         if not rel:
             return None
         out.setdefault(rel, row)

@@ -117,7 +117,7 @@ def create(root, *, out=None, mode: str = "auto",
         return result("backup_create", ok=False, code="bad_mode",
                       errors=[f"mode 只能是 auto/full/config_only，实际 {mode!r}"])
 
-    included, excluded = walk(base, mode=mode)
+    included, directories, excluded = walk(base, mode=mode)
     if not included and mode == "full":
         return result("backup_create", ok=False, code="nothing_to_back_up",
                       evidence={"root": str(base), "excluded": _pairs(excluded)},
@@ -135,6 +135,10 @@ def create(root, *, out=None, mode: str = "auto",
         return result("backup_create", ok=False, code="write_failed",
                       evidence={"root": str(base), "target": str(final)},
                       errors=[f"写备份包失败（{stage}）：{type(exc).__name__}: {exc}"])
+    for rel in directories:
+        # A directory the source had empty. ``files/`` cannot express it, so it
+        # is materialised here rather than left to the restore step (QA P1-1).
+        (stage / PAYLOAD_DIR / rel).mkdir(parents=True, exist_ok=True)
     manifest = {
         "format_version": FORMAT_VERSION,
         "operation_id": op_id,
@@ -144,8 +148,10 @@ def create(root, *, out=None, mode: str = "auto",
         "source": {"version": _package_version()},
         "contains_credentials": False,
         "counts": {"files": len(entries),
-                   "bytes": sum(int(e["bytes"]) for e in entries)},
+                   "bytes": sum(int(e["bytes"]) for e in entries),
+                   "directories": len(directories)},
         "files": entries,
+        "directories": directories,
         "excluded": _pairs(excluded),
     }
     try:
@@ -157,8 +163,8 @@ def create(root, *, out=None, mode: str = "auto",
         _discard(stage)
         return result("backup_create", ok=False, code="write_failed",
                       evidence={"root": str(base), "target": str(final)},
-                      errors=[f"写 manifest 或改名失败（{final}）："
-                              f"{type(exc).__name__}: {exc}"])
+                      errors=[(f"写 manifest 或改名失败（{final}）："
+                               f"{type(exc).__name__}: {exc}")])
     evidence = {
         "root": str(base), "package": str(final), "mode": mode,
         "counts": manifest["counts"], "contains_credentials": False,

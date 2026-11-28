@@ -32,14 +32,22 @@ import contextlib
 import io
 import json
 import os
-import stat
 import tempfile
 import unittest
 from pathlib import Path
 
-from super_agent import (agent_config, cli, pidlock, workbench_backup_create,
-                         workbench_backup_verify, workbench_result,
-                         workbench_root, workbench_service)
+from super_agent import (
+    agent_config,
+    cli,
+    pidlock,
+    workbench_backup_create,
+    workbench_backup_paths,
+    workbench_backup_verify,
+    workbench_layout,
+    workbench_result,
+    workbench_root,
+    workbench_service,
+)
 
 #: A credential-shaped value, assembled so this file's own bytes never carry it
 #: (``tools/privacy_gate.py`` scans tracked files, and a test fixture is a
@@ -346,6 +354,146 @@ class TheResultShape(_Base):
         root = self.workbench()
         out, pkg = self.package(root)
         self.assertEqual(self.manifest(pkg)["operation_id"], out["operation_id"])
+
+
+class AManifestEntryCannotLeaveThePackage(_Base):
+    """QA P0 (cid 7246921728): an entry is a member only if it lives inside.
+
+    The reproduction was ``checked=2, errors=[]`` on a package whose payload
+    never held the file: the verifier joined ``../../../outside.txt`` to
+    ``<pkg>/files`` and hashed a file outside the package, so a hash that matched
+    anything made the package "verified". Driven through ``cli.main`` because
+    that is how 2b will call it.
+
+    The third case is the one that catches a partial fix: with the outside file
+    **absent**, a traversal entry must still be reported as a traversal, not as
+    "listed but missing". If the message changes depending on whether some file
+    outside happens to exist, the code is still reading outside.
+    """
+
+    def _package(self) -> Path:
+        return self.package(self.workbench())[1]
+
+    def _inject(self, pkg: Path, rel: str, *, create: bool = True) -> dict:
+        outside = self.root / "outside.txt"
+        if create:
+            outside.write_text("NOT-IN-PACKAGE\n", encoding="utf-8")
+        entry = {"path": rel, "bytes": 15,
+                 "sha256": "sha256:" + "0" * 64}
+        if create:
+            entry["sha256"] = workbench_backup_create.sha256_file(outside)
+            entry["bytes"] = outside.stat().st_size
+        doc = self.manifest(pkg)
+        doc["files"].append(entry)
+        (pkg / "manifest.json").write_text(
+            json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        return doc
+
+    def test_a_relative_escape_is_refused_even_when_the_target_exists(self):
+        pkg = self._package()
+        self._inject(pkg, "../../../outside.txt")
+        rc, _out, err = self.run_cli(["backup-verify", "--package", str(pkg)])
+        self.assertEqual(rc, 1)
+        self.assertIn("越出包目录", err)
+        self.assertIn("outside.txt", err)
+
+    def test_an_absolute_path_is_refused_even_when_the_target_exists(self):
+        pkg = self._package()
+        self._inject(pkg, str(self.root / "outside.txt").replace("\\", "/"))
+        rc, _out, err = self.run_cli(["backup-verify", "--package", str(pkg)])
+        self.assertEqual(rc, 1)
+        self.assertIn("绝对路径", err)
+
+    def test_a_traversal_is_refused_even_when_no_such_file_exists(self):
+        pkg = self._package()
+        self._inject(pkg, "../../../absent.txt", create=False)
+        out = workbench_service.backup_verify(str(pkg))
+        self.assertFalse(out["ok"])
+        self.assertTrue(any("越出包目录" in line for line in out["errors"]),
+                        out["errors"])
+        self.assertFalse(any("包里没有" in line for line in out["errors"]),
+                         "traversal reported as 'missing' means it was resolved")
+
+    def test_the_checked_count_never_includes_an_outside_file(self):
+        pkg = self._package()
+        before = self.manifest(pkg)["counts"]["files"]
+        self._inject(pkg, "../../../outside.txt")
+        out = workbench_service.backup_verify(str(pkg))
+        self.assertLessEqual(out["evidence"]["checked"], before)
+
+    def test_a_directory_entry_cannot_escape_either(self):
+        pkg = self._package()
+        doc = self.manifest(pkg)
+        doc["directories"].append("../outside-dir")
+        (pkg / "manifest.json").write_text(
+            json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        out = workbench_service.backup_verify(str(pkg))
+        self.assertFalse(out["ok"])
+        self.assertTrue(any("目录路径" in line for line in out["errors"]))
+
+    def test_the_rule_is_textual_not_resolved(self):
+        # ``C:/x`` is a legal relative name on POSIX; only a textual check keeps
+        # a package verified on one platform and rejected after a move.
+        self.assertTrue(workbench_backup_paths.escape_reason("C:/x/y"))
+        self.assertTrue(workbench_backup_paths.escape_reason("a/../b"))
+        self.assertEqual(workbench_backup_paths.escape_reason("a/b.json"), "")
+
+
+class EmptyDirectoriesSurviveTheRoundTrip(_Base):
+    """QA P1-1: a verified package must restore into an installed workbench.
+
+    ``data/`` and ``handoff/`` are empty on a fresh workbench. They used to
+    vanish from the package silently — ``files=1``, ``verify: ok`` — and the
+    restore produced a tree ``inspect`` calls "内容缺＝没装好".
+    """
+
+    def _bare_workbench(self) -> Path:
+        root = self.root / "bare"
+        for name in workbench_layout.REQUIRED_DIRS:
+            (root / name).mkdir(parents=True)
+        (root / "config" / "agent.json").write_text(
+            json.dumps({"schema_version": 1}), encoding="utf-8")
+        return root
+
+    def test_the_manifest_names_the_empty_directories(self):
+        _out, pkg = self.package(self._bare_workbench())
+        doc = self.manifest(pkg)
+        self.assertIn("data", doc["directories"])
+        self.assertIn("handoff", doc["directories"])
+        self.assertEqual(doc["counts"]["directories"], len(doc["directories"]))
+
+    def test_the_payload_really_holds_them(self):
+        _out, pkg = self.package(self._bare_workbench())
+        self.assertTrue((pkg / "files" / "data").is_dir())
+        self.assertTrue((pkg / "files" / "handoff").is_dir())
+
+    def test_a_restored_tree_is_an_installed_workbench(self):
+        _out, pkg = self.package(self._bare_workbench())
+        restored = self.root / "restored"
+        import shutil
+        shutil.copytree(pkg / "files", restored)
+        for name in workbench_layout.REQUIRED_DIRS:
+            self.assertTrue((restored / name).is_dir(), f"{name}/ did not survive")
+
+    def test_a_manifest_without_the_section_fails_verify(self):
+        # An old package cannot rebuild empty directories. Saying so is the whole
+        # point: a silent pass is what 2b would then act on.
+        _out, pkg = self.package(self.workbench())
+        doc = self.manifest(pkg)
+        doc.pop("directories")
+        (pkg / "manifest.json").write_text(
+            json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        out = workbench_service.backup_verify(str(pkg))
+        self.assertFalse(out["ok"])
+        self.assertTrue(any("directories" in line for line in out["errors"]))
+
+    def test_a_declared_directory_absent_from_the_payload_fails(self):
+        _out, pkg = self.package(self._bare_workbench())
+        import shutil
+        shutil.rmtree(pkg / "files" / "data")
+        out = workbench_service.backup_verify(str(pkg))
+        self.assertFalse(out["ok"])
+        self.assertTrue(any("data" in line for line in out["errors"]))
 
 
 class TheCommandsAreWired(_Base):

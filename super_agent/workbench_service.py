@@ -35,8 +35,14 @@ import json
 import os
 from pathlib import Path
 
-from . import (agent_config, agent_config_view, workbench_backup,
-               workbench_layout, workbench_result, workbench_root)
+from . import (
+    agent_config,
+    agent_config_view,
+    workbench_backup,
+    workbench_layout,
+    workbench_result,
+    workbench_root,
+)
 
 #: The layout and the floor documents live in :mod:`super_agent.workbench_layout`
 #: (QA 7246069904 P1-3): a writer's subject, not a reader's. Re-exported so the
