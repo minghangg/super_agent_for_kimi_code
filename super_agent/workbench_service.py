@@ -40,6 +40,7 @@ from . import (
     agent_config_view,
     workbench_backup,
     workbench_layout,
+    workbench_migration,
     workbench_result,
     workbench_root,
 )
@@ -259,6 +260,13 @@ def init(root=None, *, force: bool = False) -> dict:
 backup_create = workbench_backup.backup_create
 backup_verify = workbench_backup.backup_verify
 
+#: Same pattern for migration (里程碑 2b-1): §3 keeps every operation in this one
+#: service, and the file that grows per migration feature is
+#: :mod:`super_agent.workbench_migration`, not this facade.
+migration_preview = workbench_migration.migration_preview
+migration_apply = workbench_migration.migration_apply
+
 
 __all__ = ["CONFIG_REL", "DIRS", "REQUIRED_DIRS", "backup_create",
-           "backup_verify", "init", "inspect", "validate"]
+           "backup_verify", "init", "inspect", "migration_apply",
+           "migration_preview", "validate"]

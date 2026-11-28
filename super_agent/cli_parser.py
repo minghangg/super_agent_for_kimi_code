@@ -27,6 +27,7 @@ from .runloop import DEFAULT_MAX_FAILURES
 def build_parser() -> argparse.ArgumentParser:
     from . import (
         cli,  # handlers live there; imported here to keep the direction one-way
+        cli_migration,  # the migration pair: its handlers live beside its renderers
     )
 
     parser = argparse.ArgumentParser(prog="super_agent",
@@ -118,6 +119,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_bverify.add_argument("--json", action="store_true",
                            help="machine-readable result")
     p_bverify.set_defaults(func=cli.cmd_backup_verify)
+
+    p_mpv = sub.add_parser(
+        "migration-preview",
+        help="show what importing a backup package into a root would change")
+    cli_options.add_common(p_mpv, suppress=True)
+    p_mpv.add_argument("--package", default=None,
+                       help="the package directory a backup wrote")
+    p_mpv.add_argument("--target", default=None,
+                       help="the workbench root the package would be imported into")
+    p_mpv.add_argument("--remap", action="append", default=[],
+                       metavar="OLD=NEW",
+                       help="a path outside the source root and where it moved; "
+                            "repeatable, required for every such value")
+    p_mpv.add_argument("--plan-out", default=None,
+                       help="write the plan here for migration-apply --plan")
+    p_mpv.add_argument("--json", action="store_true",
+                       help="machine-readable result")
+    p_mpv.set_defaults(func=cli_migration.cmd_migration_preview)
+
+    p_map = sub.add_parser(
+        "migration-apply",
+        help="import a previewed plan: backup, stage, reconcile, roll back on failure")
+    cli_options.add_common(p_map, suppress=True)
+    p_map.add_argument("--plan", default=None,
+                       help="the plan file migration-preview wrote (required)")
+    p_map.add_argument("--json", action="store_true",
+                       help="machine-readable result")
+    p_map.set_defaults(func=cli_migration.cmd_migration_apply)
 
     p_unblock = sub.add_parser("unblock", help="move one blocked assignment back to working")
     cli_options.add_common(p_unblock, suppress=True)
@@ -235,8 +264,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_recycle.set_defaults(func=cli.cmd_recycle)
 
     for sub_parser in (p_once, p_run, p_status, p_doctor, p_init, p_inspect,
-                       p_backup, p_bverify, p_unblock, p_resolve, p_replay,
-                       p_resume, p_rec, p_brief, p_ctx, p_rep):
+                       p_backup, p_bverify, p_mpv, p_map, p_unblock, p_resolve,
+                       p_replay, p_resume, p_rec, p_brief, p_ctx, p_rep):
         sub_parser.set_defaults(_has_common=True)
 
     return parser

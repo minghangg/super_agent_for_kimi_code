@@ -42,6 +42,18 @@ def normalize(rel) -> str:
     return _SEPARATORS.sub("/", str(rel or "").strip())
 
 
+def is_absolute(rel) -> bool:
+    """True when ``rel`` names a place from a filesystem root.
+
+    One definition, two callers (里程碑 2b-1): :func:`escape_reason` refuses an
+    absolute entry, and ``workbench_migration_paths`` has to *recognise* one to
+    rewrite it. Asking the same question with two regexes is how the verifier and
+    the migrator start disagreeing about a path they both call "absolute".
+    """
+    text = str(rel or "").strip()
+    return bool(_DRIVE.match(text)) or text.startswith(("/", "\\"))
+
+
 def escape_reason(rel) -> str:
     """Why ``rel`` is not a package member; ``""`` when it is.
 
@@ -63,4 +75,4 @@ def escape_reason(rel) -> str:
     return ""
 
 
-__all__ = ["escape_reason", "normalize"]
+__all__ = ["escape_reason", "is_absolute", "normalize"]
