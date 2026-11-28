@@ -227,10 +227,23 @@ def root() -> tuple[Path, str]:
     return _workbench_root.resolve_root()
 
 
-def anchor() -> Path:
-    """The directory a relative declared path resolves against."""
-    raw = _workbench_root.normalize(os.environ.get(WORKBENCH_ENV))
-    return _workbench_root.anchor(config_path(), root=raw or None)
+def _shared_root() -> Path | None:
+    """``$SAFKC_WORKBENCH`` when it is set — the deployment's explicit answer."""
+    return _workbench_root.normalize(os.environ.get(WORKBENCH_ENV)) or None
+
+
+def anchor(raw=None) -> Path:
+    """The directory a **relative** declared path resolves against.
+
+    ``raw`` is the declared value. Passing it lets the rule decide per value,
+    which is what keeps a pre-#81 ``new_workbench/...`` value anchored at the
+    checkout while a fresh workbench's ``config/project_env`` anchors at itself
+    (QA 7246069904). Without it the answer is the file's-shape root, which is
+    right for a document that declares no legacy value.
+    """
+    shared = _shared_root()
+    return _workbench_root.anchor_for_value(
+        raw, config_path=config_path(), root=shared or None)
 
 
 def schema_problem(doc) -> str:
@@ -244,18 +257,21 @@ def revision_of(path) -> str:
 
 
 def state_dir() -> str:
-    """The declared session/state root, anchored at this deployment's root."""
-    return path_rules.anchored(get("paths.state_dir"), anchor())
+    """The declared session/state root, anchored at its own declared root."""
+    raw = get("paths.state_dir")
+    return path_rules.anchored(raw, anchor(raw))
 
 
 def engine_state_dir() -> str:
     """The engine/AT artifact root, independent of the session ledger root."""
-    return path_rules.anchored(get("paths.engine_state_dir"), anchor())
+    raw = get("paths.engine_state_dir")
+    return path_rules.anchored(raw, anchor(raw))
 
 
 def project_env_dir() -> str:
-    """The declared project-environment directory, anchored the same way."""
-    return path_rules.anchored(get("paths.project_env_dir"), anchor())
+    """The declared project-environment directory, anchored by its own value."""
+    raw = get("paths.project_env_dir")
+    return path_rules.anchored(raw, anchor(raw))
 
 
 def sessions_dir() -> str:
@@ -389,16 +405,39 @@ def _reset_cache() -> None:
 
 
 __all__ = [
-    "AgentConfigError", "ENV", "DEFAULTS", "SCHEMA_VERSION", "WORKBENCH_ENV", "anchor",
+    "DEFAULTS",
+    "ENV",
+    "SCHEMA_VERSION",
+    "WORKBENCH_ENV",
+    "AgentConfigError",
     "WorkbenchRootMissing",
-    "allowlist_file", "autostart_tasks",
-    "charter_map", "charter_project_prefixes", "charter_root", "config_path",
+    "allowlist_file",
+    "anchor",
+    "autostart_tasks",
+    "charter_map",
+    "charter_project_prefixes",
+    "charter_root",
+    "config_path",
+    "describe",
+    "describe_redacted",
+    "dispatch_console",
+    "engine_state_dir",
+    "get",
+    "load",
     "lwa_root",
-    "describe", "describe_redacted", "dispatch_console", "engine_state_dir", "get",
-    "load", "model_profiles_file",
-    "overrides", "project_env_dir", "projects", "projects_file", "quota_config",
-    "quota_cores_dir", "revision_of", "role_prefixes", "root", "runtime_root_hint",
+    "model_profiles_file",
+    "overrides",
+    "project_env_dir",
+    "projects",
+    "projects_file",
+    "quota_config",
+    "quota_cores_dir",
+    "revision_of",
+    "role_prefixes",
+    "root",
+    "runtime_root_hint",
     "schema_problem",
-    "sessions_dir", "state_dir",
+    "sessions_dir",
+    "state_dir",
     "token_source",
 ]

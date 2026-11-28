@@ -22,44 +22,42 @@ are told apart by the message.
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import signal
 import sys
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import brief as brief_mod
-from . import config as config_mod
-from . import github_source
-from . import reporter as reporter_mod
-from . import session_events
-from . import timefmt
-from . import session_ledger
 from . import assignments as asg_mod
-from . import cli_resolve
-from . import cli_session_view
-from . import cli_parser
-from . import cli_workbench
+from . import brief as brief_mod
+from . import (
+    cli_parser,
+    cli_resolve,
+    cli_session_view,
+    cli_workbench,
+    github_source,
+    runloop,
+    session_events,
+    session_ledger,
+    stopcontrol,
+    timefmt,
+)
+from . import config as config_mod
 from . import config_paths as path_rules
-from . import needs as needs_mod
-from . import runloop
-from . import stopcontrol
+from . import reporter as reporter_mod
 from . import store as store_mod
 from .bus_client import BusClient
-from .github_source import FixtureSource, LiveSource
-from .engine import build_engine
-from .github_source import NullSource
-from .pidlock import LockError, PidLock
-from .runloop import DEFAULT_MAX_FAILURES
-from .store import Store
 
 #: ``NONE_TEXT`` has exactly one definition — ``cli_session_view`` — so the two
 #: renderers cannot drift (QA 7245728744 P1-3: they were two copies whose
 #: comments each claimed to match the other).
 from .cli_session_view import NONE_TEXT
+from .engine import build_engine
+from .github_source import FixtureSource, LiveSource, NullSource
+from .pidlock import LockError, PidLock
+from .runloop import DEFAULT_MAX_FAILURES
+from .store import Store
 
 SESSION_APIS = ("real", "none")
 _WAIT_SLICE = 0.2
@@ -510,7 +508,7 @@ def cmd_unblock(args) -> int:
     person needs an explicit command: it writes ``unblocked_at`` and keeps the
     tombstone (the next failure needs it to bump the attempt counter).
     """
-    cfg, store = _build(args)
+    _cfg, store = _build(args)
     index = store.load_index()
     rec = (index.get("assignments") or {}).get(args.id)
     if not isinstance(rec, dict):

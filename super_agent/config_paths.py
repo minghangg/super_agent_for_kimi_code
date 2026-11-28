@@ -34,11 +34,19 @@ def anchored(raw, checkout: str | Path) -> str:
     """``""`` when nothing was configured, else an absolute path.
 
     An absolute value passes through unchanged. A relative one resolves against
-    ``checkout`` -- the anchor is chosen by **value shape**, not by which layer
-    answered: "a relative path means relative to this checkout" is a path rule,
-    so ``tmp/x`` from the environment and ``tmp/x`` from the file must name one
-    directory. A caller that wants working-directory semantics passes an
-    absolute path.
+    the anchor the **caller** supplies.
+
+    That parameter used to be documented as "this checkout", and the name still
+    says ``checkout`` for compatibility. Since #81 里程碑 1 the caller passes the
+    anchor the *value* belongs to (``agent_config.anchor(raw)``) — the workbench
+    that declared it, or this checkout for a value written as the pre-#81
+    ``new_workbench/...`` layout. Reading this as "always the checkout" is how a
+    fresh workbench's runtime ended up inside a source tree.
+
+    The anchor is chosen by **value shape**, not by which layer answered: "a
+    relative path means relative to this deployment" is a path rule, so ``tmp/x``
+    from the environment and ``tmp/x`` from the file must name one directory. A
+    caller that wants working-directory semantics passes an absolute path.
     """
     text = declared(raw)
     if not text:

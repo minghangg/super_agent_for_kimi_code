@@ -36,47 +36,14 @@ import os
 import uuid
 from pathlib import Path
 
-from . import agent_config, agent_config_view, workbench_root
+from . import agent_config, agent_config_view, workbench_layout, workbench_root
 
-#: What ``init`` creates, and what ``inspect`` reports on. Relative to the root.
-#: ``archive/issues`` is the #81 archive location; ``backups`` and ``trash`` are
-#: created empty because the重设计 §2 lists them as part of the layout, and a
-#: directory nobody creates is a directory every caller has to create.
-DIRS = ("config", "data", "state", "handoff", "archive/issues", "backups",
-        "trash", "auth")
-
-#: Required by ``inspect``/``validate`` as "installed", not merely present:
-#: a workbench without these was never finished, and every path below it would
-#: resolve into directories nothing maintains.
-REQUIRED_DIRS = ("config", "data", "handoff")
-
-#: Name of the private document, relative to the root: the same file the loader
-#: reads, seen from inside the root (see :data:`workbench_root.CONFIG_REL`).
-CONFIG_REL = "/".join(workbench_root.CONFIG_REL)
-
-#: Files ``init`` writes. The ``engine.json`` floor carries ``stage:on-hold``
-#: (#81 acceptance 11): a generated workbench whose engine ignores the hold
-#: label would start work on held issues, which is worse than not installing.
-ENGINE_FLOOR = {
-    "role": "supervisor",
-    "mode": "observe",
-    "state_dir": "data",
-    "legacy_state_dir": "",
-    "github": {"source": "none", "on_hold_labels": ["stage:on-hold"]},
-    "engine": {"creation_mode": "pm_created"},
-}
-
-ALLOWLIST_FLOOR = {
-    "schema_version": 1,
-    "defaults": {"mode": "observe", "creation_mode": "pm_created"},
-    "projects": {},
-}
-
-AGENT_FLOOR = {
-    "schema_version": agent_config.SCHEMA_VERSION,
-    "paths": {"state_dir": "data"},
-}
-
+#: The layout and the floor documents live in :mod:`super_agent.workbench_layout`
+#: (QA 7246069904 P1-3): a writer's subject, not a reader's. Re-exported so the
+#: service and its callers keep one import.
+DIRS = workbench_layout.DIRS
+REQUIRED_DIRS = workbench_layout.REQUIRED_DIRS
+CONFIG_REL = workbench_layout.CONFIG_REL
 
 def _result(operation: str, *, ok: bool = True, code: str = "ok",
             evidence=None, errors=None, warnings=None) -> dict:
@@ -266,43 +233,19 @@ def init(root=None, *, force: bool = False) -> dict:
                        evidence={"root": str(target), "config_path": str(cfg_path)},
                        errors=[(f"{cfg_path} 已存在：init 不覆盖已有配置"
                                 "（确要重建请加 --force）")])
-    created: list[str] = []
     try:
-        for name in DIRS:
-            path = target / name
-            if not path.is_dir():
-                path.mkdir(parents=True, exist_ok=True)
-                created.append(f"{name}/")
-        files = {CONFIG_REL: AGENT_FLOOR, "engine.json": ENGINE_FLOOR,
-                 "allowlist.json": ALLOWLIST_FLOOR}
-        for rel, doc in files.items():
-            path = target / rel
-            if path.exists() and not force:
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
-                            encoding="utf-8")
-            created.append(rel)
+        written = workbench_layout.write_skeleton(target)
     except OSError as exc:
         # Fail loudly with the directory named: a half-built workbench that
         # reports success is what makes the next command fail far from here.
         return _result("init", ok=False, code="write_failed",
-                       evidence={"root": str(target), "created": created},
+                       evidence={"root": str(target)},
                        errors=[f"写 {target} 失败：{type(exc).__name__}: {exc}"])
+    created = written["created"]
     evidence = {"root": str(target), "created": created,
                 "config_path": str(cfg_path),
                 "revision": workbench_root.revision(cfg_path)}
     return _result("init", evidence=evidence)
 
 
-__all__ = [
-    "AGENT_FLOOR",
-    "ALLOWLIST_FLOOR",
-    "CONFIG_REL",
-    "DIRS",
-    "ENGINE_FLOOR",
-    "REQUIRED_DIRS",
-    "init",
-    "inspect",
-    "validate",
-]
+__all__ = ["CONFIG_REL", "DIRS", "REQUIRED_DIRS", "init", "inspect", "validate"]

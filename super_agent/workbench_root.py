@@ -54,6 +54,10 @@ WORKBENCH_MARKERS = ("config/agent.json", "engine.json", "allowlist.json", "data
 #: inside a root the remaining path is this.
 CONFIG_REL = ("config", "agent.json")
 
+#: The directory name the pre-#81 layout used under the checkout. A relative
+#: value that starts with it and exists there was written against the checkout.
+CHECKOUT_LAYOUT_PREFIX = "new_workbench"
+
 #: How much of the digest a human reads. Long enough to tell two files apart,
 #: short enough to paste into a comment.
 REVISION_CHARS = 12
@@ -201,6 +205,55 @@ def schema_problem(doc) -> str:
         return (f"schema_version={declared} 高于/低于本机支持的 {SCHEMA_VERSION}："
                 "这份配置是另一套规则写的，不能按当前规则解释")
     return ""
+
+
+def is_checkout_layout_value(raw, *, checkout=None) -> bool:
+    """True when ``raw`` names **this checkout's** pre-#81 layout, and it exists.
+
+    The word ``new_workbench`` is where the old layout lived: ``<checkout>/
+    new_workbench/{config,data,state}``. A deployment that predates
+    ``$SAFKC_WORKBENCH`` wrote relative values with that prefix, and they mean
+    "relative to the checkout" — not "relative to whichever workbench happens to
+    declare them now".
+
+    The existence check is part of the rule, not a convenience: a value starting
+    with that word but pointing at nothing under the checkout carries no such
+    meaning, and re-anchoring it at the workbench is the honest answer.
+    """
+    text = normalize(raw)
+    if not text:
+        return False
+    first = text.replace("\\", "/").split("/", 1)[0]
+    if first != CHECKOUT_LAYOUT_PREFIX:
+        return False
+    base = Path(checkout).resolve() if checkout is not None else CHECKOUT
+    return (base / text).exists()
+
+
+def anchor_for_value(raw, *, config_path=None, root=None, checkout=None) -> Path:
+    """The anchor **for this value**: checkout for a legacy layout value, else the root.
+
+    Two facts have to hold at once, and they pull in opposite directions
+    (QA 7246069904):
+
+    * a relative value inside a new workbench resolves under that workbench;
+    * a relative value that names the checkout's own layout keeps resolving
+      against the checkout, because rewriting it is a migration, not a
+      resolution rule.
+
+    Choosing by the file's shape alone satisfied the first and broke the second:
+    the production file sits at ``<lwa>/new_workbench/config/agent.json``, so the
+    derived root became ``<lwa>/new_workbench``, and a value written as
+    ``new_workbench/config/project_env`` resolved to
+    ``<lwa>/new_workbench/new_workbench/config/project_env`` — a directory that
+    does not exist, which ``dispatch_cli`` then dropped **silently**.
+
+    The decision therefore belongs to the value, with the file's shape as the
+    fallback for values that say nothing about the checkout.
+    """
+    if is_checkout_layout_value(raw, checkout=checkout):
+        return Path(checkout).resolve() if checkout is not None else CHECKOUT
+    return anchor(config_path, root=root)
 
 
 def anchor(config_path=None, *, root=None) -> Path:

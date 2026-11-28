@@ -157,12 +157,12 @@ def _from_doc(doc: dict, config_path, *, root=None) -> dict:
     if not isinstance(table, dict):
         table = {}
     return {
-        "state_dir": path_rules.anchored(paths_cfg.get("state_dir"), anchor),
-        "engine_state_dir": path_rules.anchored(
-            paths_cfg.get("engine_state_dir"), anchor),
+        "state_dir": _anchored(paths_cfg.get("state_dir"), anchor, root),
+        "engine_state_dir": _anchored(
+            paths_cfg.get("engine_state_dir"), anchor, root),
         "sessions_dir": path_rules.declared(paths_cfg.get("sessions_dir")),
-        "project_env_dir": path_rules.anchored(
-            paths_cfg.get("project_env_dir"), anchor),
+        "project_env_dir": _anchored(
+            paths_cfg.get("project_env_dir"), anchor, root),
         "projects": len({str(k).lower(): v for k, v in table.items()
                          if str(v).strip()}),
         "projects_file": path_rules.declared(github.get("projects_file")),
@@ -171,6 +171,23 @@ def _from_doc(doc: dict, config_path, *, root=None) -> dict:
         "token_env": str(github.get("token_env") or "").strip(),
         "token_file": path_rules.declared(github.get("token_file")),
     }
+
+
+def _anchored(raw, anchor, root):
+    """One value, anchored per **its own** spelling (see ``workbench_root``).
+
+    A pre-#81 ``new_workbench/...`` value keeps resolving against the checkout
+    even when the document that declares it lives inside another workbench; every
+    other relative value resolves at ``anchor``. Delegating keeps this report on
+    the same rule as ``agent_config.state_dir()`` — two spellings of "where does
+    this path point" is the defect that produced this round's P0.
+    """
+    from . import config_paths as path_rules
+    from . import workbench_root
+
+    resolved_anchor = workbench_root.anchor_for_value(
+        raw, config_path=None, root=root or anchor)
+    return path_rules.anchored(raw, resolved_anchor)
 
 
 def _ambient_values(src) -> dict:
