@@ -7,7 +7,14 @@ name = "super-agent"
 version = "0.1.0"
 description = "Deterministic task automation and memory outsourcing for a single-operator agent team."
 requires-python = ">=3.10"
-dependencies = ["aiohttp>=3.9"]
+dependencies = [
+  "aiohttp>=3.9",
+  # Windows ships no system tz database, so `zoneinfo` cannot resolve
+  # "Asia/Shanghai" without this (#144). It is a runtime dependency, not a test
+  # one: the display layer needs it on every page, and a missing zone would
+  # otherwise surface as a TimefmtError in the middle of a render.
+  "tzdata>=2024.1; sys_platform == 'win32'",
+]
 
 [tool.setuptools]
 packages = ["super_agent"]
