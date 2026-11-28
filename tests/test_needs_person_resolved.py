@@ -31,6 +31,7 @@ from pathlib import Path
 
 from super_agent import cli, config, needs
 from super_agent import store as store_mod
+from super_agent import timefmt
 from super_agent.store import Store
 
 THREAD = "owner/demo#1"
@@ -423,7 +424,8 @@ class Audit(Base):
         self.assertEqual(rc, 0, text)
         self.assertIn("resolved_at=", text)
         self.assertIn("entry_at=", text)
-        self.assertIn(f"entry_at={entry_at}", text)
+        # ``status --all`` prints local time (#144); the index keeps UTC.
+        self.assertIn(f"entry_at={timefmt.local(entry_at)}", text)
         self.assertIn("by supervisor", text)
         self.assertIn("via comment 9200", text)
         self.assertIn("entries=1", text)
@@ -452,7 +454,10 @@ class Audit(Base):
 
 
 class StatusSnapshot(Base):
-    """The default ``status`` shape must not change: this is the byte-level guard."""
+    """The default ``status`` shape is still pinned byte-for-byte - what changed on
+    2026-11-29 is the *time rendering*: ``at`` is now local (Asia/Shanghai) instead
+    of the stored UTC string (#144). Everything else must stay identical, so a
+    change that adds/removes a field still fails here."""
 
     def test_default_output_is_byte_identical(self):
         self.store.save_index({
@@ -473,7 +478,7 @@ class StatusSnapshot(Base):
         self.assertEqual(text, (
             "status  role=supervisor mode=observe external_actions=0\n"
             "- issue #owner/demo#1 comment 9101 (marker '[blocked]') "
-            "at 2026-11-10T10:00:05+00:00\n"))
+            "at 11-10 18:00\n"))
 
     def test_all_adds_the_audit_to_every_dismissed_row(self):
         self.store.save_index({
@@ -490,8 +495,8 @@ class StatusSnapshot(Base):
         rc, text = self.status("--all")
         self.assertEqual(rc, 0, text)
         self.assertIn("- issue #owner/demo#1 comment 9100 (marker '[decision]') "
-                      "at 2026-11-10T10:00:00+00:00", text)
-        self.assertIn("resolved_at=2026-11-10T12:00:00+00:00", text)
+                      "at 11-10 18:00", text)
+        self.assertIn("resolved_at=11-10 20:00", text)
 
 
 class Arbitration(Base):

@@ -291,8 +291,13 @@ def emit(event_type: str, *, cfg: dict | None = None, **fields) -> dict:
             payload[key] = value
     path = events_path(cfg)
     with _FileLock(path.with_name(LOCK_NAME)):
+        # UTC, not the machine's zone (#144): a bare ``dt.datetime.now()
+        # .astimezone()`` stamps the host offset, and this stream is read
+        # positionally as a time order, so a mixed-offset row lands in the
+        # wrong place. See ``sess_events.validate`` for the same fix.
         record = {"seq": _last_seq(path) + 1,
-                  "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                  "at": dt.datetime.now(dt.timezone.utc).isoformat(
+                      timespec="seconds"),
                   "type": str(event_type)}
         record.update(payload)
         path.parent.mkdir(parents=True, exist_ok=True)

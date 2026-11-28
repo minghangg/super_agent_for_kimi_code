@@ -49,6 +49,11 @@ def _joined(*parts: str) -> str:
 
 STATE_ENV_LEGACY = _joined("RE", "ED_ALARM", "_STATE_DIR")
 
+#: Where a standalone monitor learns the display zone (#144). The engine config
+#: is not readable from here - the monitor is started by autostart, not by
+#: ``cli`` - so the environment is the channel; an autostart entry inherits it.
+DISPLAY_TZ_ENVS = ("SAFKC_DISPLAY_TZ", "DISPLAY_TZ")
+
 
 @dataclass(frozen=True)
 class MonitorConfig:
@@ -68,9 +73,12 @@ class MonitorConfig:
     session_script: Path | None = None
     alarm_module: object | None = None
     alarm_check: bool = True
-    #: The zone this monitor's own lines print in (#144). Its clock output is
-    #: the operator's clock: a UTC stamp here would be read as local time.
-    display_tz: str = timefmt.DEFAULT_TZ
+    #: The zone this monitor's own lines print in (#144). ``None`` means "not
+    #: injected" and the resolution chain in :meth:`Monitor.display_tz` runs:
+    #: explicit value > ``SAFKC_DISPLAY_TZ``/``DISPLAY_TZ`` > the module default.
+    #: A plain default here would have made the two indistinguishable, and the
+    #: monitor runs standalone (autostart), so it reads no engine config file.
+    display_tz: str | None = None
 
 
 DEFAULT_CONFIG = MonitorConfig()
@@ -98,6 +106,16 @@ class Monitor:
         if self.config.workspace_root is not None:
             return Path(self.config.workspace_root).expanduser()
         return Path()
+
+    def display_tz(self) -> str:
+        """The zone this monitor prints in: injected > env > default (#144)."""
+        if self.config.display_tz:
+            return str(self.config.display_tz)
+        for name in DISPLAY_TZ_ENVS:
+            val = (os.environ.get(name) or "").strip()
+            if val:
+                return val
+        return timefmt.DEFAULT_TZ
 
     def state_root(self) -> Path:
         """运行态根（每次现取）：显式配置 > 环境变量 > 未注入。"""
@@ -439,7 +457,7 @@ class Monitor:
         if now - _last_alarm < ALARM_THROTTLE:
             return
         _last_alarm = now
-        print(f"{timefmt.now(self.config.display_tz)} monitor: 降级直连（daemon 不通，"
+        print(f"{timefmt.now(self.display_tz())} monitor: 降级直连（daemon 不通，"
               f"已回落；{int(ALARM_THROTTLE/60)} 分钟内不再提示）", flush=True)
 
     def _last_logged(self) -> str | None:
@@ -471,7 +489,7 @@ class Monitor:
                 print(f"monitor: 告警调用失败（不阻断）："
                       f"{type(exc).__name__}: {exc}", flush=True)
         if line != last:
-            stamp = timefmt.now(self.config.display_tz)
+            stamp = timefmt.now(self.display_tz())
             text = f"{stamp} {line}"
             if write:
                 _lp = self.log_path()

@@ -250,7 +250,7 @@ def cursor_check(cursor: dict, problem: str, issue_number) -> tuple:
             "fail", "cursor")
 
 
-def task_book_check(rows) -> tuple:
+def task_book_check(rows, tz: str | None = None) -> tuple:
     """The ``[PM:TASK]`` guard writes an event and nothing read it (#ISS-85).
 
     Bounded on purpose - the tail, not the file. The live log passed 9000 rows
@@ -265,7 +265,7 @@ def task_book_check(rows) -> tuple:
     return ("pm-task-book", False,
             f"{len(rows)} conclusion(s) written under [PM:TASK] in the last 500 "
             f"events; latest comment_id={last.get('comment_id')} "
-            f"at={timefmt.local(last.get('at'))} - use [PM] + verdict marker "
+            f"at={timefmt.local(last.get('at'), tz)} - use [PM] + verdict marker "
             f"instead",
             "warn", "pm-task-book")
 

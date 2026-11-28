@@ -168,7 +168,6 @@ TASK_PREFIX_RE = triage_mod.TASK_PREFIX_RE
 SID_RE = session_ledger.FULL_SID_RE
 
 
-
 def _now() -> str:
     """ISO-8601 UTC to the second; ``probes.now`` is the only definition."""
     return probes.now()
@@ -4009,7 +4008,7 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
 
         warn_rows = [r for r in _tail_events(self.store.events_path, limit=500)
                      if r.get("type") == "pm.task_book_conclusion"]
-        add(*doctor_mod.task_book_check(warn_rows))
+        add(*doctor_mod.task_book_check(warn_rows, self.cfg.get("display_tz")))
 
         index = self.store.load_index()
         add(*doctor_mod.assignments_check(asg_mod.active_assignments(index)))
@@ -4032,7 +4031,7 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         Nothing is injected that the module can read itself; ``current_head`` is
         passed because a test patches the engine-level name.
         """
-        return doctor_mod.process(self.store, current_head=_current_head)
+        return doctor_mod.process(self.store, current_head=_current_head, tz=self.cfg.get("display_tz"))
 
     # ------------------------------------------------------ session truth (ISS-27)
     def _session_stream(self) -> tuple[Path, Path]:

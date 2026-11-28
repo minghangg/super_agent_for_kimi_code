@@ -44,7 +44,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config as config_mod
@@ -280,7 +280,13 @@ def validate(event_type: str, fields: dict) -> dict:
     if not fields.get("at"):
         # microseconds: `--at` cutoffs must be able to separate two events that
         # land in the same second (a create and its bind often do).
-        fields["at"] = datetime.now().astimezone().isoformat(timespec="microseconds")
+        #
+        # UTC, not the machine's zone (#144). A bare ``.astimezone()`` converts
+        # to whatever zone the host runs in, so the same event got ``+08:00``
+        # here and ``+00:00`` elsewhere, and the two forms do not sort against
+        # each other: this stream is read positionally as a time order
+        # (``rotation.py``), so a mixed-offset row lands in the wrong place.
+        fields["at"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     profile = fields.get("profile")
     if profile is not None:
         if not isinstance(profile, dict):

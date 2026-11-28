@@ -21,6 +21,7 @@ from super_agent.github_source import NullSource
 from super_agent.store import Store
 
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -186,3 +187,91 @@ class DoctorProcess(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(label, "process-dead")
         self.assertIn("11-29 02:18", detail)
+
+
+class StorageWritersStampUtc(unittest.TestCase):
+    """P0-2: the other two event-stream writers must not stamp the host zone.
+
+    Both used a bare ``.astimezone()``, which converts to whatever zone the
+    machine runs in. The stream is read positionally as a time order
+    (``rotation.py``), so one ``+08:00`` row among ``+00:00`` rows sorts to the
+    wrong place - measured 1137 positional mismatches before the fix.
+    """
+
+    def test_session_ledger_emit_is_utc(self):
+        from super_agent import session_ledger as ledger_mod
+        cfg = {"engine": {"session_state_dir": tempfile.mkdtemp()}}
+        at = ledger_mod.emit("session.created", cfg=cfg, sid="x")["at"]
+        self.assertTrue(at.endswith("+00:00"), at)
+
+    def test_sess_events_emit_is_utc(self):
+        from super_agent import sess_events as events_mod
+        root = Path(tempfile.mkdtemp())
+        at = events_mod.emit("session.created", root=root, sid="x")["at"]
+        self.assertTrue(at.endswith("+00:00"), at)
+
+    def test_sess_events_keeps_microseconds(self):
+        # Two events in the same second must stay separable (`--at` cutoffs).
+        from super_agent import sess_events as events_mod
+        root = Path(tempfile.mkdtemp())
+        at = events_mod.emit("session.created", root=root, sid="x")["at"]
+        self.assertIn(".", at)
+
+
+class DoctorTzIsWired(unittest.TestCase):
+    """P1-2: ``display_tz`` must reach doctor's lines from the engine path."""
+
+    def _engine_doctor_process(self, tz):
+        from super_agent.engine import Engine
+        from super_agent.github_source import NullSource
+        from super_agent.store import Store
+        import json as _json
+
+        tmp = Path(tempfile.mkdtemp())
+        store = Store(tmp)
+        (tmp / "health.json").write_text(_json.dumps({
+            "running": False, "last_loop_at": "2026-11-28T18:18:35+00:00",
+            "pid": 1}), encoding="utf-8")
+        cfg = config.load(None, {"role": "supervisor", "display_tz": tz,
+                                 "github": {"source": "none"},
+                                 "store": {"max_event_lines": 1000,
+                                           "max_outbox_lines": 1000}})
+        engine = Engine(cfg, store, NullSource())
+        _name, _ok, detail, _level, _label = engine._check_process()
+        return detail
+
+    def test_engine_passes_display_tz(self):
+        self.assertIn("11-28 18:18", self._engine_doctor_process("UTC"))
+        self.assertIn("11-29 02:18", self._engine_doctor_process("Asia/Shanghai"))
+
+    def test_task_book_check_accepts_tz(self):
+        from super_agent.engine_parts import doctor as doctor_mod
+        rows = [{"comment_id": 1, "at": "2026-11-28T18:18:35+00:00"}]
+        self.assertIn("11-28 18:18", doctor_mod.task_book_check(rows, "UTC")[2])
+        self.assertIn("11-29 02:18",
+                      doctor_mod.task_book_check(rows, "Asia/Shanghai")[2])
+
+
+class MonitorTzResolution(unittest.TestCase):
+    """P1-3: a standalone monitor must be able to learn its zone."""
+
+    def tearDown(self):
+        for name in ("SAFKC_DISPLAY_TZ", "DISPLAY_TZ"):
+            os.environ.pop(name, None)
+
+    def test_injected_value_wins(self):
+        from super_agent import monitor as monitor_mod
+        mon = monitor_mod.Monitor(monitor_mod.MonitorConfig(display_tz="UTC"))
+        os.environ["SAFKC_DISPLAY_TZ"] = "Europe/Berlin"
+        self.assertEqual(mon.display_tz(), "UTC")
+
+    def test_environment_is_read(self):
+        from super_agent import monitor as monitor_mod
+        os.environ["SAFKC_DISPLAY_TZ"] = "UTC"
+        self.assertEqual(monitor_mod.Monitor().display_tz(), "UTC")
+
+    def test_default_when_nothing_is_set(self):
+        from super_agent import monitor as monitor_mod
+        os.environ.pop("SAFKC_DISPLAY_TZ", None)
+        os.environ.pop("DISPLAY_TZ", None)
+        self.assertEqual(monitor_mod.Monitor().display_tz(), timefmt.DEFAULT_TZ)
