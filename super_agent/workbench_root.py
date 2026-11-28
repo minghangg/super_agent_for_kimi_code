@@ -1,0 +1,149 @@
+"""Where the private workbench is: one root, resolved once, never guessed.
+
+Why this module exists (#81 里程碑 1)
+------------------------------------
+``agent_config`` was already at 489 physical lines with a 5 % reduction owed on
+its next touch, and the root rule is not a loader concern: it answers "which
+directory is this deployment", not "which layer supplied a value". The rule
+lives here, takes its inputs explicitly, imports nothing from ``agent_config``
+(so there is no cycle), and ``agent_config`` delegates to it.
+
+The three layers, in order -- argument, then ``$SAFKC_WORKBENCH``, then the
+**evidence-only** reverse inference:
+
+* an explicit argument (``--root``) wins: the operator typed it this run;
+* the environment variable is the deployment's answer;
+* the reverse inference exists so a workbench that predates the variable can
+  still be found, and it is deliberately narrow. ``brief._lwa_root`` used to
+  read the session stream's parent and require it to be *named* ``state``; that
+  answered a plausible path for ever once a root moved to ``data`` (#140). Here
+  the inference needs **two pieces of evidence** -- a real ``events.jsonl``
+  under the runtime root, and workbench markers in the candidate -- and the
+  caller must still say WARN. No evidence, no answer: :class:`WorkbenchRootMissing`.
+
+Nothing in this module returns a default directory. A wrong root is not a
+degraded run: every path below it follows, and the engine would write a
+deployment's state into this checkout.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+from .config import ConfigError
+
+#: ``$SAFKC_WORKBENCH``: the private workbench directory.
+WORKBENCH_ENV = "SAFKC_WORKBENCH"
+
+#: The private-file schema this checkout knows how to read.
+SCHEMA_VERSION = 1
+
+#: Files/directories that mean "this directory is a workbench". Used only by the
+#: reverse inference: a candidate without one of these is not evidence.
+WORKBENCH_MARKERS = ("config/agent.json", "engine.json", "allowlist.json", "data")
+
+#: The private document **inside a workbench root**. Not
+#: ``agent_config.CONFIG_REL``: that one is relative to this checkout, where the
+#: default root is ``new_workbench/``, so its first element names the root. From
+#: inside a root the remaining path is this.
+CONFIG_REL = ("config", "agent.json")
+
+#: How much of the digest a human reads. Long enough to tell two files apart,
+#: short enough to paste into a comment.
+REVISION_CHARS = 12
+
+
+class WorkbenchRootMissing(ConfigError):
+    """No workbench root could be resolved; the message names all three ways.
+
+    A ``ConfigError`` (hence ``ValueError``) so the CLI entry's one handler turns
+    it into rc=2 with the message intact, exactly like :class:`AgentConfigError`,
+    and a refusal because a fallback would be a wrong answer: the cwd is not a
+    workbench, and this checkout is not the deployment.
+    """
+
+
+def normalize(raw) -> str:
+    """``""`` when nothing was given, else the ``~``-expanded text."""
+    text = str(raw or "").strip()
+    return os.path.expanduser(text) if text else ""
+
+
+def has_markers(candidate: Path) -> bool:
+    """True when ``candidate`` holds at least one workbench marker."""
+    return any((candidate / marker).exists() for marker in WORKBENCH_MARKERS)
+
+
+def infer_from_runtime(session_root) -> Path | None:
+    """The workbench above a runtime root, or ``None`` when the evidence is thin.
+
+    Evidence required: ``<session_root>/events.jsonl`` is a real file **and**
+    the candidate carries a workbench marker. Both are checked against the
+    filesystem, so a directory that merely has a familiar name is not enough.
+
+    The candidate is tried as itself first (a workbench whose runtime root is
+    the workbench), then as its parent (``<wb>/data``). Order matters: taking
+    the parent first would climb out of a workbench that keeps runtime files at
+    its top level.
+    """
+    if not session_root:
+        return None
+    root = Path(session_root)
+    if not (root / "events.jsonl").is_file():
+        return None
+    for candidate in (root, root.parent):
+        if has_markers(candidate):
+            return candidate.resolve()
+    return None
+
+
+def resolve_root(override=None, *, env=None, inferred=None,
+                 checkout=None) -> tuple[Path, str]:
+    """``(root, source)`` -- source is ``argument``, ``env`` or ``inferred``.
+
+    ``inferred`` is a *candidate* the caller already has evidence for (it runs
+    :func:`infer_from_runtime` itself, because only it knows where the runtime
+    root is). Passing ``None`` means "no evidence", not "look harder".
+
+    ``checkout`` is unused by the decision and kept out of the signature on
+    purpose: a checkout is not a workbench, and accepting it would invite the
+    fallback this module exists to refuse.
+    """
+    explicit = normalize(override)
+    if explicit:
+        return Path(explicit).resolve(), "argument"
+    environ = os.environ if env is None else env
+    from_env = normalize(environ.get(WORKBENCH_ENV))
+    if from_env:
+        return Path(from_env).resolve(), "env"
+    if inferred is not None and has_markers(Path(inferred)):
+        return Path(inferred).resolve(), "inferred"
+    raise WorkbenchRootMissing(
+        "工作台根未解析：$SAFKC_WORKBENCH 未设，且没有可反推的 events.jsonl 证据。"
+        "三选一：①设 $SAFKC_WORKBENCH=<你的工作台目录>；②传 --root <目录>；"
+        "③先跑 init 建工作台。这里不会回落到当前目录或本仓。")
+
+
+def revision(path) -> str:
+    """First :data:`REVISION_CHARS` hex of the file's SHA-256; ``""`` if absent.
+
+    The revision is a property of the **bytes on disk**, so two readers agree
+    without a lock and a save that changed nothing keeps the revision. It is
+    not a counter: a counter needs a writer to keep it honest, and the point of
+    reporting one here is to detect "someone else changed the file".
+    """
+    target = Path(path)
+    try:
+        raw = target.read_bytes()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        raise OSError(f"读不出 {target}：{type(exc).__name__}: {exc}") from None
+    return hashlib.sha256(raw).hexdigest()[:REVISION_CHARS]
+
+
+__all__ = [
+    "REVISION_CHARS", "SCHEMA_VERSION", "WORKBENCH_ENV", "WorkbenchRootMissing",
+    "has_markers", "infer_from_runtime", "normalize", "resolve_root", "revision",
+]

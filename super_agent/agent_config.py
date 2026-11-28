@@ -49,110 +49,42 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
+from . import agent_config_keys as _keys
+from . import agent_config_view as _view
+from . import charter_map as _charter_map
 from . import config_paths as path_rules
+from . import workbench_root as _workbench_root
 from .config import ConfigError
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 CONFIG_REL = ("new_workbench", "config", "agent.json")
 ENV_FILE = "SAFKC_AGENT_CONFIG"
 
-# Per-key environment overrides. A key listed here is read from the variable
-# first and from the JSON file second; a key not listed here is file-only.
-# ``github.token_env`` is absent on purpose: see tests/test_token_env_collision.py (#135).
-ENV = {
-    "paths.state_dir": "SESS_EVENTS_STATE_DIR",
-    "paths.engine_state_dir": "SAFKC_ENGINE_STATE_DIR",
-    "paths.project_env_dir": "SAFKC_PROJECT_ENV_DIR",
-    "paths.sessions_dir": "SESS_WIRE_ROOT",
-    "github.projects_file": "SAFKC_PROJECTS_FILE",
-    "github.allowlist_file": "SAFKC_ALLOWLIST",
-    "quota.config_file": "DEV_QUOTA_CONFIG",
-    "quota.cores_dir": "DEV_QUOTA_CORES_DIR",
-    "models.profiles_file": "SAFKC_MODEL_PROFILES",
-    "charter.root": "SAFKC_CHARTER_ROOT",
-    # ISS-95: the two halves of a charter. The baseline is the general text that
-    # ships with the package; the supplement is this deployment's private
-    # addition. Both are overridable so a test can point them at a temp dir.
-    "charter.baseline_root": "SAFKC_CHARTER_BASELINE",
-    "charter.supplement_root": "SAFKC_CHARTER_SUPPLEMENT",
-    # ISS-95: the session contract ships with the package. A deployment may point
-    # this at its own copy; unset means "use the shipped one", never "use the
-    # workbench's" -- that dependency is what made the package unusable elsewhere.
-    "charter.contract_file": "SAFKC_CHARTER_CONTRACT",
-    "roles.prefixes": "SAFKC_SUPERVISOR_ALIASES",
-    "dispatch.console": "SAFKC_DISPATCH_CONSOLE",
-    # ISS-100 D1: the command ``close`` uses to archive the sessions it bound.
-    # Deliberately absent from ``DEFAULTS`` below: the public default lives in
-    # :mod:`super_agent.config`, and a second copy here would be injected by
-    # :func:`overrides` on every run, outranking a ``--config`` file's own value.
-    "engine.session_archive_cmd": "SAFKC_ARCHIVE_CMD",
-    "engine.supervisor_sid": "SAFKC_SUPERVISOR_SID",
-}
+#: ``$SAFKC_WORKBENCH`` and the workbench root rules live in
+#: :mod:`super_agent.workbench_root` (#81 里程碑 1); re-exported so a caller that
+#: already imports this module keeps one import. It is **not** a second config
+#: layer: the file under the root is still ``agent.json``, read by :func:`load`,
+#: and the root only answers "where is this deployment".
+WORKBENCH_ENV = _workbench_root.WORKBENCH_ENV
 
-#: Built-in session-name prefix → charter file (ISS-95).
-#:
-#: A prefix rule is a **general** fact -- ``wk-`` is a worker, and a worker
-#: reads ``worker.md`` -- so it belongs in the public floor, not in a private
-#: file. ``charter.map`` in ``agent.json`` can add or override entries; the
-#: merged table puts configured entries first.
-#:
-#: Deliberately absent: any entry naming a private project (the old
-#: ``pm-<workbench-name>`` line). ``("pm-", "pm.md")`` covers it, and a private
-#: project name has no business in an open repository.
-DEFAULT_CHARTER_MAP: tuple[tuple[str, str], ...] = (
-    ("supervisor", "supervisor.md"),
-    ("planner", "planner.md"),
-    ("analyst", "analyst.md"),
-    ("reviewer", "reviewer.md"),
-    ("auditor", "auditor.md"),
-    # ``("steward", "steward.md")`` removed 2026-11-28 (user order): the role is
-    # retired, and its charter is kept as a non-loaded archive. A key written as
-    # ``steward-*`` no longer resolves to any charter, so a dispatch to one fails
-    # loudly at warm-up instead of loading a document nothing maintains.
-    ("scout", "scout.md"),
-    ("worker", "worker.md"),
-    ("at-", "analyst.md"),
-    ("at", "analyst.md"),
-    ("qa", "qa.md"),
-    ("pm-", "pm.md"),
-    ("pm", "pm.md"),
-    ("wk", "worker.md"),
-)
+#: The private-file schema this checkout knows how to read. A file declaring any
+#: other value is refused instead of being interpreted under the wrong rules.
+SCHEMA_VERSION = _workbench_root.SCHEMA_VERSION
 
-# Neutral built-ins. None of these names a real project, account, host path or
-# private role spelling: those belong in the untracked file.
-DEFAULTS = {
-    "github.projects": {},
-    "github.projects_file": "",
-    "github.token_env": "GITHUB_TOKEN",
-    "github.token_file": str(CHECKOUT / "auth" / "github.env"),
-    # No default for ``github.allowlist_file``: see the module docstring. A
-    # placeholder path here would outrank a deployment's own ``--config``.
-    "github.allowlist_file": "",
-    "paths.state_dir": "",
-    "paths.project_env_dir": "",
-    "paths.sessions_dir": "",
-    # #140 QA 7222834246: the pre-migration runtime root. Without a declaration
-    # here the value a deployment writes is never read, so every reader saw
-    # "no legacy root" no matter what the file said.
-    "legacy_state_dir": "",
-    "quota.config_file": "",
-    "quota.cores_dir": "",
-    "models.profiles_file": "",
-    "charter.root": "",
-    "charter.baseline_root": "",
-    "charter.supplement_root": "",
-    "charter.project_prefixes": {},
-    "charter.map": {},
-    "roles.prefixes": {},
-    "dispatch.console": "-m super_agent.dispatch_cli",
-    # ISS-101: scheduled-task names per autostart part. Empty in the public
-    # floor -- a task name is a deployment fact, and guessing one would register
-    # or verify the wrong task instead of refusing.
-    "autostart.tasks": {},
-}
+#: Built-in session-name prefix → charter file (ISS-95). The table and its merge
+#: rule live in :mod:`super_agent.charter_map` (#81 里程碑 1); re-exported here so
+#: ``agent_config.DEFAULT_CHARTER_MAP`` and ``agent_config.charter_map()`` keep
+#: answering for every existing caller.
+DEFAULT_CHARTER_MAP = _charter_map.DEFAULT_CHARTER_MAP
+
+#: The two tables above live in :mod:`super_agent.agent_config_keys` (#81
+#: 里程碑 1): data, not behaviour, and re-exported so every existing caller
+#: (and ``tests/test_token_env_collision.py``) keeps reading them from here.
+ENV = _keys.ENV
+DEFAULTS = _keys.DEFAULTS
 
 # ``env`` names for the two GitHub token layers: the variable to read the value
 # from, and the file to read it out of. Kept out of ``ENV`` because a token is
@@ -170,8 +102,66 @@ class AgentConfigError(ConfigError):
     """
 
 
+#: Re-exported: the root refusal is a ``ConfigError`` too, so every entry point
+#: already turns it into rc=2 with the message intact. Defined in
+#: :mod:`super_agent.workbench_root`, where the rule lives.
+WorkbenchRootMissing = _workbench_root.WorkbenchRootMissing
+
+
 _CACHE: dict | None = None
 _CACHE_PATH: str | None = None
+
+
+def config_path_for(root=None, *, env=None) -> Path:
+    """The private file for a workbench ``root`` (``agent.json`` under it).
+
+    ``root`` is a *directory*; ``$SAFKC_AGENT_CONFIG`` still wins because it
+    names a file directly and that is a narrower statement than a directory.
+    Both unset leaves :func:`config_path`'s checkout-relative answer, which is
+    the fresh-clone shape and must stay working.
+    """
+    raw = _workbench_root.normalize(root)
+    if raw:
+        return Path(raw).resolve().joinpath(*CONFIG_REL)
+    return config_path()
+
+
+def root() -> tuple[Path, str]:
+    """``(workbench root, source)``: argument → ``$SAFKC_WORKBENCH`` → refusal.
+
+    The reverse inference is **not** attempted here: it needs a runtime root,
+    which only a caller with a ``cfg`` has. Callers that have one pass
+    ``inferred=`` to :func:`super_agent.workbench_root.resolve_root` themselves,
+    so the WARN it owes the operator is printed where the evidence was found.
+    """
+    return _workbench_root.resolve_root()
+
+
+def schema_problem(doc) -> str:
+    """Why ``doc`` cannot be declared ``schema_version`` :data:`SCHEMA_VERSION`.
+
+    ``""`` means fine. A missing key is fine too -- the version was introduced
+    after deployments already had a file, and refusing them would break every
+    upgrade. What is **not** fine is a *different* integer: that file was
+    written for other rules, and reading it under these is the "looks
+    configured, is not" failure this checkout keeps paying for.
+    """
+    if not isinstance(doc, dict):
+        return f"顶层应是 JSON 对象，实际是 {type(doc).__name__}"
+    declared = doc.get("schema_version")
+    if declared is None:
+        return ""
+    if isinstance(declared, bool) or not isinstance(declared, int):
+        return f"schema_version 应是整数，实际是 {declared!r}"
+    if declared != SCHEMA_VERSION:
+        return (f"schema_version={declared} 高于/低于本机支持的 {SCHEMA_VERSION}："
+                "这份配置是另一套规则写的，不能按当前规则解释")
+    return ""
+
+
+def revision_of(path) -> str:
+    """The file's revision, or ``""`` when the file does not exist."""
+    return _workbench_root.revision(path)
 
 
 def config_path() -> Path:
@@ -201,6 +191,24 @@ def _read(path: Path) -> dict:
     return data
 
 
+def peek(path: Path | str) -> dict:
+    """Read one private file **without** touching the cached mapping.
+
+    ``load`` caches by path, and that is right for a process that has exactly
+    one deployment. A service that inspects *another* root must not leave this
+    process answering from that root afterwards: measured, ``inspect(<other>)``
+    followed by ``overrides()`` described the inspected workbench instead of
+    this one. Absent still answers ``{}``; corrupt still raises, because a caller
+    that asked about one file deserves that file's error.
+    """
+    target = Path(path).resolve()
+    data = _read(target)
+    problem = schema_problem(data)
+    if problem:
+        raise AgentConfigError(f"{target}：{problem}")
+    return data
+
+
 def load(path: Path | str | None = None, *, refresh: bool = False) -> dict:
     """The raw private mapping (dotted keys, ``{}`` for a missing file).
 
@@ -212,7 +220,11 @@ def load(path: Path | str | None = None, *, refresh: bool = False) -> dict:
     key = str(target)
     if _CACHE is not None and not refresh and _CACHE_PATH == key:
         return _CACHE
-    _CACHE = _read(target)
+    data = _read(target)
+    problem = schema_problem(data)
+    if problem:
+        raise AgentConfigError(f"{target}：{problem}")
+    _CACHE = data
     _CACHE_PATH = key
     return _CACHE
 
@@ -324,26 +336,8 @@ def charter_project_prefixes() -> tuple:
 
 
 def charter_map() -> tuple:
-    """``(prefix, leaf)`` pairs, longest prefix first.
-
-    The built-in table is a **floor, not a default to be replaced**: a session
-    name prefix is a general fact (``wk-`` reads ``worker.md``), and a fresh
-    clone that configured nothing must still get its charters. A configured
-    ``charter.map`` is merged **in front** so a deployment can override a
-    prefix or add one, without restating the whole table. Before ISS-95 only the
-    configured table was returned -- empty in every deployment, so
-    ``charter_for()`` answered "" for every name and warm-up injected nothing.
-    """
-    configured = get("charter.map") or {}
-    merged: list[tuple[str, str]] = []
-    if isinstance(configured, dict):
-        merged.extend((str(k).lower(), str(v)) for k, v in configured.items()
-                      if str(v).strip())
-    seen = {k for k, _ in merged}
-    merged.extend((k, v) for k, v in DEFAULT_CHARTER_MAP if k not in seen)
-    # Longest prefix first: ``pm-<project>`` must win over ``pm``.
-    merged.sort(key=lambda kv: len(kv[0]), reverse=True)
-    return tuple(merged)
+    """``(prefix, leaf)`` pairs, longest prefix first; see :mod:`charter_map`."""
+    return _charter_map.merge(get("charter.map") or {})
 
 
 def role_prefixes() -> dict:
@@ -384,91 +378,22 @@ def autostart_tasks() -> dict:
 def overrides() -> dict:
     """The overrides dict for ``config.load(overrides=...)``.
 
-    Only keys ``config`` declares are mapped: an undeclared key would bypass
-    ``config.validate`` and become a second source of truth.
-
-    ``engine.session_state_dir`` is derived here when ``paths.state_dir`` is not
-    configured -- the **only** fallback in the package, because a second one is
-    how two answers start disagreeing about one file. The derived value is
-    absolute (``<checkout>/data``): a relative one moves with the process's
-    working directory, so the same command run from two places wrote two
-    ledgers (#98 P0-1).
+    The projection lives in :mod:`super_agent.agent_config_view` (#81 里程碑 1):
+    it maps this module's answers onto the keys ``config`` declares, and that is
+    a second subject with its own failure modes, not loader work. Re-exported so
+    every caller keeps one import.
     """
-    from . import config as config_mod
-
-    out: dict = {}
-    state = state_dir()
-    session_root = state or str(
-        (CHECKOUT / str(config_mod.DEFAULTS.get("state_dir") or "data")).resolve())
-    if state:
-        out["state_dir"] = state
-    engine_state = engine_state_dir()
-    if engine_state:
-        out["state_dir"] = engine_state
-    # ``paths`` is a declared section, so mapping it here goes through
-    # ``config.validate`` like every other key. Only a value that resolves is
-    # mapped: ``overrides`` is merged **last**, so ``""`` would replace a
-    # ``--config`` file's own value (#98 P0-2, one section over).
-    penv = project_env_dir()
-    if penv:
-        out.setdefault("paths", {})["project_env_dir"] = penv
-    engine: dict = {}
-    if session_root:
-        engine["session_state_dir"] = session_root
-    profiles = model_profiles_file()
-    if profiles:
-        engine["model_profiles_path"] = profiles
-    allow = allowlist_file()
-    if allow:
-        engine["project_allowlist"] = allow
-    console = dispatch_console()
-    if console:
-        engine.setdefault("dispatch", {})["console"] = console
-    lwa = lwa_root()
-    if lwa:
-        engine["lwa_root"] = lwa
-    # #140 QA 7222834246: a top-level key, mapped at the top level. Every
-    # reader builds its cfg from ``overrides()``, so leaving it out made the
-    # declared pre-migration root invisible to all of them.
-    legacy = legacy_state_dir()
-    if legacy:
-        out["legacy_state_dir"] = legacy
-    archive = session_archive_cmd()
-    if archive:
-        engine["session_archive_cmd"] = archive
-    supervisor_sid = str(get("engine.supervisor_sid") or "").strip()
-    if supervisor_sid:
-        engine["supervisor_sid"] = supervisor_sid
-    supervisor_keys = get("engine.supervisor_keys")
-    if isinstance(supervisor_keys, list):
-        engine["supervisor_keys"] = supervisor_keys
-    char = charter_root()
-    if char:
-        engine["charter_root"] = char
-    if engine:
-        out["engine"] = engine
-    table = projects()
-    if table:
-        out.setdefault("github", {})["projects"] = table
-    pfile = projects_file()
-    if pfile:
-        out.setdefault("github", {})["projects_file"] = pfile
-    return out
+    return _view.overrides(sys.modules[__name__])
 
 
 def describe() -> dict:
-    """A printable summary for ``doctor``-style checks. Never includes a secret."""
-    return {
-        "config_path": str(config_path()),
-        "exists": config_path().is_file(),
-        "state_dir": state_dir() or "(未配置，派生 config.DEFAULTS.state_dir)",
-        "engine_state_dir": engine_state_dir() or "(未配置，复用 state_dir)",
-        "sessions_dir": sessions_dir() or "(未配置，回落 super_agent.paths)",
-        "project_env_dir": project_env_dir() or "(未配置)",
-        "projects": len(projects()),
-        "projects_file": projects_file() or "(未配置)",
-        "charter_root": charter_root() or "(未配置)",
-    }
+    """A printable summary for ``doctor``-style checks; never a secret."""
+    return _view.describe(sys.modules[__name__])
+
+
+def describe_redacted() -> dict:
+    """``describe()`` with paths relative to the workbench root."""
+    return _view.describe_redacted(sys.modules[__name__])
 
 
 def _reset_cache() -> None:
@@ -479,11 +404,16 @@ def _reset_cache() -> None:
 
 
 __all__ = [
-    "AgentConfigError", "ENV", "DEFAULTS", "allowlist_file", "autostart_tasks",
+    "AgentConfigError", "ENV", "DEFAULTS", "SCHEMA_VERSION", "WORKBENCH_ENV",
+    "WorkbenchRootMissing",
+    "allowlist_file", "autostart_tasks",
     "charter_map", "charter_project_prefixes", "charter_root", "config_path",
+    "config_path_for",
     "lwa_root",
-    "describe", "dispatch_console", "engine_state_dir", "get", "load", "model_profiles_file",
+    "describe", "describe_redacted", "dispatch_console", "engine_state_dir", "get",
+    "load", "model_profiles_file",
     "overrides", "project_env_dir", "projects", "projects_file", "quota_config",
-    "quota_cores_dir", "role_prefixes", "sessions_dir", "state_dir",
+    "quota_cores_dir", "revision_of", "role_prefixes", "root", "schema_problem",
+    "sessions_dir", "state_dir",
     "token_source",
 ]

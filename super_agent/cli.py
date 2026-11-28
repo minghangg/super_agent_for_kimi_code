@@ -22,6 +22,7 @@ are told apart by the message.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import sys
@@ -39,6 +40,7 @@ from . import timefmt
 from . import session_ledger
 from . import assignments as asg_mod
 from . import cli_resolve
+from . import cli_session_view
 from . import config_paths as path_rules
 from . import needs as needs_mod
 from . import runloop
@@ -503,6 +505,43 @@ def cmd_doctor(args) -> int:
     return 0 if worst != "fail" else 1
 
 
+def cmd_inspect(args) -> int:
+    """``inspect``: what this (or a named) workbench root resolves to (#81 里程碑 1).
+
+    Prints and returns; the service answers, this renders. ``--json`` exists
+    because the same service is what milestone 3's page will call, so the
+    machine-readable form has to be a real output rather than a second function.
+
+    Exit codes follow the rest of the CLI: 0 resolved, 1 resolved but with
+    problems worth fixing (a warning the operator must read), 2 nothing
+    resolved. ``doctor`` uses the same split, so one habit covers both.
+    """
+    from . import workbench_service
+
+    out = workbench_service.inspect(getattr(args, "root", None))
+    if getattr(args, "json", False):
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2, default=str) + "\n")
+        return 0 if out["ok"] and not out["warnings"] else (2 if not out["ok"] else 1)
+    ev = out["evidence"]
+    for line in out["errors"]:
+        print(f"inspect: {line}", file=sys.stderr)
+    if not out["ok"]:
+        return 2
+    print(f"workbench  root={ev['root']} source={ev['root_source']}")
+    print(f"config     {ev['config_path']} exists={ev['config_exists']} "
+          f"revision={ev['revision'] or '-'} schema={ev['schema_version']}")
+    missing = [k for k, v in ev["dirs"].items() if not v]
+    print(f"dirs       present={sum(1 for v in ev['dirs'].values() if v)}"
+          f"/{len(ev['dirs'])}" + (f" missing={','.join(missing)}" if missing else ""))
+    token = ev["token"]
+    print(f"token      env={token['env']} env_present={token['env_present']} "
+          f"file={token['file']} bytes={token['file_bytes']} "
+          f"configured={token['configured']}")
+    for warn in out["warnings"]:
+        print(f"WARN {warn}", file=sys.stderr)
+    return 1 if out["warnings"] else 0
+
+
 def cmd_unblock(args) -> int:
     """``blocked -> working`` for one assignment, with the reason recorded.
 
@@ -570,7 +609,7 @@ def cmd_replay(args) -> int:
                      session_api=_session_api(getattr(args, "session_api", None)))
     at = getattr(args, "at", None)
     if at or getattr(args, "sessions", False):
-        return _cmd_replay_sessions(engine, args)
+        return cli_session_view.render_replay(engine, at)
     if getattr(args, "issue", None) is None:
         print("replay: give --issue <n>, or --at/--sessions for the session view",
               file=sys.stderr)
@@ -597,37 +636,6 @@ def cmd_replay(args) -> int:
     return 0
 
 
-def _cmd_replay_sessions(engine, args) -> int:
-    """`replay --at <ISO>` / `replay --sessions`: session truth as of an instant."""
-    at = getattr(args, "at", None)
-    try:
-        state = engine.replay_sessions(at)
-    except session_events.SessionStreamNotConfigured as exc:
-        print(f"replay refused: {exc}", file=sys.stderr)
-        return 2
-    except Exception as exc:  # noqa: BLE001
-        print(f"replay failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
-    missing = " (missing)" if state.get("missing") else ""
-    print(f"session replay  events={state['events_path']}{missing} "
-          f"at={at or '(newest)'} applied={state['applied']} skipped={state['skipped']}")
-    active = state["keys_active"]
-    if not active:
-        print(NONE_TEXT)
-    for key in sorted(active):
-        sid = active[key]
-        rec = state["sessions"].get(sid) or {}
-        profile = rec.get("profile") or {}
-        profile_text = ",".join(f"{k}={profile[k]}" for k in sorted(profile)) or "-"
-        print(f"- {key:<16} sid={sid[:26]:<28} role={rec.get('role') or '-':<10} "
-              f"issue={rec.get('issue') if rec.get('issue') is not None else '-':<6} "
-              f"profile={profile_text}")
-    if len(active) < len(state["keys"]):
-        dropped = sorted(set(state["keys"]) - set(active))
-        print(f"archived-or-gone keys: {', '.join(dropped)}")
-    return 0
-
-
 def cmd_reconcile(args) -> int:
     """Three-way session check: lifecycle replay × sessions.json × live server.
 
@@ -640,7 +648,7 @@ def cmd_reconcile(args) -> int:
     server_sids = None
     if not args.no_server:
         try:
-            server_sids = _live_sids(args.live_file)
+            server_sids = cli_session_view.live_sids(args.live_file)
         except Exception as exc:  # noqa: BLE001
             print(f"reconcile: live session list unavailable: "
                   f"{type(exc).__name__}: {exc}", file=sys.stderr)
@@ -783,51 +791,6 @@ def cmd_reporter(args) -> int:
     return 0
 
 
-def _live_sids(live_file: str | None) -> set[str]:
-    """Live sids from a saved console list, or by asking this package's console.
-
-    The console is :mod:`super_agent.console` -- this checkout's own module, run
-    as ``python -m super_agent.console list`` with ``cwd`` set to the checkout so
-    the package is importable. The module form is required, not a preference:
-    running the file by path breaks its relative imports
-    (``ImportError: attempted relative import with no known parent package``).
-
-    ``engine.session_console_path`` (when configured) may name another console,
-    but it is still invoked as a module or an executable that answers ``list``.
-    """
-    if live_file:
-        return session_events.parse_server_list(Path(live_file))
-    import subprocess
-    checkout = Path(__file__).resolve().parents[1]
-    configured: list[str] = []
-    try:
-        console_cfg = str((_load_config().get("engine") or {}).get(
-            "session_console_path") or "").strip()
-    except Exception:                     # noqa: BLE001  config faults surface elsewhere
-        console_cfg = ""
-    if console_cfg.startswith("-m "):
-        configured = [sys.executable, *console_cfg.split()]
-    elif console_cfg:
-        configured = [sys.executable, console_cfg]
-    console_module = checkout / "super_agent" / "console.py"
-    if not configured and not console_module.is_file():
-        raise RuntimeError("session console not found: super_agent/console.py")
-    argv = configured or [sys.executable, "-m", "super_agent.console", "list"]
-    if configured:
-        argv = argv + ["list"]
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=60, cwd=str(checkout))
-    if done.returncode != 0:
-        raise RuntimeError(
-            (done.stderr or done.stdout or "console list failed").strip()[:200])
-    return session_events.parse_sids(done.stdout or "")
-
-
-def _load_config() -> dict:
-    """This package's config, private overrides included (one loader, one gate)."""
-    from . import agent_config
-    return config_mod.load(overrides=agent_config.overrides())
-
-
 # ------------------------------------------------------------------- arguments
 def _positive_float(text: str) -> float:
     try:
@@ -931,6 +894,16 @@ def build_parser() -> argparse.ArgumentParser:
                           help="print one project's environment document "
                                "(file name = gh_projects.json key)")
     p_doctor.set_defaults(func=cmd_doctor)
+
+    p_inspect = sub.add_parser(
+        "inspect", help="show what a workbench root resolves to (read-only)")
+    _add_common(p_inspect, suppress=True)
+    p_inspect.add_argument("--root", default=None,
+                           help="workbench directory (default: $SAFKC_WORKBENCH, "
+                                "then the events.jsonl reverse inference)")
+    p_inspect.add_argument("--json", action="store_true",
+                           help="machine-readable result (the shape the UI reads)")
+    p_inspect.set_defaults(func=cmd_inspect)
 
     p_unblock = sub.add_parser("unblock", help="move one blocked assignment back to working")
     _add_common(p_unblock, suppress=True)
@@ -1047,8 +1020,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_recycle.add_argument("rest", nargs=argparse.REMAINDER)
     p_recycle.set_defaults(func=cmd_recycle)
 
-    for sub_parser in (p_once, p_run, p_status, p_doctor, p_unblock, p_resolve,
-                       p_replay, p_resume, p_rec, p_brief, p_ctx, p_rep):
+    for sub_parser in (p_once, p_run, p_status, p_doctor, p_inspect, p_unblock,
+                       p_resolve, p_replay, p_resume, p_rec, p_brief, p_ctx, p_rep):
         sub_parser.set_defaults(_has_common=True)
 
     return parser

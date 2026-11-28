@@ -1,0 +1,297 @@
+"""The one service the CLI and (later) the local UI both call — read-only half.
+
+Why this module exists (#81 里程碑 1, 重设计 cid 7046538907 §3)
+------------------------------------------------------------
+``#81`` originally proposed a ``workbench.json`` beside ``agent.json``. That is a
+second真源: two files, two loaders, two answers about one deployment. The重设计
+keeps ``agent.json`` (read by :mod:`super_agent.agent_config`, the one loader)
+and adds this service instead — a narrow interface over *that* configuration, so
+a page and a command line cannot disagree about what is configured.
+
+Milestone 1 is the read-only half only: ``inspect``, ``validate``, ``init``.
+Backup, migration and archive are milestone 2; the UI is milestone 3. Nothing
+here writes production configuration — ``init`` writes only into a root the
+caller names, and refuses a root that is not empty.
+
+Every function returns a structured dict with the same keys (``ok``, ``code``,
+``operation_id``, ``evidence``, ``errors``, ``warnings``) so a caller never has
+to guess what shape came back, and the UI does not invent a second vocabulary.
+Nothing here prints: the CLI renders, this module answers.
+
+Two rules carried from the重设计 and enforced here rather than documented:
+
+* **No credential value, ever.** ``inspect`` names the source (the env variable,
+  or the file with the workbench prefix stripped). A caller that needs the value
+  asks :mod:`super_agent.github.token`.
+* **A found path is not a validated path.** ``inspect`` reports what resolves;
+  ``validate`` says whether a candidate document may be saved. They are separate
+  calls because milestone 4's write path must run ``validate`` *before* saving,
+  and a single "check" that both reports and approves is how a half-valid file
+  gets written.
+"""
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from pathlib import Path
+
+from . import agent_config
+from . import agent_config_view
+from . import workbench_root
+
+#: What ``init`` creates, and what ``inspect`` reports on. Relative to the root.
+#: ``archive/issues`` is the #81 archive location; ``backups`` and ``trash`` are
+#: created empty because the重设计 §2 lists them as part of the layout, and a
+#: directory nobody creates is a directory every caller has to create.
+DIRS = ("config", "data", "state", "handoff", "archive/issues", "backups",
+        "trash", "auth")
+
+#: Required by ``inspect``/``validate`` as "installed", not merely present:
+#: a workbench without these was never finished, and every path below it would
+#: resolve into directories nothing maintains.
+REQUIRED_DIRS = ("config", "data", "handoff")
+
+#: Name of the private document, relative to the root: the same file the loader
+#: reads, seen from inside the root (see :data:`workbench_root.CONFIG_REL`).
+CONFIG_REL = "/".join(workbench_root.CONFIG_REL)
+
+#: Files ``init`` writes. The ``engine.json`` floor carries ``stage:on-hold``
+#: (#81 acceptance 11): a generated workbench whose engine ignores the hold
+#: label would start work on held issues, which is worse than not installing.
+ENGINE_FLOOR = {
+    "role": "supervisor",
+    "mode": "observe",
+    "state_dir": "data",
+    "legacy_state_dir": "",
+    "github": {"source": "none", "on_hold_labels": ["stage:on-hold"]},
+    "engine": {"creation_mode": "pm_created"},
+}
+
+ALLOWLIST_FLOOR = {
+    "schema_version": 1,
+    "defaults": {"mode": "observe", "creation_mode": "pm_created"},
+    "projects": {},
+}
+
+AGENT_FLOOR = {
+    "schema_version": agent_config.SCHEMA_VERSION,
+    "paths": {"state_dir": "data"},
+}
+
+
+def _result(operation: str, *, ok: bool = True, code: str = "ok",
+            evidence=None, errors=None, warnings=None) -> dict:
+    """One answer, in the one shape every caller may rely on."""
+    return {"ok": bool(ok), "code": code, "operation": operation,
+            "operation_id": uuid.uuid4().hex[:12],
+            "evidence": evidence or {}, "errors": list(errors or []),
+            "warnings": list(warnings or [])}
+
+
+def _note(result: dict, message: str) -> dict:
+    result["warnings"].append(message)
+    return result
+
+
+# ------------------------------------------------------------------ inspect
+def inspect(root=None, *, env=None, inferred=None) -> dict:
+    """What this deployment resolves to. Read-only; never raises for a bad root.
+
+    A missing root is a *result* (``ok=False``, ``code=root_missing``), not an
+    exception: ``inspect`` is the call a page makes on startup, and a page that
+    throws instead of rendering "not configured" is a page nobody can use to fix
+    it. Commands that must not run without a root check ``ok`` themselves.
+    """
+    try:
+        # ``inferred`` is the caller's *runtime* root (that is the thing it can
+        # name); the workbench above it is derived here, so the evidence check
+        # happens in one place -- ``infer_from_runtime`` -- rather than twice.
+        resolved, source = workbench_root.resolve_root(
+            root, env=env, inferred=workbench_root.infer_from_runtime(inferred))
+    except workbench_root.WorkbenchRootMissing as exc:
+        return _result("inspect", ok=False, code="root_missing", errors=[str(exc)])
+    warnings: list[str] = []
+    if source == "inferred":
+        # The one WARN the reverse inference owes: it answered without being
+        # told, so the operator must know which directory it picked.
+        warnings.append(f"工作台根是反推得到的（{resolved}）；建议显式设 "
+                        f"${workbench_root.WORKBENCH_ENV}")
+    cfg_path = resolved / CONFIG_REL
+    evidence = {
+        "root": str(resolved),
+        "root_source": source,
+        "config_path": str(cfg_path),
+        "config_exists": cfg_path.is_file(),
+        "revision": workbench_root.revision(cfg_path),
+        "dirs": {},
+        "schema_version": None,
+        "projects": 0,
+        "token": {},
+    }
+    for name in DIRS + tuple(d for d in REQUIRED_DIRS if d not in DIRS):
+        evidence["dirs"][name] = (resolved / name).is_dir()
+    for name in REQUIRED_DIRS:
+        if not evidence["dirs"].get(name):
+            warnings.append(f"缺目录 {name}/：内容缺＝没装好（重设计 §2 启动顺序第 4 步）")
+    doc: dict = {}
+    if cfg_path.is_file():
+        try:
+            doc = agent_config.peek(cfg_path)
+        except agent_config.AgentConfigError as exc:
+            return _result("inspect", ok=False, code="config_unreadable",
+                           evidence=evidence, errors=[str(exc)], warnings=warnings)
+        evidence["schema_version"] = doc.get("schema_version")
+        evidence["projects"] = len(_project_table(doc))
+    else:
+        warnings.append(f"{CONFIG_REL} 不存在：工作台未初始化，跑 init --root <path>")
+    evidence["token"] = _token_source(resolved, doc)
+    evidence["redacted"] = agent_config_view.describe_redacted(
+        agent_config, doc=doc, config_path=cfg_path, root=resolved)
+    return _result("inspect", evidence=evidence, warnings=warnings)
+
+
+def _token_source(root: Path, doc: dict | None = None) -> dict:
+    """Which credential source is configured — the *source*, never the value.
+
+    ``configured`` means "a value is reachable", checked without reading it into
+    this module: the env variable's presence, or the file's size. A zero-byte
+    token file is not configured, and reporting it as configured is how an
+    anonymous run gets described as authenticated.
+
+    The file is read from ``doc`` when the caller inspecting a root supplies it:
+    falling back to the ambient loader here named *this* checkout's
+    ``auth/github.env`` while describing somebody else's workbench (measured).
+    A relative path is resolved against the root; nothing is expanded against
+    the process working directory.
+    """
+    env_name, token_file = agent_config.token_source()
+    if doc is not None:
+        github = (doc.get("github") or {}) if isinstance(doc, dict) else {}
+        env_name = str(github.get("token_env") or env_name)
+        token_file = str(github.get("token_file") or "").strip()
+    path = Path(token_file).expanduser() if token_file else root / "auth" / "github.env"
+    if not path.is_absolute():
+        path = root / path
+    present_env = bool((os.environ.get(env_name) or "").strip())
+    size = path.stat().st_size if path.is_file() else 0
+    return {"env": env_name, "env_present": present_env,
+            "file": str(path), "file_bytes": size,
+            "configured": present_env or size > 0}
+
+
+def _project_table(doc: dict) -> dict:
+    """``name -> owner/repo`` from ``doc`` alone, without the ambient loader.
+
+    ``agent_config.projects()`` answers for the ambient deployment; a service
+    inspecting a root it was handed must answer from that root's document. Same
+    two layers, same normalisation (lower-cased name, blank dropped) -- the
+    loader's own rule, applied to this document instead of the cached one.
+    """
+    table = ((doc or {}).get("github") or {}).get("projects") or {}
+    if not isinstance(table, dict):
+        return {}
+    return {str(k).lower(): str(v) for k, v in table.items() if str(v).strip()}
+
+
+# ----------------------------------------------------------------- validate
+def validate(candidate, *, schema_version=None) -> dict:
+    """May ``candidate`` be the private document? Answers, does not save.
+
+    Two layers, in this order: the document's own shape (mapping, declared
+    ``schema_version``) and then ``config.validate`` — the one gate the engine
+    already trusts — over the merged result. Running the gate here rather than
+    re-implementing its checks is the point: a second opinion about what a valid
+    config is would be the "two answers" failure this service exists to prevent.
+    """
+    from . import config as config_mod
+
+    if not isinstance(candidate, dict):
+        return _result("validate", ok=False, code="schema_invalid",
+                       errors=[f"顶层应是 JSON 对象，实际是 {type(candidate).__name__}"])
+    want = agent_config.SCHEMA_VERSION if schema_version is None else schema_version
+    problem = agent_config.schema_problem(
+        {"schema_version": candidate.get("schema_version", want)})
+    evidence = {"schema_version": candidate.get("schema_version"), "merged_keys": []}
+    if problem:
+        return _result("validate", ok=False, code="schema_invalid",
+                       evidence=evidence, errors=[problem])
+    try:
+        merged = config_mod.load(overrides=candidate)
+    except config_mod.ConfigError as exc:
+        return _result("validate", ok=False, code="config_invalid",
+                       evidence=evidence, errors=[str(exc)])
+    evidence["merged_keys"] = sorted(merged)
+    evidence["revision_candidate"] = _candidate_revision(candidate)
+    return _result("validate", evidence=evidence)
+
+
+def _candidate_revision(candidate: dict) -> str:
+    """The revision the document *would* have — stable for the same content.
+
+    Sorted keys and no whitespace, so two callers that build the same mapping in
+    a different order compute the same revision and a spurious conflict is not
+    reported as a concurrent edit.
+    """
+    import hashlib
+
+    raw = json.dumps(candidate, sort_keys=True, ensure_ascii=False,
+                     separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:workbench_root.REVISION_CHARS]
+
+
+# --------------------------------------------------------------------- init
+def init(root=None, *, env=None, force: bool = False) -> dict:
+    """Create the skeleton a fresh workbench needs. Never overwrites a file.
+
+    Refuses a root that already holds a ``config/agent.json`` unless ``force``
+    — "init wrote over my configuration" is unrecoverable from inside the tool,
+    and the caller who wants that can delete the file deliberately.
+
+    Writes only inside ``root``. Nothing is created under this checkout, and no
+    token is written: ``auth/`` is created empty, because a credential is the
+    user's to place (docs/auth.md).
+    """
+    explicit = workbench_root.normalize(root)
+    if not explicit:
+        return _result("init", ok=False, code="root_required",
+                       errors=["init 需要一个空目录：--root <path>（"
+                               f"或先设 ${workbench_root.WORKBENCH_ENV}）"])
+    target = Path(explicit).resolve()
+    cfg_path = target / CONFIG_REL
+    if cfg_path.exists() and not force:
+        return _result("init", ok=False, code="already_initialized",
+                       evidence={"root": str(target), "config_path": str(cfg_path)},
+                       errors=[f"{cfg_path} 已存在：init 不覆盖已有配置"
+                               "（确要重建请加 --force）"])
+    created: list[str] = []
+    try:
+        for name in DIRS:
+            path = target / name
+            if not path.is_dir():
+                path.mkdir(parents=True, exist_ok=True)
+                created.append(f"{name}/")
+        files = {CONFIG_REL: AGENT_FLOOR, "engine.json": ENGINE_FLOOR,
+                 "allowlist.json": ALLOWLIST_FLOOR}
+        for rel, doc in files.items():
+            path = target / rel
+            if path.exists() and not force:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
+                            encoding="utf-8")
+            created.append(rel)
+    except OSError as exc:
+        # Fail loudly with the directory named: a half-built workbench that
+        # reports success is what makes the next command fail far from here.
+        return _result("init", ok=False, code="write_failed",
+                       evidence={"root": str(target), "created": created},
+                       errors=[f"写 {target} 失败：{type(exc).__name__}: {exc}"])
+    evidence = {"root": str(target), "created": created,
+                "config_path": str(cfg_path),
+                "revision": workbench_root.revision(cfg_path)}
+    return _result("init", evidence=evidence)
+
+
+__all__ = ["ALLOWLIST_FLOOR", "AGENT_FLOOR", "CONFIG_REL", "DIRS",
+           "ENGINE_FLOOR", "REQUIRED_DIRS", "init", "inspect", "validate"]
