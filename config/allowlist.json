@@ -1,8 +1,4 @@
 {"schema_version": 1,
  "defaults": {"mode": "observe", "creation_mode": "pm_created"},
- "projects": {
-  "superagent": {"repo": "safkc-bot/super_agent_for_kimi_code",
-                 "cwd": ".",
-                 "mode": "observe", "creation_mode": "pm_created",
-                 "issues": [1], "actions": ["bus_inject", "collect", "bind", "archive", "reconcile"],
-                 "max_active_writers": 1, "roles": ["worker", "qa"], "at_mode": false}}}
+ "_comment": "出厂是空的项目表，故意留给你填：它决定引擎能碰哪个项目、哪张单、哪个动作。没有项目＝引擎照常读数据源，但不派任何动作。字段见 config/sample.allowlist.json；真实部署常把这一份指向未跟踪的 allowlist.local.json（只可覆盖已有项目的 repo/issues 等字段，不能新增项目）。",
+ "projects": {}}

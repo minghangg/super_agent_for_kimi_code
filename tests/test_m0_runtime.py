@@ -957,25 +957,37 @@ class AllowlistSummary(Base):
 class ShippedAllowlist(Base):
     """Same-block item 3: assist can really dispatch one action.
 
-    The shipped file names a **test issue** rather than a fixed one (the probe
-    target is ``#1``), and the real repository name lives in an untracked
-    overlay. The assertions therefore read the shipped issue number instead of
-    hard-coding it, and never assume the overlay exists.
+    #146 emptied the shipped file (see ``test_iss146_onboarding``), so this
+    class now builds its own one-project table instead of reading a repository
+    name out of ``config/allowlist.json``. Keeping the dispatch assertion here
+    is the point: the file's contents are not what enables dispatch.
     """
 
-    def shipped(self) -> ProjectAllowlist:
-        return ProjectAllowlist(ROOT / "config" / "allowlist.json")
-
-    def shipped_issue(self) -> int:
-        gate = self.shipped()
-        return int(gate.data["projects"]["superagent"]["issues"][0])
-
-    def test_shipped_allowlist_permits_bus_inject(self):
-        shipped = json.loads((ROOT / "config" / "allowlist.json").read_text("utf-8"))
-        actions = shipped["projects"]["superagent"]["actions"]
-        self.assertIn("bus_inject", actions)
-        gate = self.shipped()
-        self.assertTrue(gate.check("superagent", self.shipped_issue(), "bus_inject")[0])
+    def test_assist_mode_dispatches_once_with_a_stub_bus(self):
+        bus = FakeBus()
+        issue = 28
+        allow = {"schema_version": 1,
+                 "defaults": {"mode": "observe", "creation_mode": "pm_created"},
+                 "projects": {"demo": {"repo": "owner/demo", "cwd": ".",
+                                       "mode": "assist",
+                                       "creation_mode": "pm_created",
+                                       "issues": [issue],
+                                       "actions": ["bus_inject", "collect"],
+                                       "max_active_writers": 1}}}
+        self.allow_path.write_text(json.dumps(allow), encoding="utf-8")
+        engine = Engine(config.load(None, {"github": {"source": "none"},
+                                           "mode": "assist"}),
+                        Store(self.state), NullSource(), bus,
+                        project_allowlist=ProjectAllowlist(self.allow_path))
+        self.assertTrue(engine.dispatch_enabled, "assist enables dispatch")
+        out = engine._dispatch({"kind": "bus_inject",
+                                "event": "event.agent.needs_person",
+                                "issue": issue, "input_ref": str(issue),
+                                "payload": {}})
+        self.assertTrue(out["dispatched"], out)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(engine.store.load_counters()["external_actions"], 1)
+        self.assertEqual(len(bus.injected), 1)
 
     def test_overlay_is_ignored_when_absent_and_wins_when_present(self):
         """The overlay may override ``repo`` only; the tracked policy stands."""
@@ -1006,24 +1018,6 @@ class ShippedAllowlist(Base):
         self.assertTrue(gate.data is not None)
         self.assertEqual(gate.data["projects"]["demo"]["issues"], [28])
         self.assertIn("issues", gate.summary()["error"])
-
-    def test_assist_mode_dispatches_once_with_a_stub_bus(self):
-        bus = FakeBus()
-        shipped = self.shipped()
-        issue = self.shipped_issue()
-        engine = Engine(config.load(None, {"github": {"source": "none"},
-                                           "mode": "assist"}),
-                        Store(self.state), NullSource(), bus,
-                        project_allowlist=shipped)
-        self.assertTrue(engine.dispatch_enabled, "assist enables dispatch")
-        out = engine._dispatch({"kind": "bus_inject",
-                                "event": "event.agent.needs_person",
-                                "issue": issue, "input_ref": str(issue),
-                                "payload": {}})
-        self.assertTrue(out["dispatched"], out)
-        self.assertTrue(out["ok"], out)
-        self.assertEqual(engine.store.load_counters()["external_actions"], 1)
-        self.assertEqual(len(bus.injected), 1)
 
 
 class CmdlineProbeCache(unittest.TestCase):

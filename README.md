@@ -73,30 +73,93 @@ python -m super_agent.requirements approve --role supervisor --project <项目> 
 
 ## 想试
 
-Python 3.10+ 与 `aiohttp` 之外没有依赖。不用装别的包，不需要任何凭据。
+依赖只有 `pyproject.toml` 里写的那几个：Python **3.10 或更新**、`aiohttp`（只给 GitHub HTTP 客户端用）、Windows 上再加 `tzdata`（`zoneinfo` 要它才能解析 `Asia/Shanghai`）。装一次：
+
+```bash
+python -m pip install -e .
+```
+
+不装会直接停在 `ModuleNotFoundError: No module named 'aiohttp'` —— 它在导入期就要在，不是可选的加速库。
+
+### 从 0 到盯住你的第一个 issue
+
+六步。每步都写了「你应该看到什么」，不符时看括号里指的那一节。
+
+**1. 克隆并安装。** 先自己看一眼 `python -V`：要求就是 `pyproject.toml` 的 `requires-python`，即 3.10 及以上。
 
 ```bash
 git clone <this repo> && cd super_agent_for_kimi_code
-
-python -m super_agent.cli doctor
-#   体检：进程 · 事件总线 · 数据源 · 配置 · outbox · 游标
-#   有问题就老实报 FAIL —— 这就是它的用处
-
-python -m super_agent.cli once --mode observe
-#   跑一轮，只计算。observe 按设计不执行任何外部动作。
-#   预期：mode=observe issues=0 ... external_actions=0
-#   若已有常驻引擎，同一状态根会被锁拒绝；先跑 doctor/status，
-#   或给这次体验一个独立的 --state-dir /tmp/safkc-observe。
-
-python -m super_agent.cli reporter --out status.html
-#   生成自包含状态页：「现在什么需要我」，浏览器打开即可
-
-python -m unittest discover -s tests -v      # 持续增加，每条反例都在里面
+python -m pip install -e .
 ```
 
-想看真数据，把数据源设成 `fixture`（本地 JSON）或 `live`（只读 REST，token 走环境变量）。默认是 `none`，什么都不会离开你的机器。
+看到 `Successfully installed … super-agent-0.1.0`（前面还会列它带来的 `aiohttp` 等包）即可。（装不上：多半是 Python 低于 3.10，或 pip 没写进 PATH。）
 
-**前五分钟你会看到：** 一份诚实的体检报告、一轮什么都不碰的计算、一个只回答「什么需要人」的状态页。形状就这些，其余都是展开。
+**2. 先跑一次体检。** 这一步不需要任何凭据。
+
+```bash
+python -m super_agent.cli doctor
+```
+
+看到若干 `[OK]` 行，末行 `result: ok`，退出码 0。`bus` 项报 `unreachable: timed out` 也不代表坏了，见下文「三件容易误会的事」。（哪一项不对：看该行右侧的检查名，每行自带一句人话解释；检查表在 `super_agent/engine_parts/doctor.py`。）
+
+**3. 告诉它盯哪个仓库。** `config/allowlist.json` 出厂是空的 `{"projects": {}}`，这不是装错了，是**故意留给你填**：它决定引擎能碰哪个项目、哪张单、哪个动作。
+
+```bash
+cat > config/allowlist.json <<'EOF'
+{"schema_version": 1,
+ "defaults": {"mode": "observe", "creation_mode": "pm_created"},
+ "projects": {
+  "my-project": {"repo": "yourname/yourrepo", "cwd": ".",
+                 "mode": "observe", "creation_mode": "pm_created",
+                 "issues": [1], "actions": ["collect", "reconcile"],
+                 "max_active_writers": 1, "roles": ["worker", "qa"], "at_mode": false}}}
+EOF
+python -m super_agent.cli doctor
+```
+
+`config` 行应变成 `allowlist ok projects=['my-project']`。填错（缺 `schema_version`、`repo` 不是 `owner/name`）会看到 `[FAIL] config-bad: allowlist … ` 并以 rc=1 结束，不会静默跳过。之后怎么办取决于有没有上一份好副本：有就继续用上一份（`still using the previous copy`），没有就什么都不允许。字段含义见 `config/sample.allowlist.json`。
+
+**4. 给它一个真数据源。** 默认 `source=none`，什么都不读。读 GitHub 需要 token 和一份最小引擎配置：
+
+```bash
+export GITHUB_TOKEN=<你的只读 token>
+cat > safkc.json <<'EOF'
+{"github": {"source": "live", "repo": "yourname/yourrepo"}}
+EOF
+```
+
+token 需要什么 scope 见 [docs/auth.md](docs/auth.md)；不要把它写进任何被跟踪的文件。
+
+**5. 跑一轮，看它读到了什么。**
+
+```bash
+python -m super_agent.cli once --mode observe --source live --config safkc.json
+```
+
+看到一行 `mode=observe issues=N new_comments=M processed=M needs_person=… external_actions=0`：`issues` 是读到的单数，`new_comments` 是本轮读到的评论数（第一轮会把历史全算一遍），`external_actions=0` 是设计——observe 一个外部动作都不做。
+
+缺 `github.repo` 会以 rc=1 结束并打 `warning: issues: SourceError: github.repo must be 'owner/name' for source=live`，不会假装跑过了。
+
+**6. 让它持续跑，只看「什么需要人」。**
+
+```bash
+python -m super_agent.cli run --mode observe --source live --config safkc.json
+python -m super_agent.cli reporter --out status.html      # 另开一个终端
+```
+
+`run` 每轮打一行 `round=N ok=observe …`；`status.html` 是自包含页面，浏览器打开即可。想让它真做事，把 `--mode observe` 换成 `assist`，并在 allowlist 里放行动作——在那之前它只计算。
+
+白名单拒绝长这样：`project 'nope' not allowlisted`、`issue #2 not allowlisted (observe only; write permission is never inherited)`。它们是可见的，不是静默丢弃。
+
+### 三件容易误会的事
+
+**`bus` 是可选的。** 它是 WSS 事件总线（`super_agent.wss_bus`），用来自动唤醒会话。没有它 `observe` 模式照常工作：实测总线端口关掉时，`once` 与 `run --mode observe` 都照常 `rc=0` 跑完每一轮，只有 `doctor` 的 `bus` 项会报 `[FAIL] bus-down … unreachable: timed out`。这一项 FAIL 不影响前五分钟体验；需要自动唤醒时再起 daemon：`python -m super_agent.wss_bus --daemon`（`--status` 看状态，`--install-autostart` 开机自启）。
+
+**`new_workbench/` 是可选的。** 它是工作台目录（放运行态、会话台账、私有配置）。safkc 没有它也能跑——`git clone` 之后本来就没有这个目录，`git ls-files new_workbench/` 零命中。`doctor` 的 `paths` 行里出现 `…\new_workbench\config\agent.json` 是**默认配置路径**，文件不存在属正常；看到这个路径说明某项功能要靠它，不是装错了。
+
+**`doctor` 的退出码按 `result` 算。** `result: ok` 与 `result: warn` 都是 rc=0，只有 `result: fail` 是 rc=1。`warn` 不代表不能用（例如还有未收尾的派单），它是「有事值得看」。脚本里判失败请用退出码，不要 grep 文本里的 `[WARN]`。
+
+依赖之外还有一段可以本地跑的回归：`python -m unittest discover -s tests -v`（持续增加，每条反例都在里面）。
 
 ## 想懂思想，不想读代码
 

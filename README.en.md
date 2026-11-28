@@ -65,30 +65,93 @@ See the [AT operations guide](docs/at_mode.md) for the schema, commands, T1/T2 f
 
 ## Try it
 
-No dependencies beyond Python 3.10+ and `aiohttp`. Nothing else to install, no credentials needed.
+The dependencies are the ones in `pyproject.toml`: Python **3.10 or newer**, `aiohttp` (only for the GitHub HTTP client), and on Windows `tzdata` (`zoneinfo` needs it to resolve `Asia/Shanghai`). Install once:
+
+```bash
+python -m pip install -e .
+```
+
+Skip it and you stop at `ModuleNotFoundError: No module named 'aiohttp'` — it is needed at import time, not an optional accelerator.
+
+### From zero to watching your first issue
+
+Six steps. Each says what you should see and where to look when you don't.
+
+**1. Clone and install.** Check `python -V` first: the requirement is `requires-python` in `pyproject.toml`, i.e. 3.10+.
 
 ```bash
 git clone <this repo> && cd super_agent_for_kimi_code
-
-python -m super_agent.cli doctor
-#   health check: process · event bus · data source · config · outbox · cursors
-#   reports FAIL honestly when something is wrong — that is the point of it
-
-python -m super_agent.cli once --mode observe
-#   one round, compute only. observe performs zero external actions by design.
-#   expect: mode=observe issues=0 ... external_actions=0
-#   a resident engine locks its state root; run doctor/status first,
-#   or give this trial its own --state-dir /tmp/safkc-observe.
-
-python -m super_agent.cli reporter --out status.html
-#   a self-contained status page: "what needs me right now". open it in a browser.
-
-python -m unittest discover -s tests -v      # growing suite, every counterexample included
+python -m pip install -e .
 ```
 
-To point it at real data, set the source to `fixture` (local JSON) or `live` (read-only REST, token from the environment). The default is `none`, so nothing leaves your machine.
+Look for `Successfully installed … super-agent-0.1.0` (with `aiohttp` and friends listed ahead of it). (If it fails: Python below 3.10, or pip not on PATH.)
 
-**What you see in the first five minutes:** an honest health report, a round that computes but touches nothing, and a status page answering one question — *what needs a human*. That is the whole shape; everything else is elaboration.
+**2. Run the health check.** No credentials needed for this step.
+
+```bash
+python -m super_agent.cli doctor
+```
+
+You should see a block of `[OK]` rows, a final `result: ok`, and exit code 0. A `bus` row reading `unreachable: timed out` does not mean it is broken — see "Three things that look wrong" below. (Anything else: read the check name on that row; each row carries a plain-language explanation, and the table lives in `super_agent/engine_parts/doctor.py`.)
+
+**3. Tell it which repository to watch.** `config/allowlist.json` ships empty (`{"projects": {}}`). That is not a packaging mistake, it is deliberately left for you: it decides which project, which issue, which action the engine may touch.
+
+```bash
+cat > config/allowlist.json <<'EOF'
+{"schema_version": 1,
+ "defaults": {"mode": "observe", "creation_mode": "pm_created"},
+ "projects": {
+  "my-project": {"repo": "yourname/yourrepo", "cwd": ".",
+                 "mode": "observe", "creation_mode": "pm_created",
+                 "issues": [1], "actions": ["collect", "reconcile"],
+                 "max_active_writers": 1, "roles": ["worker", "qa"], "at_mode": false}}}
+EOF
+python -m super_agent.cli doctor
+```
+
+The `config` row should read `allowlist ok projects=['my-project']`. A malformed file (missing `schema_version`, a `repo` that is not `owner/name`) gives `[FAIL] config-bad: allowlist …` and rc=1 instead of being silently skipped. What happens next depends on whether a good copy exists: with one, it stays in force (`still using the previous copy`); without one, nothing is allowed. Field meanings: `config/sample.allowlist.json`.
+
+**4. Give it a real source.** The default is `source=none`, which reads nothing. Reading GitHub needs a token and a minimal engine config:
+
+```bash
+export GITHUB_TOKEN=<your read-only token>
+cat > safkc.json <<'EOF'
+{"github": {"source": "live", "repo": "yourname/yourrepo"}}
+EOF
+```
+
+Scopes the token needs are in [docs/auth.md](docs/auth.md); do not put it in any tracked file.
+
+**5. Run one round and see what it read.**
+
+```bash
+python -m super_agent.cli once --mode observe --source live --config safkc.json
+```
+
+You should see one line `mode=observe issues=N new_comments=M processed=M needs_person=… external_actions=0`: `issues` is how many issues it read, `new_comments` how many comments this round (the first round counts the whole history), and `external_actions=0` is by design — observe takes no external action at all.
+
+Without `github.repo` it exits 1 and prints `warning: issues: SourceError: github.repo must be 'owner/name' for source=live` rather than pretending the round ran.
+
+**6. Let it keep running, and look only at "what needs a human".**
+
+```bash
+python -m super_agent.cli run --mode observe --source live --config safkc.json
+python -m super_agent.cli reporter --out status.html      # in a second terminal
+```
+
+`run` prints one `round=N ok=observe …` line per round; `status.html` is a self-contained page you open in a browser. To let it actually act, switch `--mode observe` to `assist` and list actions in the allowlist — until then it only computes.
+
+Refusals are visible, not silently dropped: `project 'nope' not allowlisted`, `issue #2 not allowlisted (observe only; write permission is never inherited)`.
+
+### Three things that look wrong but aren't
+
+**`bus` is optional.** It is a WSS event bus (`super_agent.wss_bus`) used to wake sessions automatically. Without it, `observe` works normally: with the bus port closed, `once` and `run --mode observe` still finish every round at `rc=0` (measured); only the `bus` row in `doctor` reports `[FAIL] bus-down … unreachable: timed out`. A failing `bus` row does not affect the first five minutes; start the daemon when you want automatic wake-ups: `python -m super_agent.wss_bus --daemon` (`--status` to check, `--install-autostart` to start it at login).
+
+**`new_workbench/` is optional.** It is a workbench directory (runtime state, session ledger, private config). safkc runs without it — a fresh clone does not have it, and `git ls-files new_workbench/` returns nothing. Seeing `…\new_workbench\config\agent.json` on the `paths` row of `doctor` is the **default config path**; the file not existing is normal, and the path showing up means some feature would use it, not that you installed something wrong.
+
+**`doctor`'s exit code follows `result`.** `result: ok` and `result: warn` are both rc=0; only `result: fail` is rc=1. `warn` does not mean unusable (an unfinished assignment, for example) — it means "worth a look". In scripts, branch on the exit code, not on grepping `[WARN]`.
+
+Beyond the dependencies there is a local regression suite: `python -m unittest discover -s tests -v` (growing, every counterexample included).
 
 ## Want the ideas, not the code
 

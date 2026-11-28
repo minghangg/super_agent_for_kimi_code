@@ -34,6 +34,19 @@ mkdir -p auth && printf 'GITHUB_TOKEN=\n' > auth/github.env
 - 带 `Bearer` 的完整请求头；
 - 从别的仓复制来的 `.env`。
 
+## PAT 需要什么 scope
+
+数据源设成 `live` 时，引擎用环境变量 `GITHUB_TOKEN` 只读 Issue 评论（`super_agent.github.token` 只读这一个变量名）。
+
+| 要读的仓 | 需要的最小 scope |
+|---|---|
+| 公开仓 | `public_repo`（经典 PAT）。只为读还嫌大就换 fine-grained PAT：Repository permissions → **Issues: Read-only** 即可 |
+| 私有仓 | 经典 PAT 需要 `repo`；fine-grained 则对目标仓开放 **Issues: Read-only**（私有仓的读权限隐含在仓库访问里） |
+
+**只读 Issue 不需要写权限。** 采集侧只发 `GET`；本仓唯一会写 Issue 的路径是 `issue_cli`／`comment`，那是人手动跑的，与引擎轮询用的 token 无关。给引擎的 token 收窄到只读是应当的默认。
+
+判据：token 权限不足时，`once --source live` 以 rc=1 结束并打出 `warning: issues: SourceError: …`，不会静默返回零条。
+
 ## 与门禁的关系
 
 `tools/privacy_gate.py` 的 `PATTERNS` 里有 `credential value` 一条，拦的是
