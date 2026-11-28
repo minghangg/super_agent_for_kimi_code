@@ -16,11 +16,11 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from .. import health
+from .. import health, timefmt
 
 
 def process(store, *, now=None, process_alive=None, current_head=None,
-            parse_ts=None) -> tuple:
+            parse_ts=None, tz: str | None = None) -> tuple:
     """Fault 1: a dead pid lock, or a health record with no live engine."""
     from ..pidlock import process_alive as _alive
     alive = process_alive or _alive
@@ -45,7 +45,8 @@ def process(store, *, now=None, process_alive=None, current_head=None,
             if snap.get("running") and (age_s is None or age_s > 300):
                 return ("process", False,
                         f"stalled: pid={pid} alive but last_loop_at="
-                        f"{snap.get('last_loop_at')} age_s={age_s} threshold_s=300",
+                        f"{timefmt.local(snap.get('last_loop_at'), tz)} "
+                        f"age_s={age_s} threshold_s=300",
                         "fail", "process-stalled")
             head = (current_head or _no_head)()
             running_commit = str(snap.get("code_commit") or "")
@@ -80,11 +81,13 @@ def process(store, *, now=None, process_alive=None, current_head=None,
     if snap.get("running"):
         return ("process", False,
                 f"crashed: no pid lock but health.json is still running=true "
-                f"(last_loop_at={snap.get('last_loop_at')}, pid={snap.get('pid')}); "
+                f"(last_loop_at={timefmt.local(snap.get('last_loop_at'), tz)}, "
+                f"pid={snap.get('pid')}); "
                 f"the process died without a clean exit", "fail", "process-dead")
     if snap.get("last_loop_at"):
         return ("process", True,
-                f"engine stopped cleanly (last_loop_at={snap.get('last_loop_at')}, "
+                "engine stopped cleanly (last_loop_at="
+                f"{timefmt.local(snap.get('last_loop_at'), tz)}, "
                 f"pid={snap.get('pid')})", "warn", "process-dead")
     return ("process", True,
             "engine not running (no pid lock, no health record)", "warn",
@@ -262,7 +265,8 @@ def task_book_check(rows) -> tuple:
     return ("pm-task-book", False,
             f"{len(rows)} conclusion(s) written under [PM:TASK] in the last 500 "
             f"events; latest comment_id={last.get('comment_id')} "
-            f"at={last.get('at')} - use [PM] + verdict marker instead",
+            f"at={timefmt.local(last.get('at'))} - use [PM] + verdict marker "
+            f"instead",
             "warn", "pm-task-book")
 
 

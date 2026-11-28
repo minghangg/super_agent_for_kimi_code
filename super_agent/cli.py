@@ -35,6 +35,7 @@ from . import config as config_mod
 from . import github_source
 from . import reporter as reporter_mod
 from . import session_events
+from . import timefmt
 from . import session_ledger
 from . import assignments as asg_mod
 from . import cli_resolve
@@ -391,19 +392,21 @@ def cmd_status(args) -> int:
     if not report["items"]:
         print(NONE_TEXT)
         return 0
+    tz = cfg.get("display_tz")
     for item in report["items"]:
         if item.get("action_id"):
             print(f"- action {item['action_id']} issue #{item['issue']} "
-                  f"({item.get('status') or item['reason']}) at {item['at']}")
+                  f"({item.get('status') or item['reason']}) "
+                  f"at {timefmt.local(item['at'], tz)}")
             continue
         line = (f"- issue #{item['issue']} comment {item['comment_id']} "
-                f"({item['reason']}) at {item['at']}")
+                f"({item['reason']}) at {timefmt.local(item['at'], tz)}")
         if "state" in item:
             line += (f"  [{item['state']} by {item.get('resolved_by') or '-'}"
-                     f" resolved_at={item.get('resolved_at') or '-'}"
+                     f" resolved_at={timefmt.local(item.get('resolved_at'), tz) or '-'}"
                      f" via comment {item.get('resolved_by_comment') or '-'}"
                      f" entries={item.get('entries')}"
-                     f" entry_at={item.get('entry_at') or '-'}]")
+                     f" entry_at={timefmt.local(item.get('entry_at'), tz) or '-'}]")
         print(line)
     return 0
 

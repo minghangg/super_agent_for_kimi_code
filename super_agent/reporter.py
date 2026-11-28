@@ -30,20 +30,16 @@ from . import assignments as asg_mod
 from . import brief as brief_mod
 from . import issuekey
 from . import needs as needs_mod
+from . import timefmt
 from .github_source import NullSource
-# The stylesheet is data, not logic; it lives in its own module (ISS-132 F).
-from .reporter_style import STYLE  # noqa: E402,F401
-
-CATEGORY_USER = "user"
-CATEGORY_ROLE = "role"
-CATEGORY_BLOCKED = "blocked"
-CATEGORIES = (CATEGORY_USER, CATEGORY_ROLE, CATEGORY_BLOCKED)
-
-CATEGORY_TITLES = {
-    CATEGORY_USER: "待你拍板",
-    CATEGORY_ROLE: "待 {role} 裁决",
-    CATEGORY_BLOCKED: "卡人工",
-}
+# The page itself - rows, status card, details, document shell - is one module
+# (#144): the collector decides what needs doing, the renderer decides how it
+# reads. Re-exported here because every caller and test reaches them through
+# ``reporter``, and one import face is what keeps them from drifting.
+from .reporter_render import (  # noqa: E402,F401
+    CATEGORIES, CATEGORY_BLOCKED, CATEGORY_ROLE, CATEGORY_TITLES, CATEGORY_USER,
+    STYLE, render, _EXPIRY_MARK, _EXPIRY_TEXT, _esc, _expiry_label,
+    _health_line, _render_details, _render_item, _render_status)
 
 #: An item older than this is shown as 过期. Freshness is display only: it never
 #: decides whether an item exists, so a wrong clock cannot hide a person's work.
@@ -58,13 +54,6 @@ BLOCKED_STATES = ("blocked", "waiting_person")
 #: ``waiting_person`` is the person's, ``prepared`` is the engine's (replay).
 ROLE_OUTBOX_STATES = ("in_flight", "uncertain", "reconcile")
 
-_EXPIRY_TEXT = {"fresh": "新鲜", "stale": "过期", "unknown": "时间未知"}
-_EXPIRY_MARK = {"fresh": "OK", "stale": "OLD", "unknown": "?"}
-
-# Longer than this after the prefix and the run is treated as a credential.
-_SECRET_PREFIXES = ("github_pat_", "ghp_", "gho_", "ghs_", "ghu_", "ghr_",
-                    "sk-", "AKIA")
-_SECRET_MIN_BODY = 8
 
 
 # --------------------------------------------------------------- source probe
@@ -204,7 +193,12 @@ def _timestamp(value):
 
 
 def _expiry(value, now: datetime) -> dict:
-    """Three states, never two: fresh / stale / unknown."""
+    """Three states, never two: fresh / stale / unknown.
+
+    ``at`` stays the stored UTC string: freshness is computed from it and the
+    page converts it at render time (``timefmt``), so no timestamp this module
+    holds is ever local.
+    """
     stamp = _timestamp(value)
     if stamp is None:
         return {"at": "", "state": "unknown", "age_s": None}
@@ -212,35 +206,6 @@ def _expiry(value, now: datetime) -> dict:
     return {"at": stamp.isoformat(timespec="seconds"),
             "state": "stale" if age > ITEM_STALE_S else "fresh",
             "age_s": round(age, 1)}
-
-
-def _mask(text) -> str:
-    """Drop credential-shaped runs, prefix included.
-
-    ``brief.redact`` keeps the prefix (``sk-<redacted>``); a page handed to a
-    person should not carry the prefix of the secret that leaked either.
-    """
-    out = str(text or "")
-    for prefix in _SECRET_PREFIXES:
-        idx = 0
-        while True:
-            at = out.find(prefix, idx)
-            if at < 0:
-                break
-            end = at + len(prefix)
-            while end < len(out) and (out[end].isalnum() or out[end] in "_-"):
-                end += 1
-            if end - (at + len(prefix)) >= _SECRET_MIN_BODY:
-                out = out[:at] + "<redacted>" + out[end:]
-                idx = at + len("<redacted>")
-            else:
-                idx = end
-    return out
-
-
-def _clip(text, limit: int = 120) -> str:
-    raw = " ".join(_mask(text).split())
-    return raw if len(raw) <= limit else raw[: max(0, limit - 1)] + "…"
 
 
 def _first_line(body) -> str:
@@ -880,6 +845,7 @@ def collect(engine, *, source=None, quotes: bool = True, now=None,
     return {
         "at": now_dt.isoformat(timespec="seconds"),
         "role": role,
+        "display_tz": str(cfg.get("display_tz") or timefmt.DEFAULT_TZ),
         "state_dir": str(store.root),
         "sources": {name: {k: v for k, v in probe.items() if k != "data"}
                     for name, probe in health.items()},
@@ -897,287 +863,6 @@ def collect(engine, *, source=None, quotes: bool = True, now=None,
         "storage": _storage(store),
         "backlog": _backlog_summary(health["index"].get("data")),
     }
-
-
-# ---------------------------------------------------------------------- render
-def _esc(text) -> str:
-    return html.escape(str(text if text is not None else ""), quote=True)
-
-
-def _expiry_label(expiry: dict) -> str:
-    """Text + symbol first; colour is decoration on top, never the message."""
-    state = expiry.get("state") or "unknown"
-    label = _EXPIRY_TEXT.get(state, "时间未知")
-    mark = _EXPIRY_MARK.get(state, "?")
-    if expiry.get("age_s") is None:
-        return f"{mark} {label}"
-    return f"{mark} {label}（{float(expiry['age_s']) / 3600.0:.1f}h）"
-
-
-def _render_item(item: dict) -> list[str]:
-    src = item["source"] + "".join(f"+{x}" for x in item.get("also_from") or [])
-    expiry = item.get("expiry") or {}
-    head = [f'<span class="chip">来源 {_esc(src)}</span>',
-            f'<span class="locator">{_esc(item.get("locator"))}</span>']
-    if item.get("cid") is not None:
-        head.append(f'<span class="chip">comment {_esc(item["cid"])}</span>')
-    if expiry.get("at"):
-        head.append(f'<span class="stamp">{_esc(expiry["at"])}</span>')
-    head.append(f'<span class="expiry expiry--{_esc(expiry.get("state") or "unknown")}">'
-                f'{_esc(_expiry_label(expiry))}</span>')
-    facts = ["<dl class=\"facts\">"]
-    if item.get("quote"):
-        facts.append(f"<dt>原文</dt><dd>{_esc(_clip(item['quote'], 160))}</dd>")
-    else:
-        facts.append("<dt>原文</dt><dd>引用不可用（"
-                     f"{_esc(item.get('quote_error') or '原因未知')}）</dd>")
-    if item.get("reason"):
-        facts.append(f"<dt>原因</dt><dd>{_esc(_clip(item['reason'], 120))}</dd>")
-    if item["source"] == "assignment":
-        extra = item.get("extra") or {}
-        detail = f"状态 {extra.get('status') or '-'}"
-        if extra.get("delivery") is not None:
-            detail += f" · 投递 {extra['delivery']}"
-        if extra.get("attempt") is not None:
-            detail += f" · 第 {extra['attempt']} 次"
-        facts.append(f"<dt>记录</dt><dd>{_esc(detail)}</dd>")
-    facts.append(f"<dt>详情</dt><dd><code>{_esc(item.get('detail') or '-')}</code></dd>")
-    facts.append("</dl>")
-    out = ['<li class="item">',
-           '<p class="item-head">' + "".join(head) + "</p>"] + facts
-    also = list(item.get("also") or [])
-    if also:
-        # A count nobody can read is the same loss as a dropped row. The reasons
-        # differ between the merged rows, so they are listed, not summarised.
-        out.append(f'<p class="muted">另 {len(also)} 条同一投递的记录：</p>')
-        out.append('<ul class="merged">')
-        for entry in also[:5]:
-            label = entry.get("source") or "-"
-            if entry.get("verb"):
-                label += f"/{entry['verb']}"
-            reason = _clip(entry.get("reason") or "（无原因）", 120)
-            out.append(f'<li>{_esc(label)}：{_esc(reason)}</li>')
-        out.append("</ul>")
-        if len(also) > 5:
-            out.append(f'<p class="muted">还有 {len(also) - 5} 条未列出。</p>')
-    out.append("</li>")
-    return out
-
-
-def _health_line(engine_state: dict) -> str:
-    snap = engine_state.get("health") or {}
-    state = snap.get("state")
-    if state == "ok":
-        text = (f"ok（phase={snap.get('phase')} · running={snap.get('running')} · "
-                f"last_loop={snap.get('last_loop_at') or '-'}")
-        if snap.get("degraded"):
-            text += f" · 降级: {snap.get('last_error') or '未说明'}"
-        return text + "）"
-    if state == "missing":
-        return "缺失（health.json 不存在 ⇒ 引擎从未写过健康快照）"
-    return f"坏（{snap.get('detail') or 'health.json 不可读'}）"
-
-
-def _render_details(report: dict) -> list[str]:
-    out = ['<details class="card details">',
-           "<summary>二级：统计与守护</summary>",
-           '<h3 id="projects-title">项目概览（只给计数与项目名）</h3>',
-           '<ul class="plain" aria-labelledby="projects-title">']
-    projects = report.get("projects") or []
-    if not projects:
-        out.append("  <li>未登记项目</li>")
-    for row in projects:
-        out.append(f'  <li>{_esc(row["name"])} · 工单 {int(row["issues"])} · '
-                   f'活跃 {int(row["active"])}</li>')
-    out.append("</ul>")
-    out.append('<h3 id="engine-title">引擎与守护</h3>')
-    out.append('<dl class="facts" aria-labelledby="engine-title">')
-    engine = report.get("engine") or {}
-    out.append(f"<dt>健康快照</dt><dd>{_esc(_health_line(engine))}</dd>")
-    out.append(f"<dt>pid 锁</dt><dd>{'存在' if engine.get('pid_lock') else '缺失'}</dd>")
-    beat = engine.get("heartbeat") or {}
-    if beat:
-        out.append(f"<dt>心跳</dt><dd>round={_esc(beat.get('round'))} · "
-                   f"ok={_esc(beat.get('ok'))} · at={_esc(beat.get('ts') or '-')}</dd>")
-    else:
-        out.append("<dt>心跳</dt><dd>无</dd>")
-    actions = engine.get("external_actions")
-    out.append(f"<dt>外部动作累计</dt>"
-               f"<dd>{'未知' if actions is None else int(actions)}</dd>")
-    counts = engine.get("outbox")
-    if counts is None:
-        out.append("<dt>outbox 未完成动作</dt>"
-                   "<dd>未知（outbox_state.json 不可读）</dd>")
-    else:
-        text = " · ".join(f"{_esc(k)}={int(v)}" for k, v in sorted(counts.items()))
-        out.append(f"<dt>outbox 未完成动作</dt><dd>{text or '0'}</dd>")
-    stuck = engine.get("stuck")
-    out.append(f"<dt>超时未完成</dt>"
-               f"<dd>{'未知' if stuck is None else int(stuck)}</dd>")
-    out.append("</dl>")
-    backlog = report.get("backlog") or {}
-    out.append('<h3 id="backlog-title">运行积压</h3>')
-    out.append('<dl class="facts" aria-labelledby="backlog-title">')
-    out.append(f"<dt>待人工唯一项</dt><dd>{int(backlog.get('unique') or 0)}"
-               f"（原始行 {int(backlog.get('raw') or 0)}）</dd>")
-    out.append(f"<dt>最老待人工</dt><dd>{_esc(backlog.get('oldest_at') or '无')}</dd>")
-    out.append(f"<dt>非终态 Assignment</dt><dd>{int(backlog.get('nonterminal') or 0)}</dd>")
-    status_counts = backlog.get("status_counts") or {}
-    out.append(f"<dt>状态分布</dt><dd>{_esc(' · '.join(f'{k}={v}' for k, v in sorted(status_counts.items())) or '无')}</dd>")
-    reasons = backlog.get("reasons") or []
-    reason_text = " · ".join("{}={}".format(row["reason"], row["count"])
-                             for row in reasons)
-    out.append(f"<dt>原因聚合</dt><dd>{_esc(reason_text or '无')}</dd>")
-    out.append("</dl>")
-    out.append('<h3 id="storage-title">存储</h3>')
-    storage = report.get("storage") or {}
-
-    def size(value):
-        return "缺失" if value is None else f"{int(value)} 字节"
-
-    out.append('<dl class="facts" aria-labelledby="storage-title">')
-    out.append(f"<dt>状态目录</dt><dd><code>{_esc(storage.get('state_dir'))}</code></dd>")
-    out.append(f"<dt>index.json</dt><dd>{size(storage.get('index_bytes'))}</dd>")
-    out.append("<dt>outbox_state.json</dt>"
-               f"<dd>{size(storage.get('outbox_state_bytes'))}</dd>")
-    out.append(f"<dt>events.jsonl</dt>"
-               f"<dd>{int(storage.get('events_lines') or 0)} 行</dd>")
-    out.append(f"<dt>outbox.jsonl</dt>"
-               f"<dd>{int(storage.get('outbox_lines') or 0)} 行</dd>")
-    out.append(f"<dt>cursor.json</dt>"
-               f"<dd>{int(storage.get('cursor_issues') or 0)} 个游标</dd>")
-    out.append("<dt>allowlist.last-good</dt>"
-               f"<dd>{'存在' if storage.get('allowlist_cache') else '缺失'}</dd>")
-    out.append("</dl>")
-    for warning in report.get("warnings") or []:
-        out.append(f'<p class="warn">WARN {_esc(warning)}</p>')
-    out.append("</details>")
-    return out
-
-
-
-
-def _render_status(report: dict) -> list[str]:
-    status = report.get("status")
-    counts = report.get("counts") or {}
-    label = {"none": ("none", "○", "无需行动"),
-             "action": ("action", "!", "需要行动"),
-             "unknown": ("unknown", "?", "未知")}[status]
-    out = ['<section class="card" aria-labelledby="status-title">',
-           '<h2 id="status-title">当前状态</h2>',
-           f'<p class="badge badge--{label[0]}"><span aria-hidden="true">'
-           f'{label[1]}</span><span>{label[2]}</span></p>']
-    if status == "action":
-        total = sum(v for v in counts.values() if v)
-        out.append(f'<p class="muted">共有 {int(total)} 项待处理，见下列三类。</p>')
-    if status == "unknown":
-        out.append('<p class="muted">数据源不可读，无法据此判断有无待办；'
-                   '下列条数为未知，不是 0。</p>')
-    sources = report.get("sources") or {}
-    out.append('<dl class="facts">')
-    bits = []
-    for name in ("index", "outbox", "health"):
-        probe = sources.get(name) or {}
-        if probe.get("valid"):
-            mark = "ok"
-        elif probe.get("exists"):
-            mark = "坏"
-        else:
-            mark = "缺失"
-        bits.append(f"{name}={mark}")
-    out.append(f'<dt>数据源</dt><dd>{_esc(" · ".join(bits))}</dd>')
-    out.append(f'<dt>health</dt><dd>{_esc(_health_line(report.get("engine") or {}))}</dd>')
-    out.append("</dl>")
-    reasons = report.get("unknown_reasons") or []
-    if reasons:
-        out.append('<ul class="plain">')
-        for reason in reasons:
-            out.append(f'<li>未知原因：{_esc(reason)}</li>')
-        out.append("</ul>")
-    if report.get("source_error"):
-        out.append(f'<p class="warn">数据源构建失败：{_esc(report["source_error"])}</p>')
-    if report.get("quotes_missing"):
-        out.append(f'<p class="muted">引用不可用：{int(report["quotes_missing"])} '
-                   '条（每行注明原因）</p>')
-    out.append("</section>")
-    return out
-
-
-def render(report: dict) -> str:
-    """Compose the page. Pure: every fact it prints is already in ``report``.
-
-    One HTML document, no script tag and therefore no event binding at all -
-    there is nothing here that a ``Content-Security-Policy`` would have to
-    allow. Status is always carried by words (``无需行动``/``未知``/``过期``);
-    the colour classes only reinforce it.
-    """
-    status = report.get("status")
-    counts = report.get("counts") or {}
-    items = list(report.get("items") or [])
-    role = report.get("role")
-
-    out = ["<!DOCTYPE html>",
-           '<html lang="zh-CN">',
-           "<head>",
-           '<meta charset="utf-8">',
-           '<meta name="viewport" content="width=device-width, initial-scale=1.0">',
-           '<meta name="color-scheme" content="light">',
-           "<title>需要我做什么 · super_agent reporter</title>",
-           "<style>" + STYLE + "</style>",
-           "</head>",
-           "<body>",
-           '<div class="shell">',
-           '<header class="page-header">',
-           "<h1>需要我做什么</h1>",
-           f'<p class="meta">role={_esc(role)} · at={_esc(report.get("at"))} · '
-           f'state={_esc(report.get("state_dir"))}</p>',
-           "</header>",
-           '<nav class="toc" aria-label="页面分区">',
-           "<ul>",
-           '<li><a href="#status-title">当前状态</a></li>']
-    for index, category in enumerate(CATEGORIES, start=1):
-        title = CATEGORY_TITLES[category].format(role=role)
-        out.append(f'<li><a href="#cat-{category}">{_esc(title)}</a></li>')
-    out.append("</ul>")
-    out.append("</nav>")
-    out.append("<main>")
-    out.append('<div class="shell-stack">')
-    out.extend(_render_status(report))
-
-    for index, category in enumerate(CATEGORIES, start=1):
-        title = CATEGORY_TITLES[category].format(role=_esc(role))
-        rows = [it for it in items if it["category"] == category]
-        count = counts.get(category)
-        if count is None:
-            head = (f'{index}. {title}（未知；已知 {len(rows)} 项）' if rows
-                    else f"{index}. {title}（未知）")
-        else:
-            head = f"{index}. {title}（{int(count)}）"
-        out.append('<section class="card" '
-                   f'aria-labelledby="cat-{category}">')
-        out.append(f'<h2 id="cat-{category}">{_esc(head)}</h2>')
-        if count is None:
-            out.append('<p class="muted">未知（数据源不可读，见「当前状态」）</p>')
-        if rows:
-            out.append('<ul class="items">')
-            for row in rows:
-                out.extend(_render_item(row))
-            out.append("</ul>")
-        elif count == 0:
-            out.append('<p class="muted">无</p>')
-        out.append("</section>")
-
-    out.extend(_render_details(report))
-    out.append("</div>")
-    out.append("</main>")
-    out.append("<footer>")
-    out.append('<p class="muted">只读视图：不派单、不催办、不改状态；'
-               '无脚本，故无事件绑定。</p>')
-    out.append("</footer>")
-    out.append("</div>")
-    out.append("</body>")
-    out.append("</html>")
-    return "\n".join(out) + "\n"
 
 
 def collect_and_render(engine, *, source=None, quotes: bool = True,

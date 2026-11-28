@@ -31,7 +31,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import health, issuekey, needs, session_events, sessionkeys
+from . import health, issuekey, needs, session_events, sessionkeys, timefmt
 
 PRIORITY_SKELETON = -1
 PRIORITY_USER = 0
@@ -293,7 +293,7 @@ def _index_items(index: dict | None, *, markers=None) -> list[Item]:
 
 
 def _recent_decisions(index: dict | None, *, project_issues: set[int] | None,
-                      limit: int) -> list[Item]:
+                      limit: int, tz: str | None = None) -> list[Item]:
     if limit <= 0:
         return []
     issues = (index or {}).get("issues") or {}
@@ -311,14 +311,17 @@ def _recent_decisions(index: dict | None, *, project_issues: set[int] | None,
             continue
         stamp = str(rec.get("last_event_ts") or rec.get("rebuilt_at") or "")
         rows.append((stamp, number, rec.get("last_comment_id")))
+    # Sorted on the stored UTC strings: same offset for every row, so the
+    # ordering is real. Only the printed form is local (#144).
     rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
     return [Item("decisions", PRIORITY_NORMAL,
                  f"issue#{number} comment {cid if cid is not None else '-'} "
-                 f"at {stamp or '-'}")
+                 f"at {timefmt.local(stamp, tz) or '-'}")
             for stamp, number, cid in rows[:limit]]
 
 
-def _health_items(store, *, index: dict | None, index_error: str) -> list[Item]:
+def _health_items(store, *, index: dict | None, index_error: str,
+                  tz: str | None = None) -> list[Item]:
     path = store.health_path
     if not path.is_file():
         return [Item("health", PRIORITY_SKELETON,
@@ -334,7 +337,7 @@ def _health_items(store, *, index: dict | None, index_error: str) -> list[Item]:
                      f"未知（index.json 不可读，assignments 不可信：{index_error}）")]
     snap = health.read(path)
     text = (f"pid={snap.get('pid')} mode={snap.get('mode')} "
-            f"last_loop_at={snap.get('last_loop_at') or '-'} "
+            f"last_loop_at={timefmt.local(snap.get('last_loop_at'), tz) or '-'} "
             f"degraded={snap.get('degraded')} "
             f"last_error={_clip(snap.get('last_error'), 80) or '-'} "
             f"active_assignments={snap.get('active_assignments')}")
@@ -435,9 +438,11 @@ def build_brief(cfg: dict, store, *, target: str = "supervisor",
         sections[item.section].append(item)
 
     sections["decisions"] = _recent_decisions(
-        index, project_issues=project_issues, limit=limits.decisions)
-    sections["health"] = _health_items(store, index=index,
-                                       index_error=index_error)
+        index, project_issues=project_issues, limit=limits.decisions,
+        tz=str(cfg.get("display_tz") or timefmt.DEFAULT_TZ))
+    sections["health"] = _health_items(
+        store, index=index, index_error=index_error,
+        tz=str(cfg.get("display_tz") or timefmt.DEFAULT_TZ))
 
     header = [f"# brief target={target}"
               + (f" project={project}" if project else "")

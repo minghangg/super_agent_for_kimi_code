@@ -5,6 +5,8 @@
   "mode": "observe",
   "state_dir": "/absolute/path/to/your-workbench/state-root",
   "legacy_state_dir": "",
+  "_comment_display_tz": "display_tz=显示层时区（#144）。只影响打印，存储一律 UTC（带偏移的 ISO 串不能按字典序比较，存成 +08:00 会让任何窗口判断静默错 8 小时）。默认 Asia/Shanghai；未知时区名在 config.validate 就被拒。",
+  "display_tz": "Asia/Shanghai",
   "_comment_bus": "事件总线（wss）连接；port 与总线 daemon 一致",
   "bus": {
     "host": "127.0.0.1",

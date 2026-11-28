@@ -25,6 +25,7 @@ from . import bus as BUSD
 from . import direct as K
 from . import paths as kimi_paths
 from . import session_alarm as alarm_mod
+from . import timefmt
 
 AUTOSTART_NAME = "KimiMonitor"
 AUTOSTART_ARGS = ["--interval", "45"]
@@ -67,6 +68,9 @@ class MonitorConfig:
     session_script: Path | None = None
     alarm_module: object | None = None
     alarm_check: bool = True
+    #: The zone this monitor's own lines print in (#144). Its clock output is
+    #: the operator's clock: a UTC stamp here would be read as local time.
+    display_tz: str = timefmt.DEFAULT_TZ
 
 
 DEFAULT_CONFIG = MonitorConfig()
@@ -435,7 +439,7 @@ class Monitor:
         if now - _last_alarm < ALARM_THROTTLE:
             return
         _last_alarm = now
-        print(f"{datetime.now().strftime('%H:%M')} monitor: 降级直连（daemon 不通，"
+        print(f"{timefmt.now(self.config.display_tz)} monitor: 降级直连（daemon 不通，"
               f"已回落；{int(ALARM_THROTTLE/60)} 分钟内不再提示）", flush=True)
 
     def _last_logged(self) -> str | None:
@@ -467,7 +471,7 @@ class Monitor:
                 print(f"monitor: 告警调用失败（不阻断）："
                       f"{type(exc).__name__}: {exc}", flush=True)
         if line != last:
-            stamp = datetime.now().strftime("%H:%M")
+            stamp = timefmt.now(self.config.display_tz)
             text = f"{stamp} {line}"
             if write:
                 _lp = self.log_path()

@@ -17,6 +17,7 @@ rejected at load time because M0 grants no session-creation path.
 """
 from __future__ import annotations
 
+from . import timefmt
 from .config_defaults import DEFAULTS
 
 import copy
@@ -64,6 +65,12 @@ def validate(cfg: dict) -> dict:
     role = str(cfg.get("role") or "").strip()
     if not role:
         raise ConfigError("role must be a non-empty string")
+    # #144: refuse an unknown zone here rather than at the first render, where
+    # it would take down a whole page. Storage is unaffected by this key.
+    try:
+        timefmt.zone(cfg.get("display_tz"))
+    except timefmt.TimefmtError as exc:
+        raise ConfigError(f"display_tz: {exc}") from None
     source = str((cfg.get("github") or {}).get("source") or "").strip()
     if source not in SOURCES:
         raise ConfigError(f"github.source must be one of {SOURCES}, got {source!r}")

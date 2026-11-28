@@ -52,7 +52,15 @@ _REF_KINDS = ("issue_comment", "file")
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    """The message stamp, always UTC (#144).
+
+    ``.astimezone()`` with no argument converts to the *machine's* zone, so the
+    same message got ``+08:00`` on one host and ``+00:00`` on another, and every
+    envelope written here landed in ``events.jsonl`` with a local offset. A
+    stored string carrying an offset cannot be compared as text, so the stored
+    form stays ``+00:00``; the display layer converts it (``timefmt``).
+    """
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def message_id(repo: str, issue, cid) -> str:

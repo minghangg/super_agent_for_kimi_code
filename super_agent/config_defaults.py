@@ -18,6 +18,10 @@ DEFAULTS: dict = {
     # name answered "no legacy data" as soon as a deployment moved its root to
     # ``data``. See ``cli._legacy_root``.
     "legacy_state_dir": "",
+    # #144: the zone the display layer prints in. Top level, not under
+    # ``github``: it describes how timestamps are *shown*, not where they come
+    # from, and storage stays UTC whatever this says. See ``timefmt``.
+    "display_tz": "Asia/Shanghai",
     # ISS-101: path-like keys that are not the state root. A section rather
     # than loose top-level keys because ``agent_config.overrides()`` maps
     # ``paths.*`` as one level, and ``validate`` does not reject unknown keys --
