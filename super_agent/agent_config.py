@@ -232,7 +232,7 @@ def _shared_root() -> Path | None:
     return _workbench_root.normalize(os.environ.get(WORKBENCH_ENV)) or None
 
 
-def anchor(raw=None) -> Path:
+def anchor(raw=None, *, checkout=None) -> Path:
     """The directory a **relative** declared path resolves against.
 
     ``raw`` is the declared value. Passing it lets the rule decide per value,
@@ -240,10 +240,17 @@ def anchor(raw=None) -> Path:
     checkout while a fresh workbench's ``config/project_env`` anchors at itself
     (QA 7246069904). Without it the answer is the file's-shape root, which is
     right for a document that declares no legacy value.
+
+    ``checkout`` is the directory a legacy value is measured against; ``None``
+    means this package's own. It is a **parameter, not a constant read from the
+    module**, because the rule's answer must not depend on which machine's
+    filesystem happens to have a ``new_workbench/`` directory (QA 7246370935
+    P1-A): a suite that injects a stand-in checkout proves the rule, while one
+    that reads the real checkout proves only that this laptop is configured.
     """
     shared = _shared_root()
     return _workbench_root.anchor_for_value(
-        raw, config_path=config_path(), root=shared or None)
+        raw, config_path=config_path(), root=shared or None, checkout=checkout)
 
 
 def schema_problem(doc) -> str:
@@ -256,22 +263,22 @@ def revision_of(path) -> str:
     return _workbench_root.revision(path)
 
 
-def state_dir() -> str:
+def state_dir(*, checkout=None) -> str:
     """The declared session/state root, anchored at its own declared root."""
     raw = get("paths.state_dir")
-    return path_rules.anchored(raw, anchor(raw))
+    return path_rules.anchored(raw, anchor(raw, checkout=checkout))
 
 
-def engine_state_dir() -> str:
+def engine_state_dir(*, checkout=None) -> str:
     """The engine/AT artifact root, independent of the session ledger root."""
     raw = get("paths.engine_state_dir")
-    return path_rules.anchored(raw, anchor(raw))
+    return path_rules.anchored(raw, anchor(raw, checkout=checkout))
 
 
-def project_env_dir() -> str:
+def project_env_dir(*, checkout=None) -> str:
     """The declared project-environment directory, anchored by its own value."""
     raw = get("paths.project_env_dir")
-    return path_rules.anchored(raw, anchor(raw))
+    return path_rules.anchored(raw, anchor(raw, checkout=checkout))
 
 
 def sessions_dir() -> str:
@@ -404,40 +411,16 @@ def _reset_cache() -> None:
     _CACHE_PATH = None
 
 
-__all__ = [
-    "DEFAULTS",
-    "ENV",
-    "SCHEMA_VERSION",
-    "WORKBENCH_ENV",
-    "AgentConfigError",
-    "WorkbenchRootMissing",
-    "allowlist_file",
-    "anchor",
-    "autostart_tasks",
-    "charter_map",
-    "charter_project_prefixes",
-    "charter_root",
-    "config_path",
-    "describe",
-    "describe_redacted",
-    "dispatch_console",
-    "engine_state_dir",
-    "get",
-    "load",
-    "lwa_root",
-    "model_profiles_file",
-    "overrides",
-    "project_env_dir",
-    "projects",
-    "projects_file",
-    "quota_config",
-    "quota_cores_dir",
-    "revision_of",
-    "role_prefixes",
-    "root",
-    "runtime_root_hint",
-    "schema_problem",
-    "sessions_dir",
-    "state_dir",
-    "token_source",
-]
+#: Sorted per RUF022. Kept compact on purpose: `__all__` is a name list, not a
+#: document, and writing one name per line added 23 lines of churn to a file the
+#: line rule asked to shrink (QA 7246370935 P1-B).
+__all__ = [ "DEFAULTS", "ENV", "SCHEMA_VERSION", "WORKBENCH_ENV",
+           "AgentConfigError", "WorkbenchRootMissing", "allowlist_file",
+           "anchor", "autostart_tasks", "charter_map",
+           "charter_project_prefixes", "charter_root", "config_path",
+           "describe", "describe_redacted", "dispatch_console",
+           "engine_state_dir", "get", "load", "lwa_root",
+           "model_profiles_file", "overrides", "project_env_dir", "projects",
+           "projects_file", "quota_config", "quota_cores_dir", "revision_of",
+           "role_prefixes", "root", "runtime_root_hint", "schema_problem",
+           "sessions_dir", "state_dir", "token_source"]
