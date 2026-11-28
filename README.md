@@ -94,15 +94,17 @@ python -m pip install -e .
 
 看到 `Successfully installed … super-agent-0.1.0`（前面还会列它带来的 `aiohttp` 等包）即可。（装不上：多半是 Python 低于 3.10，或 pip 没写进 PATH。）
 
-**2. 先跑一次体检。** 这一步不需要任何凭据。
+**2. 先跑一次体检。** 这一步不需要任何凭据。若你的 shell 里设过 `SAFKC_AGENT_CONFIG`（指向某个私有工作台的配置），先 `env -u SAFKC_AGENT_CONFIG` 再跑，否则路径会解析到那个工作台而不是这个 clone。
 
 ```bash
 python -m super_agent.cli doctor
 ```
 
-看到若干 `[OK]` 行，末行 `result: ok`，退出码 0。`bus` 项报 `unreachable: timed out` 也不代表坏了，见下文「三件容易误会的事」。（哪一项不对：看该行右侧的检查名，每行自带一句人话解释；检查表在 `super_agent/engine_parts/doctor.py`。）
+全新机器上会看到 `[FAIL] bus-down`，末行 `result: fail`、退出码 1——**这是正常的**：这台机器还没起事件总线 daemon，而 `doctor` 把「总线连不上」算作 fail，不是 warn。步骤 3 之后的一切都不受影响（见下文「三件容易误会的事」）。其余行应是 `[OK]`。（哪一项不对：看该行右侧的检查名，每行自带一句人话解释；检查表在 `super_agent/engine_parts/doctor.py`。）
 
 **3. 告诉它盯哪个仓库。** `config/allowlist.json` 出厂是空的 `{"projects": {}}`，这不是装错了，是**故意留给你填**：它决定引擎能碰哪个项目、哪张单、哪个动作。
+
+出厂空表是一份**合法**配置，含义是「允许零个项目」，不是坏文件：`doctor` 里 `config` 那一行仍是 `[OK] ok … allowlist ok projects=[]`，`once` 也照常 `rc=0`——它读得动，只是一个动作都不会被批准。（整体 `result` 是不是 ok 还取决于别的行，比如没起总线时是 fail，见步骤 2。）所以「装坏了」和「空表」外观不同：坏文件明确报 `config-bad`（见下），空表不报错，只是什么都不允许。**判断依据是 `projects=[]` 这五个字，不是有没有报错。**
 
 ```bash
 cat > config/allowlist.json <<'EOF'
@@ -149,7 +151,15 @@ python -m super_agent.cli reporter --out status.html      # 另开一个终端
 
 `run` 每轮打一行 `round=N ok=observe …`；`status.html` 是自包含页面，浏览器打开即可。想让它真做事，把 `--mode observe` 换成 `assist`，并在 allowlist 里放行动作——在那之前它只计算。
 
-白名单拒绝长这样：`project 'nope' not allowlisted`、`issue #2 not allowlisted (observe only; write permission is never inherited)`。它们是可见的，不是静默丢弃。
+白名单拒绝**不在标准输出里**。它写进 `data/events.jsonl` 的一行：
+
+```json
+{"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
+```
+
+`once`／`run` 只打它们那一行 summary：看到 `external_actions=0` 且 `rc=0` 时，标准输出**告诉不了你**是「本来就没活干」还是「有活但被白名单拒了」。想知道就看这条事件——这是目前唯一的出口（让它出现在 stdout 已登记为 #81 的范围）。
+
+顺带一句免得你白试：想在 allowlist 里故意写个错单号来验证拒绝，是验不出来的。`issues` 每轮会被改写成数据源返回的真实单号（`engine.py` 的 `_sync_allowlist_issues`），写错的单号很快就不存在了。真正长期有效、可复现的拒绝是**项目名与仓库对不上**，也就是上面那条 `no project claims this repository`。
 
 ### 三件容易误会的事
 

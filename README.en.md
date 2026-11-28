@@ -86,15 +86,17 @@ python -m pip install -e .
 
 Look for `Successfully installed … super-agent-0.1.0` (with `aiohttp` and friends listed ahead of it). (If it fails: Python below 3.10, or pip not on PATH.)
 
-**2. Run the health check.** No credentials needed for this step.
+**2. Run the health check.** No credentials needed for this step. If your shell has `SAFKC_AGENT_CONFIG` set (pointing at some private workbench), run `env -u SAFKC_AGENT_CONFIG` first — otherwise paths resolve to that workbench instead of this clone.
 
 ```bash
 python -m super_agent.cli doctor
 ```
 
-You should see a block of `[OK]` rows, a final `result: ok`, and exit code 0. A `bus` row reading `unreachable: timed out` does not mean it is broken — see "Three things that look wrong" below. (Anything else: read the check name on that row; each row carries a plain-language explanation, and the table lives in `super_agent/engine_parts/doctor.py`.)
+On a fresh machine you will see `[FAIL] bus-down`, a final `result: fail`, and exit code 1. **That is normal here**: no event-bus daemon is running yet, and `doctor` counts "bus unreachable" as a fail rather than a warn. Nothing after step 3 depends on it (see "Three things that look wrong but aren't" below). Every other row should be `[OK]`. (Anything else: read the check name on that row; each row carries a plain-language explanation, and the table lives in `super_agent/engine_parts/doctor.py`.)
 
 **3. Tell it which repository to watch.** `config/allowlist.json` ships empty (`{"projects": {}}`). That is not a packaging mistake, it is deliberately left for you: it decides which project, which issue, which action the engine may touch.
+
+The empty table is a **valid** configuration meaning "zero projects allowed", not a broken file: the `config` row stays `[OK] ok … allowlist ok projects=[]`, and `once` still exits 0 — it reads fine, it just approves no action. (Whether the overall `result` is ok still depends on other rows, e.g. fail with no bus — see step 2.) So the two cases look different: a broken file says `config-bad` explicitly (below); an empty table says nothing and allows nothing. **Go by `projects=[]`, not by whether something complained.**
 
 ```bash
 cat > config/allowlist.json <<'EOF'
@@ -141,7 +143,15 @@ python -m super_agent.cli reporter --out status.html      # in a second terminal
 
 `run` prints one `round=N ok=observe …` line per round; `status.html` is a self-contained page you open in a browser. To let it actually act, switch `--mode observe` to `assist` and list actions in the allowlist — until then it only computes.
 
-Refusals are visible, not silently dropped: `project 'nope' not allowlisted`, `issue #2 not allowlisted (observe only; write permission is never inherited)`.
+Allowlist refusals are **not on standard output**. They go into one line of `data/events.jsonl`:
+
+```json
+{"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
+```
+
+`once` / `run` print only their one summary line: seeing `external_actions=0` with `rc=0` tells you **nothing** about whether there was no work or whether work was refused by the allowlist. Look at that event — for now it is the only place the reason surfaces (putting it on stdout is registered under #81).
+
+One thing not to waste time on: you cannot verify a refusal by putting a wrong issue number in the allowlist. `issues` is rewritten every round to the numbers the source actually returned (`_sync_allowlist_issues` in `engine.py`), so a wrong number does not survive. The durable, reproducible refusal is a **project name that does not match the repository** — the `no project claims this repository` line above.
 
 ### Three things that look wrong but aren't
 
