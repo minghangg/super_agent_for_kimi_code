@@ -102,9 +102,14 @@ def refuse_bad_cursor(args, cfg: dict, store) -> int | None:
 
 
 def _screen(engine, store) -> dict:
-    """The one place the preflight findings are computed."""
-    return config_boot.preflight(getattr(engine, "projects", None),
-                                 runtime_root=store.root)
+    """The one place the preflight findings are computed.
+
+    ``store.root`` is deliberately **not** passed as the root to infer from:
+    it is this run's ``--state-dir``, and S4 is a fact about the deployment
+    (see :func:`config_boot.root_notice`). Passing it is what let an isolated
+    ``--state-dir`` silence the warning that ``inspect`` prints.
+    """
+    return config_boot.preflight(getattr(engine, "projects", None))
 
 
 def _emit(report: dict) -> None:

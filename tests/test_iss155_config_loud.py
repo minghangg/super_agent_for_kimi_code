@@ -181,6 +181,58 @@ class InferredWorkbenchRoot(Base):
         self.assertEqual(code, 0, text)
         self.assertNotIn("反推", text)
 
+    def test_an_isolated_state_dir_cannot_silence_it(self) -> None:
+        """The S4 regression supervisor caught (cid 7261087437).
+
+        ``--state-dir`` names where *this run* writes. S4 is about the
+        **deployment**: "this workbench was not declared, so its root was
+        guessed". Inferring from ``store.root`` made the warning disappear
+        exactly when a run used an isolated state dir — the shape every
+        reproductions script and every operator uses, and the shape the first
+        two attempts at this fix missed because their fixtures happened to put
+        the evidence at the state dir itself.
+        """
+        root = self.workbench()
+        os.environ.pop("SAFKC_WORKBENCH", None)
+        os.environ["SAFKC_AGENT_CONFIG"] = str(root / "config" / "agent.json")
+        # An isolated state dir with no ``events.jsonl`` and no marker: nothing
+        # to infer from there, which is the whole point.
+        isolated = self.root / "isolated_state"
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["once", "--source", "none", "--session-api", "none",
+                             "--state-dir", str(isolated),
+                             "--allowlist", str(root / "allow.json")])
+        text = out.getvalue() + err.getvalue()
+        self.assertEqual(code, 0, text)
+        self.assertIn("工作台根是反推得到的", text)
+        self.assertIn(str(root), text)
+
+    def test_once_and_inspect_print_the_same_line(self) -> None:
+        """Same sentence, same root — the口径 the issue asks for.
+
+        Comparing the two outputs is the only check that answers "轮口径一致"
+        rather than "both printed something". ``inspect`` renders to stdout and
+        ``once`` to stderr, so both streams are joined before the comparison.
+        """
+        root = self.workbench()
+        os.environ.pop("SAFKC_WORKBENCH", None)
+        os.environ["SAFKC_AGENT_CONFIG"] = str(root / "config" / "agent.json")
+
+        def capture(argv: list[str]) -> str:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                cli.main(argv)
+            return out.getvalue() + err.getvalue()
+
+        inspect_text = capture(["inspect"])
+        once_text = capture(["once", "--source", "none", "--session-api", "none",
+                             "--state-dir", str(self.root / "isolated2"),
+                             "--allowlist", str(root / "allow.json")])
+        sentence = f"工作台根是反推得到的（{root}）"
+        self.assertIn(sentence, inspect_text)
+        self.assertIn(sentence, once_text)
+
 
 class ProjectCwdMissing(Base):
     """S5: one project's ``cwd`` does not exist — reported per project.
@@ -291,3 +343,32 @@ class LauncherRefusesAStopBeforeItStarts(Base):
                 self.assertRaises(ConfigError):
             launcher.build_engine_component(cfg, store)
         self.assertEqual(calls, [], "no leg may start on a refused config")
+
+
+class LauncherSeesTheSameInferredRoot(Base):
+    """The resident entry gets S4 from the deployment too, not from its store.
+
+    ``launcher run`` writes into whatever store it was handed, and that store's
+    root used to be what the inference read. A launcher whose state dir is
+    elsewhere therefore stayed silent about a guessed workbench — for as long as
+    it ran, which is the worst place for a silent fault.
+    """
+
+    def test_preflight_or_raise_reports_the_deployment_root(self) -> None:
+        root = self.root / "wb_launcher"
+        (root / "config").mkdir(parents=True)
+        (root / "data").mkdir()
+        (root / "config" / "agent.json").write_text(
+            json.dumps({"paths": {"state_dir": "data"}}), encoding="utf-8")
+        (root / "data" / "events.jsonl").write_text("", encoding="utf-8")
+        os.environ.pop("SAFKC_WORKBENCH", None)
+        os.environ["SAFKC_AGENT_CONFIG"] = str(root / "config" / "agent.json")
+        allow = self.write("ok_launcher.json", {
+            "schema_version": 1,
+            "projects": {"demo": {"repo": "owner/demo", "cwd": "."}}})
+        engine = type("E", (), {"projects": ProjectAllowlist(allow)})()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            run_guard.preflight_or_raise(engine, Store(self.root / "other_state"))
+        self.assertIn("工作台根是反推得到的", err.getvalue())
+        self.assertIn(str(root), err.getvalue())

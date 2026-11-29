@@ -82,20 +82,29 @@ def _bad_project_dirs(projects, names) -> list[str]:
     return out
 
 
-def root_notice(runtime_root) -> list[str]:
-    """A WARN when the workbench root had to be inferred; ``[]`` otherwise.
+def root_notice(runtime_root=None) -> list[str]:
+    """A WARN when the deployment's workbench root had to be inferred.
 
-    ``runtime_root`` is the root this process actually writes into, so the
-    inference runs on real evidence (an ``events.jsonl`` that exists) rather
-    than on this checkout's default. A missing root is **not** reported here:
-    the engine does not need a workbench root to run a round, and refusing one
-    it never resolved would be a new failure on a path that worked.
+    The inference must start where ``inspect`` starts — the **deployment's**
+    runtime root (``paths.state_dir``, else this checkout's default) — and not
+    at this process's ``--state-dir``. That difference is the S4 bug supervisor
+    caught: with an isolated ``--state-dir`` the run path had no evidence to
+    infer *from*, so it stayed silent while ``inspect`` — which asks the
+    deployment, not the run — printed the warning. S4 is a fact about the
+    deployment ("this workbench is not declared"), so an isolated state dir must
+    not be able to hide it.
+
+    ``runtime_root`` stays accepted for a caller that already knows the
+    deployment's root; ``None`` asks ``agent_config`` for it. A missing root is
+    **not** reported: the engine does not need a workbench root to run a round,
+    and inventing a failure on a path that worked is not this issue's subject.
     """
     try:
         resolved, source = workbench_root.resolve_root(
             None,
             inferred=workbench_root.infer_from_runtime(
-                runtime_root, checkout=workbench_root.CHECKOUT))
+                runtime_root or _deployment_runtime_root(),
+                checkout=workbench_root.CHECKOUT))
     except workbench_root.WorkbenchRootMissing:
         return []
     if source != "inferred":
@@ -103,9 +112,20 @@ def root_notice(runtime_root) -> list[str]:
     return [workbench_root.inferred_warning(resolved)]
 
 
+def _deployment_runtime_root() -> str:
+    """Where this *deployment* would write — ``inspect``'s own input.
+
+    Imported lazily and raising ``WorkbenchRootMissing`` upward on purpose: the
+    callers already treat "no root" as "nothing to say", and a bare checkout
+    with no private file legitimately has none.
+    """
+    from . import agent_config
+
+    return agent_config.runtime_root_hint()
+
+
 def preflight(projects, *, runtime_root=None) -> dict:
     """``{"fatal": [...], "warnings": [...]}``; empty lists mean "say nothing"."""
     fatal, warnings = allowlist_notices(projects)
-    if runtime_root:
-        warnings.extend(root_notice(runtime_root))
+    warnings.extend(root_notice(runtime_root))
     return {"fatal": fatal, "warnings": warnings}
