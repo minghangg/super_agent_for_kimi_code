@@ -85,7 +85,7 @@ def settings(cfg: dict, *, loopback_hosts) -> tuple[str, int]:
     return host, port
 
 
-def url_path(store) -> "object":
+def url_path(store) -> object:
     """``<state_dir>/workbench_ui.url`` — the one place the address is published."""
     return store.root / URL_FILE
 

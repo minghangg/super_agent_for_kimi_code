@@ -31,6 +31,8 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from page_support import page_modules, third_party_imports
+
 from super_agent import (
     agent_config,
     reporter,
@@ -444,27 +446,41 @@ class TestRoutes(_Home):
 
 
 class TestDependencies(unittest.TestCase):
-    """No new dependency, and the page is still not started by anything."""
+    """No new dependency, and the page is still not started by autostart."""
 
-    MODULES = ("workbench_ui_home.py", "workbench_ui_home_page.py",
-               "workbench_ui_delivery.py")
     TEMPTING = frozenset({"aiohttp", "requests", "flask", "fastapi", "jinja2",
                           "django", "starlette", "tornado", "bottle"})
 
     def test_the_new_modules_import_no_third_party_package(self):
-        for name in self.MODULES:
-            text = (ROOT / "super_agent" / name).read_text(encoding="utf-8")
-            for line in text.splitlines():
-                stripped = line.strip()
-                if not stripped.startswith(("import ", "from ")):
-                    continue
-                root = stripped.split()[1].split(".")[0]
-                self.assertNotIn(root, self.TEMPTING, f"{name}: {stripped}")
+        """Same one implementation as ``test_workbench_ui``; see its docstring.
+
+        The module list is gone on purpose: the two copies had drifted (3 vs 7
+        modules) while sharing a name, so neither was the rule it claimed.
+        """
+        candidates = page_modules(ROOT)
+        if not candidates:
+            self.fail(f"{ROOT / 'super_agent'} 下没有 workbench_ui*.py：断言会空转通过")
+        for path in candidates:
+            hits = third_party_imports(path, self.TEMPTING)
+            self.assertEqual(hits, [], f"{path.name}: {hits}")
 
     def test_nothing_starts_the_page(self):
-        for name in ("autostart.py", "launcher.py"):
-            text = (ROOT / "super_agent" / name).read_text(encoding="utf-8")
-            self.assertNotIn("workbench_ui", text, f"{name} 不该启动这个页面")
+        """#156 (2026-11-29) replaced the M3 ruling this case encoded.
+
+        The old rule was "the page starts by hand, never resident", and it was
+        written down **twice** — here and in ``test_workbench_ui.py``. #156
+        changed one copy and this one kept asserting the old behaviour, which is
+        how a green PR left the full suite red. The surviving half is the part
+        both copies agreed on and nobody overturned: ``autostart`` stays out of
+        it, because a scheduled task would be a second owner of one port.
+
+        The launcher half now lives in exactly one place —
+        ``test_workbench_ui.TestDependencies.test_the_page_is_started_by_the_launcher_and_not_by_autostart``
+        — so the next change to this rule has one place to land.
+        """
+        autostart = (ROOT / "super_agent" / "autostart.py").read_text(encoding="utf-8")
+        self.assertNotIn("workbench_ui", autostart,
+                         "autostart 不该启动这个页面：端口只许一个主人")
 
 
 if __name__ == "__main__":

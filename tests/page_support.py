@@ -110,5 +110,33 @@ def tree(root) -> dict:
     return out
 
 
-__all__ = ["block", "free_port", "get", "get_quiet", "hammer", "tree", "wait_file",
-           "wait_until"]
+def third_party_imports(path, tempting) -> list[str]:
+    """Import lines in ``path`` whose root package is in ``tempting``.
+
+    One implementation because the rule was written **twice** before: #149 and
+    #81 each kept their own copy with their own module list, and the lists had
+    already drifted (3 modules vs 7). Two copies of one assertion is two places
+    for it to become half-true.
+    """
+    hits = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith(("import ", "from ")):
+            continue
+        target = stripped.split()[1]
+        if target.split(".")[0] in tempting:
+            hits.append(stripped)
+    return hits
+
+
+def page_modules(root) -> list:
+    """Every ``workbench_ui*.py`` under ``root/super_agent``, sorted.
+
+    A glob rather than a curated list: a new page module is covered the moment
+    it exists, and there is no list to forget to update.
+    """
+    return sorted((root / "super_agent").glob("workbench_ui*.py"))
+
+
+__all__ = ["block", "free_port", "get", "get_quiet", "hammer", "page_modules",
+           "third_party_imports", "tree", "wait_file", "wait_until"]

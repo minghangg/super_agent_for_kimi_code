@@ -13,10 +13,10 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from super_agent import launcher, runner
-from super_agent.launcher_parts import workbench_leg
-
 from page_support import free_port, get_quiet, wait_file
+
+from super_agent import launcher
+from super_agent.launcher_parts import workbench_leg
 
 SECTION = workbench_leg.SECTION
 
@@ -61,8 +61,6 @@ class TestPageCrashIsRecorded(_Base):
             server, token = await asyncio.to_thread(
                 serve_mod.make_server, host="127.0.0.1", port=port,
                 allow_fixed_port=True, inspect=boom, log_error=report)
-            import threading
-
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 from page_support import get_quiet

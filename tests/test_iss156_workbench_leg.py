@@ -28,10 +28,10 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from page_support import block, free_port, hammer, tree, wait_file
+
 from super_agent import launcher, runner
 from super_agent.launcher_parts import workbench_leg
-
-from page_support import block, free_port, hammer, tree, wait_file, wait_until
 
 ROOT = Path(__file__).resolve().parent.parent
 SECTION = workbench_leg.SECTION
@@ -79,7 +79,14 @@ class _Leg(unittest.TestCase):
             enable_workbench_ui=enable, keep={})
 
     def run_once(self, rn: runner.Runner, *, until=None):
-        """Start, optionally wait for ``until`` on a thread, then stop."""
+        """Start, optionally wait for ``until`` on a thread, then stop.
+
+        ``return`` must stay **outside** ``finally``: a ``return`` inside it
+        discards whatever the ``try`` block raised, so a scenario that really
+        blew up would be reported as a clean stop - and this function drives the
+        load test, whose whole job is to notice that. Measured (ruff ``B012``):
+        ``try: raise`` + ``finally: return`` answers ``ok``.
+        """
 
         async def scenario():
             await rn.start()
@@ -87,7 +94,8 @@ class _Leg(unittest.TestCase):
                 if until is not None:
                     await asyncio.get_running_loop().run_in_executor(None, until)
             finally:
-                return await asyncio.wait_for(rn.stop(), timeout=10)
+                stopped = await asyncio.wait_for(rn.stop(), timeout=10)
+            return stopped
 
         return asyncio.run(scenario())
 

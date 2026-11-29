@@ -31,6 +31,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import ClassVar
 
+from page_support import page_modules, third_party_imports
+
 from super_agent import (
     agent_config,
     workbench_root,
@@ -682,15 +684,16 @@ class TestDependencies(unittest.TestCase):
         "starlette", "tornado", "bottle"})
 
     def test_the_new_modules_import_no_third_party_package(self):
-        for name in self.MODULES:
-            text = (ROOT / "super_agent" / name).read_text(encoding="utf-8")
-            for line in text.splitlines():
-                stripped = line.strip()
-                if not stripped.startswith(("import ", "from ")):
-                    continue
-                target = stripped.split()[1]
-                root = target.split(".")[0]
-                self.assertNotIn(root, self.TEMPTING, f"{name}: {stripped}")
+        """The dependency rule, from the one implementation in ``page_support``.
+
+        ``TEMPTING`` stays a literal list rather than "anything outside the
+        stdlib": the assertion has to be readable, and a real new dependency
+        would also have to appear in ``pyproject.toml``, which the case above
+        pins.
+        """
+        for path in page_modules(ROOT):
+            hits = third_party_imports(path, self.TEMPTING)
+            self.assertEqual(hits, [], f"{path.name}: {hits}")
 
     def test_the_page_is_started_by_the_launcher_and_not_by_autostart(self):
         """#156 replaced the M3 裁决 (cid 7248269554) on 2026-11-29.
