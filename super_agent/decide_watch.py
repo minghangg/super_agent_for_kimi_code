@@ -1141,7 +1141,12 @@ DELIVERY_HEARTBEAT_S = 600.0        # 每 10 分钟一行心跳（第一笔只�
 DELIVERY_BURST_WINDOW_S = 300.0     # 首条之后多少秒内的追加合并成一条汇总（红线 ≤300）
 BURST_LIST_MAX = 50                 # 汇总正文最多列 50 个 cid，其余给 ledger 行区间
 DELIVERY_SEEN_DAYS = 7              # 精确键保留窗口
-DELIVERY_MAX_PER_DAY = 8            # 当日 nudge > 8 ⇒ **只停该单**（ISS-99：3→8）
+# 当日 nudge > N ⇒ **只停该单**。ISS-99 把 3 改成 8；2026-11-29 用户裁丙改为 20。
+# 为什么再放宽：熔断按「单」计数，而多里程碑长单每个里程碑至少两次交付
+# （初版 + 返修），一天走五段就是 10+ 次。#81 当日第 9 次触发熔断，把 M3 的
+# 交付提醒（cid 7248436712）停到次日，PM 因此 80 分钟没被唤醒。20 给足
+# 多里程碑单的余量，同时仍能拦住真正的刷屏——任何单一天 20 条提醒都不正常。
+DELIVERY_MAX_PER_DAY = 20
 DELIVERY_PENDING_MAX = 200          # 已升级的 pending 只保留最近 200 条
 DELIVERY_ESCALATE_S = 3600.0        # 1h 内无 pm 收据 ⇒ 升级
 DELIVERY_PENDING_CHECK_S = 60.0     # 收据/汇总/升级的检查节流

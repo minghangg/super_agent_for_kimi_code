@@ -162,8 +162,8 @@ class Counting(unittest.TestCase):
         note = "cid:123;title:[wk-x]-[完工]-[pm]-[lwa]"
         self.assertEqual(decide_watch._title_of(note), "[wk-x]-[完工]-[pm]-[lwa]")
 
-    def test_the_threshold_is_eight(self):
-        self.assertEqual(decide_watch.DELIVERY_MAX_PER_DAY, 8)
+    def test_the_threshold_is_twenty(self):
+        self.assertEqual(decide_watch.DELIVERY_MAX_PER_DAY, 20)
 
 
 class Prefix(unittest.TestCase):
