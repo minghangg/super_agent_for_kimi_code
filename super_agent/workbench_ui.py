@@ -1,0 +1,75 @@
+"""``python -m super_agent.workbench_ui`` — the local read-only page (#81 里程碑 3).
+
+Why this module exists
+----------------------
+The service (:mod:`super_agent.workbench_ui_serve`) and the view
+(:mod:`super_agent.workbench_ui_view`) are library-shaped; this is the only place
+that knows how the process starts. It exists separately because everything else
+must be importable and testable without binding a port.
+
+It is **not** a resident capability: no autostart entry, no launcher component, no
+scheduled task. The裁决 (cid 7248269554) says the page is started by hand, and a
+service that starts itself is a service nobody remembers is listening.
+
+Root resolution follows the one chain in :mod:`super_agent.workbench_root`: an
+explicit ``--root``, then ``$SAFKC_WORKBENCH``, then the evidence-only reverse
+inference. Nothing here falls back to the working directory or this checkout, and
+a root that cannot be resolved exits non-zero with the reason — a page showing a
+guessed deployment is worse than no page.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import workbench_ui_serve as serve_mod
+from . import workbench_ui_view as view_mod
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m super_agent.workbench_ui")
+    parser.add_argument("--root", default="",
+                        help="工作台根（默认 $SAFKC_WORKBENCH，再退到 events.jsonl 反推）")
+    parser.add_argument("--port", type=int, default=serve_mod.PORT,
+                        help="端口（默认 0：由系统分配空闲端口）")
+    parser.add_argument("--host", default=serve_mod.HOST,
+                        help="监听地址（只允许 127.0.0.1）")
+    parser.add_argument("--once", action="store_true",
+                        help="只渲染一次总览文本，不监听端口（自检用）")
+    args = parser.parse_args(argv)
+    if args.host not in ("127.0.0.1", "::1", "localhost"):
+        print(f"workbench_ui: 只允许 loopback，实际 --host {args.host}", file=sys.stderr)
+        return 2
+    root = args.root.strip() or None
+    if args.once:
+        out = view_mod.overview(view_mod.inspect(root))
+        if not out.get("ok"):
+            for line in out.get("errors") or ["读取失败"]:
+                print(f"workbench_ui: {line}", file=sys.stderr)
+            return 2
+        print(f"workbench_ui: root={out['root']} source={out['root_source']} "
+              f"engine={out['engine'].get('verdict')} "
+              f"projects={len(out['projects'].get('rows') or [])} "
+              f"backups={out['backups']['total']}")
+        for warn in out.get("warnings") or []:
+            print(f"WARN {warn}", file=sys.stderr)
+        return 0
+    # Fail here, before the port is opened: an unresolvable root is a refusal,
+    # and a listening page that cannot read the deployment is a trap.
+    probe = view_mod.inspect(root)
+    if not probe.get("ok"):
+        for line in probe.get("errors") or ["工作台根未解析"]:
+            print(f"workbench_ui: {line}", file=sys.stderr)
+        return 2
+    try:
+        server, token = serve_mod.make_server(
+            host=args.host, port=args.port,
+            inspect=lambda: view_mod.inspect(root))
+    except OSError as exc:
+        print(f"workbench_ui: 无法绑定 {args.host}:{args.port} - {exc}", file=sys.stderr)
+        return 1
+    return serve_mod.serve(server, token)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
