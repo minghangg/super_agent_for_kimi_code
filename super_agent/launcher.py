@@ -29,13 +29,10 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from pathlib import Path
 
-from . import launcher_cli
-from .launcher_cli import Args
-from . import launcher_wss
+from . import launcher_cli, launcher_wss, stopcontrol
 from . import runner as runner_mod
-from . import stopcontrol
+from .launcher_cli import Args
 from .pidlock import LockError, PidLock
 
 
@@ -277,7 +274,7 @@ def cmd_status(args) -> int:
 
     built = Args(config=args.config, state_dir=args.state_dir,
                   accept_empty_index=False)
-    cfg, store = cli_mod._build(built)
+    _cfg, store = cli_mod._build(built)
     snap = health_mod.read(store.health_path)
     lock = PidLock(store.pid_path)
     info = lock.read()
