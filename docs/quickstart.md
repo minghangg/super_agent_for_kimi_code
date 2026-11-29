@@ -60,7 +60,7 @@ python -m super_agent.cli doctor
 
 - `projects=[...]` 与你写的一致 ⇒ 加载成功；
 - `projects=[]` ⇒ 文件是空的，合法但什么都不放行；
-- `[FAIL] config-bad: allowlist …` ⇒ 校验失败，括号里那句就是上表某个键的报错原文。有上一份好副本时它继续生效（`still using the previous copy`），没有就什么都不允许。
+- `[FAIL] config-bad: allowlist …` ⇒ 校验失败，冒号后那句就是上表某个键的报错原文。`doctor` 只报这一行，**不看有没有旧副本**；`once`／`run` 的行为见下文「改了文件不必重启」。
 
 `allowlist=` 后面是**实际读的那份文件**。出厂时它是本仓的 `config/allowlist.json`；想让白名单跟着工作台根走，在 `<根>/config/agent.json` 里写绝对路径：
 
@@ -70,13 +70,22 @@ python -m super_agent.cli doctor
 
 相对路径在这里不安全：按进程当前目录解释，实测写成 `"allowlist.json"` 会让 `doctor` 报 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`。`init` 已经在 `<根>/` 下建了一份空的 `allowlist.json` 等你填。
 
-改了文件不必重启：引擎**每轮开始前**调一次 `poll()` 做热重载（触发条件是 mtime＋大小＋内容哈希，不是只看 mtime），新内容先完整校验再替换；校验不过就继续用上一份，并在下一轮开头打一条 WARN，原文形如：
+改了文件不必重启：引擎**每轮开始前**调一次 `poll()` 做热重载（触发条件是 mtime＋大小＋内容哈希，不是只看 mtime），新内容先完整校验再替换。校验不过时分两种情况，**区别只在「之前有没有成功加载过一次」**：
 
-```text
-WARN allowlist 仍是上一份可用副本（allowlist allowlist.json: schema_version must be 1）：改好的文件没有被接受
-```
+- **有**上一份好副本（引擎写在 `<state_dir>/allowlist.last-good`）⇒ 继续用那一份，下一轮开头打 WARN，rc=0：
 
-重载只影响之后的事件，不影响正在跑的那一轮。
+  ```text
+  WARN allowlist 仍是上一份可用副本（allowlist allowlist.json: schema_version must be 1）：改好的文件没有被接受
+  ```
+
+- **没有**（第一次就写坏）⇒ 直接拒绝启动，rc=2，什么都不跑：
+
+  ```text
+  config refused: allowlist … 不可用：allowlist allowlist.json: schema_version must be 1（没有任何项目被允许）
+    fix the allowlist (or pass --allowlist <file>), then run again.
+  ```
+
+重载只影响之后的事件，不影响正在跑的那一轮。`doctor` 在两种情况下都报 `[FAIL] config-bad`（它只看文件，不看有没有旧副本）。
 
 ## 反例：验证拒绝不要用错单号
 

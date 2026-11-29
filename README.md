@@ -144,7 +144,7 @@ EOF
 python -m super_agent.cli doctor
 ```
 
-`config` 行应变成 `allowlist ok projects=['my-project']`。填错（缺 `schema_version`、`repo` 不是 `owner/name`）会看到 `[FAIL] config-bad: allowlist … ` 并以 rc=1 结束，不会静默跳过。之后怎么办取决于有没有上一份好副本：有就继续用上一份（`still using the previous copy`），没有就什么都不允许。字段含义见 `config/sample.allowlist.json`。
+`config` 行应变成 `allowlist ok projects=['my-project']`。填错（缺 `schema_version`、`repo` 不是 `owner/name`）会看到 `[FAIL] config-bad: allowlist …` 并以 rc=1 结束，不会静默跳过。之后 `once`／`run` 怎么办取决于有没有上一份好副本（`<state_dir>/allowlist.last-good`）：有就继续用那一份并打一条 WARN，没有就 `config refused: …`、rc=2，一轮都不跑。两种结果与原文见 [docs/quickstart.md](docs/quickstart.md)。字段含义见 `config/sample.allowlist.json`。
 
 上面那份是九字段的全量写法。新人不该第一次就抄九字段：加载器只强制 `schema_version`、`projects`、每个项目的 `repo` 与 `cwd`，其余都有默认值。最小可跑的一份在 [docs/quickstart.md](docs/quickstart.md)。
 

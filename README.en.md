@@ -136,7 +136,7 @@ EOF
 python -m super_agent.cli doctor
 ```
 
-The `config` row should read `allowlist ok projects=['my-project']`. A malformed file (missing `schema_version`, a `repo` that is not `owner/name`) gives `[FAIL] config-bad: allowlist …` and rc=1 instead of being silently skipped. What happens next depends on whether a good copy exists: with one, it stays in force (`still using the previous copy`); without one, nothing is allowed. Field meanings: `config/sample.allowlist.json`.
+The `config` row should read `allowlist ok projects=['my-project']`. A malformed file (missing `schema_version`, a `repo` that is not `owner/name`) gives `[FAIL] config-bad: allowlist …` and rc=1 instead of being silently skipped. What `once` / `run` do next depends on whether a good copy exists (`<state_dir>/allowlist.last-good`): with one, it stays in force and a WARN is printed; without one, `config refused: …` at rc=2 and no round runs. Both shapes and their exact text are in [docs/quickstart.md](docs/quickstart.md). Field meanings: `config/sample.allowlist.json`.
 
 That is the nine-field shape. A newcomer should not copy nine fields on the first try: the loader only requires `schema_version`, `projects`, and each project's `repo` and `cwd`; everything else has a default. The minimal runnable table is in [docs/quickstart.md](docs/quickstart.md).
 
