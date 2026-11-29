@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from super_agent import cli, config  # noqa: E402
+from super_agent import cli, config
 
 ENGINE = ("index.json", "events.jsonl", "cursor.json", "run_heartbeat.json",
           "health.json")
@@ -78,8 +79,8 @@ class LegacyFallback(Base):
 
     def once_with_legacy(self, legacy: Path, *extra: str) -> tuple[int, str]:
         cfg_path = self.base / "cfg.json"
-        cfg_path.write_text('{"legacy_state_dir": "%s"}'
-                            % legacy.as_posix(), encoding="utf-8")
+        cfg_path.write_text(json.dumps({"legacy_state_dir": legacy.as_posix()}),
+                            encoding="utf-8")
         return self.once("--config", str(cfg_path), *extra)
 
     def test_declared_legacy_state_is_read_end_to_end(self):
@@ -180,8 +181,8 @@ class ExplicitRoot(Base):
         old = self.base / "old_runtime"
         self.seed(old)
         cfg_path = self.base / "cfg.json"
-        cfg_path.write_text('{"legacy_state_dir": "%s"}'
-                            % old.as_posix(), encoding="utf-8")
+        cfg_path.write_text(json.dumps({"legacy_state_dir": old.as_posix()}),
+                            encoding="utf-8")
         code, text = self.once("--config", str(cfg_path), "--state-dir", str(target))
         self.assertEqual(code, 0, text)
         self.assertIn("runtime state read from legacy path", text)
