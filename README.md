@@ -148,7 +148,7 @@ python -m super_agent.cli doctor
 
 上面那份是九字段的全量写法。新人不该第一次就抄九字段：加载器只强制 `schema_version`、`projects`、每个项目的 `repo` 与 `cwd`，其余都有默认值。最小可跑的一份在 [docs/quickstart.md](docs/quickstart.md)。
 
-读的是哪一份也要看清：`doctor` 的 `paths` 行会打 `allowlist=<路径>`。出厂时它指向本仓的 `config/allowlist.json`；想让白名单跟着工作台根走（而不是留在源码树里），就在 `<根>/config/agent.json` 里加 `"github": {"allowlist_file": "<绝对路径>"}`——相对路径按进程当前目录解释，会把指向悄悄落到别处（实测：写 `"allowlist.json"` 得到 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`）。`init` 已经在本仓外建好一份空的 `<根>/allowlist.json` 等你填。
+读的是哪一份也要看清：`doctor` 的 `paths` 行会打 `allowlist=<路径>`。出厂时它指向本仓的 `config/allowlist.json`；想让白名单跟着工作台根走（而不是留在源码树里），就在 `<根>/config/agent.json` 里加 `"github": {"allowlist_file": "<绝对路径>"}`——相对路径按进程当前目录解释，会把指向悄悄落到别处（实测：写 `"allowlist.json"` 得到 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`）。`init` 已经在本仓外建好一份空的 `<根>/allowlist.json`，但**填了它还不生效**：`init` 写的 `config/agent.json` 里没有 `github.allowlist_file`，引擎仍读本仓那份（实测填完 `doctor` 还是 `projects=[]`）。要让它生效，就在 `<根>/config/agent.json` 里按上面那句指过去。
 
 **5. 给它一个真数据源。** 默认 `source=none`，什么都不读。读 GitHub 需要 token 和一份最小引擎配置：
 
@@ -178,7 +178,16 @@ python -m super_agent.launcher --mode observe --source live --config safkc.json 
 python -m super_agent.cli reporter --out status.html      # 另开一个终端
 ```
 
-`run` 每轮打一行 `round=N ok=observe …`；`status.html` 是自包含页面，浏览器打开即可。想让它真做事，把 `--mode observe` 换成 `assist`，并在 allowlist 里放行动作——在那之前它只计算。
+`status.html` 是自包含页面，浏览器打开即可。想让它真做事，把 `--mode observe` 换成 `assist`，并在 allowlist 里放行动作——在那之前它只计算。
+
+**`launcher run` 不打逐轮行**。`round=N ok=observe …` 是 `cli run` 的输出，走的是 `super_agent/runloop.py` 的打点；`launcher` 走 `runner.Runner`，那三条路上没有任何 `print`。它跑起来后标准输出只有这几类：`WARN allowlist …`、`上游解析：…`、`[DELIVERY] …`、`[DECIDE] …`；正常收到停止信号时，最后补一行 `launcher stopped: phase=… stalled=…`（`launcher.py` 在 `finally` 之后打；用 `timeout`／任务管理器直接杀进程不会走到那里）。想知道它在不在跑、跑了几轮，看下面这两处，别指望 stdout：
+
+```bash
+grep -c '"type": "run.started"' D:/my_workbench/data/events.jsonl   # 累计跑了几轮
+python -m super_agent.launcher status                               # last_loop_at = 最近一轮完成时间
+```
+
+`status` 打的是锁与健康快照（`last_loop_at`、`phase`、`code_commit`），`--state-dir` 是**全局选项**，要写在 `status` 前面：`python -m super_agent.launcher --state-dir <state_dir> status`（写在后面会被 argparse 拒掉）。第三个观测点是 readapi 的 `/healthz`（默认 `58732`，`--config` 里 `readapi.port` 可改）——**不是页面端口**：页面（`58733`）只服务 `/`、`/deployment`、`/projects`、`/config`、`/backups` 和 `/api/*.json`，没有 `/healthz`。它给各条腿的 `running`／`last_error`，但没有轮次字段；轮次仍然只能从 `events.jsonl` 或 `health.json` 的 `last_loop_at` 读。
 
 用 `launcher run` 而不是 `cli run` 的区别只有一处，但正是这一步要的：**launcher 把本地页面当作一条腿一起起**。地址不在标准输出里，而写在 `<state_dir>/workbench_ui.url`：
 
@@ -202,7 +211,16 @@ cat D:/my_workbench/data/workbench_ui.url
 {"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
 ```
 
-`once`／`run` 只打它们那一行 summary：看到 `external_actions=0` 且 `rc=0` 时，标准输出**告诉不了你**是「本来就没活干」还是「有活但被白名单拒了」。想知道就看这条事件——这是目前唯一的出口（让它出现在 stdout 已登记为 #81 的范围）。
+`once` 与 `cli run` 只打它们那一行 summary：看到 `external_actions=0` 且 `rc=0` 时，标准输出**告诉不了你**是「本来就没活干」还是「有活但被白名单拒了」。`launcher run` 连那行 summary 都不打，所以对它来说标准输出更说明不了问题。
+
+想知道就看事件流——这是目前唯一的出口（让它出现在 stdout 已登记为 #81 的范围）：
+
+```bash
+grep '"type": "dispatch.refused"' D:/my_workbench/data/events.jsonl
+grep '"type": "run.completed"'  D:/my_workbench/data/events.jsonl | tail -1
+```
+
+第一行是每一条拒绝及其 `reason`（只有真的产生了待派动作、又在白名单这一步被拒时才有——`engine.py:2617` 那段；纯 observe 且零项目时它不出现）；第二行是最近一轮的 summary（`processed`、`needs_person`、`external_actions`）——正是 `cli run` 打在屏幕上那组数的出处，只是换到这里。
 
 顺带一句免得你白试：想在 allowlist 里故意写个错单号来验证拒绝，是验不出来的。`issues` 每轮会被改写成数据源返回的真实单号（`engine.py` 的 `_sync_allowlist_issues`），写错的单号很快就不存在了。真正长期有效、可复现的拒绝是**项目名与仓库对不上**，也就是上面那条 `no project claims this repository`。
 

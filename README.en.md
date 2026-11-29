@@ -140,7 +140,7 @@ The `config` row should read `allowlist ok projects=['my-project']`. A malformed
 
 That is the nine-field shape. A newcomer should not copy nine fields on the first try: the loader only requires `schema_version`, `projects`, and each project's `repo` and `cwd`; everything else has a default. The minimal runnable table is in [docs/quickstart.md](docs/quickstart.md).
 
-Watch which file is actually read: `doctor`'s `paths` row prints `allowlist=<path>`. Shipped, it points at this checkout's `config/allowlist.json`; to make the allowlist follow the workbench root instead of staying in the source tree, add `"github": {"allowlist_file": "<absolute path>"}` to `<root>/config/agent.json` — a relative value resolves against the process's working directory, so the pointer lands somewhere else silently (measured: `"allowlist.json"` gives `config-bad: cannot read allowlist allowlist.json; nothing is allowed`). `init` already created an empty `<root>/allowlist.json` for you to fill in.
+Watch which file is actually read: `doctor`'s `paths` row prints `allowlist=<path>`. Shipped, it points at this checkout's `config/allowlist.json`; to make the allowlist follow the workbench root instead of staying in the source tree, add `"github": {"allowlist_file": "<absolute path>"}` to `<root>/config/agent.json` — a relative value resolves against the process's working directory, so the pointer lands somewhere else silently (measured: `"allowlist.json"` gives `config-bad: cannot read allowlist allowlist.json; nothing is allowed`). `init` already created an empty `<root>/allowlist.json`, but **filling it in is not enough**: the `config/agent.json` that `init` writes has no `github.allowlist_file`, so the engine still reads this checkout's copy (measured: after filling it in, `doctor` still says `projects=[]`). Point at it from `<root>/config/agent.json` as above to make it take effect.
 
 **5. Give it a real source.** The default is `source=none`, which reads nothing. Reading GitHub needs a token and a minimal engine config:
 
@@ -170,7 +170,16 @@ python -m super_agent.launcher --mode observe --source live --config safkc.json 
 python -m super_agent.cli reporter --out status.html      # in a second terminal
 ```
 
-`run` prints one `round=N ok=observe …` line per round; `status.html` is a self-contained page you open in a browser. To let it actually act, switch `--mode observe` to `assist` and list actions in the allowlist — until then it only computes.
+`status.html` is a self-contained page you open in a browser. To let it actually act, switch `--mode observe` to `assist` and list actions in the allowlist — until then it only computes.
+
+**`launcher run` prints no per-round lines.** `round=N ok=observe …` is `cli run` output, produced by the reporting in `super_agent/runloop.py`; the launcher drives `runner.Runner`, where none of those three modules contains a `print`. Once it is running, stdout carries only these kinds of line: `WARN allowlist …`, `上游解析：…`, `[DELIVERY] …`, `[DECIDE] …`; a stop signal that it actually handles appends one `launcher stopped: phase=… stalled=…` (`launcher.py` prints it after the `finally`; killing the process with `timeout` or Task Manager never gets there). To see whether it is running and how many rounds it has done, look below — not at stdout:
+
+```bash
+grep -c '"type": "run.started"' D:/my_workbench/data/events.jsonl   # rounds so far
+python -m super_agent.launcher status                                # last_loop_at = when the newest round finished
+```
+
+`status` prints the lock and the health snapshot (`last_loop_at`, `phase`, `code_commit`); `--state-dir` is a **global** option and goes before `status`: `python -m super_agent.launcher --state-dir <state_dir> status` (after it, argparse rejects it). The third view is readapi's `/healthz` (default `58732`, `readapi.port` in the `--config` file) — **not the page's port**: the page (`58733`) serves only `/`, `/deployment`, `/projects`, `/config`, `/backups` and `/api/*.json`, and has no `/healthz`. It gives each leg's `running` / `last_error` but no round field; rounds still come from `events.jsonl` or `last_loop_at` in `health.json`.
 
 `launcher run` instead of `cli run` differs in exactly one thing, and it is what this step is for: **the launcher starts the local page as one of its legs.** The address is not on stdout; it is written to `<state_dir>/workbench_ui.url`:
 
@@ -194,7 +203,16 @@ Allowlist refusals are **not on standard output**. They go into one line of `<st
 {"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
 ```
 
-`once` / `run` print only their one summary line: seeing `external_actions=0` with `rc=0` tells you **nothing** about whether there was no work or whether work was refused by the allowlist. Look at that event — for now it is the only place the reason surfaces (putting it on stdout is registered under #81).
+`once` and `cli run` print only their one summary line: seeing `external_actions=0` with `rc=0` tells you **nothing** about whether there was no work or whether work was refused by the allowlist. `launcher run` does not print even that summary, so for it stdout says less still.
+
+Look at the event stream instead — for now it is the only place the reason surfaces (putting it on stdout is registered under #81):
+
+```bash
+grep '"type": "dispatch.refused"' D:/my_workbench/data/events.jsonl
+grep '"type": "run.completed"'  D:/my_workbench/data/events.jsonl | tail -1
+```
+
+The first line is every refusal with its `reason` (only written when a dispatchable action actually reached the allowlist gate and was refused — the block at `engine.py:2617`; with zero projects and nothing to dispatch it never appears); the second is the newest round's summary (`processed`, `needs_person`, `external_actions`) — the same numbers `cli run` prints, moved here.
 
 One thing not to waste time on: you cannot verify a refusal by putting a wrong issue number in the allowlist. `issues` is rewritten every round to the numbers the source actually returned (`_sync_allowlist_issues` in `engine.py`), so a wrong number does not survive. The durable, reproducible refusal is a **project name that does not match the repository** — the `no project claims this repository` line above.
 
