@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 #: does for its two halves.
 import delivery_check as dc  # noqa: E402
 import delivery_core  # noqa: E402
+import delivery_gates  # noqa: E402
 import delivery_text  # noqa: E402
 
 
@@ -198,6 +199,64 @@ class ExitCodes(unittest.TestCase):
         report = delivery_core.Report()
         self.assertEqual(report.blocks, [])
         self.assertEqual(report.warns, [])
+
+
+class LintGate(unittest.TestCase):
+    """``delivery_core.py`` shipped with five ruff errors while the tool said
+    "门禁全绿" -- measured 2026-11-30. This group keeps that from recurring.
+    """
+
+    def test_ruff_is_found_via_the_interpreter_not_path(self):
+        # A PATH ruff can be a different version than the tests use; the split
+        # was measured 2026-11-29 (0.17.1 vs 0.15.20).
+        cmd = delivery_gates._ruff_command()
+        self.assertIsNotNone(cmd, "ruff should be importable in the test env")
+        self.assertEqual(cmd[1:], ["-m", "ruff"])
+
+    def test_a_clean_file_produces_no_lint_finding(self):
+        report = delivery_core.Report()
+        delivery_gates.check_lint([ROOT / "tools" / "delivery_gates.py"], report)
+        self.assertEqual([f for f in report.findings if f.code == "ruff_errors"], [])
+
+    def test_an_unused_import_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe.py"
+            path.write_text('"""Doc."""\nimport os\n', encoding="utf-8")
+            report = delivery_core.Report()
+            delivery_gates.check_lint([path], report)
+            codes = [f.code for f in report.findings]
+            self.assertIn("ruff_errors", codes)
+            # warn, never block: the checkout has 386 pre-existing errors and a
+            # delivery may touch a file that was already red.
+            self.assertEqual(report.blocks, [])
+
+    def test_no_python_files_means_no_lint_run(self):
+        report = delivery_core.Report()
+        delivery_gates.check_lint([ROOT / "README.md"], report)
+        self.assertEqual(report.findings, [])
+
+
+class ScopeReporting(unittest.TestCase):
+    """``module_size`` printed "扫描 132 个模块" without saying which -- so
+    "clean" read as "the whole repository" when it meant one package.
+    """
+
+    def test_the_report_names_its_scope_and_exclusions(self):
+        import module_size as ms
+        text = ms.render(ms.scan(), root=ROOT / "super_agent")
+        self.assertIn("范围", text)
+        self.assertIn("排除", text)
+
+    def test_an_exclusion_is_declared_not_silent(self):
+        import module_size as ms
+        self.assertIn("module_size.py", ms.EXCLUDED,
+                      "the tool's own file must be a named exclusion")
+
+    def test_excluded_files_do_not_appear_in_a_tools_scan(self):
+        import module_size as ms
+        names = {r["path"] for r in ms.scan(ROOT / "tools")}
+        self.assertNotIn("module_size.py", names)
+        self.assertIn("delivery_core.py", names)
 
 
 if __name__ == "__main__":

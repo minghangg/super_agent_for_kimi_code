@@ -16,7 +16,13 @@ import re
 import time
 from pathlib import Path
 
-from delivery_core import CE_SCRIPT_MAX_AGE_S, CE_SCRIPT_PATTERN, REQUIRED_FIELDS, _rel
+from delivery_core import (
+    CE_SCRIPT_MAX_AGE_S,
+    CE_SCRIPT_PATTERN,
+    REQUIRED_FIELDS,
+    Report,
+    _rel,
+)
 
 
 def check_comment_fields(comment: str, report: Report) -> None:

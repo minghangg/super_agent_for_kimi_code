@@ -58,8 +58,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import delivery_core as core  # noqa: E402
-import delivery_text as text  # noqa: E402
+import delivery_core as core
 
 ROOT = core.ROOT
 

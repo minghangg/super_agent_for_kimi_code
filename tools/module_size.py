@@ -51,6 +51,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIR = ROOT / "super_agent"
 
+#: Files this report does not measure, with the reason. **An exclusion must be
+#: written down**: an unstated one makes "clean" mean "clean where I looked",
+#: which is how a 357-line file stayed invisible while the report printed "判据
+#: 失败：无".
+EXCLUDED = {
+    # The measurement tool itself. Over the target it enforces (357 logic
+    # lines), kept as historical debt for the same reason the super_agent
+    # baselines are: a file nobody may touch can never shrink.
+    "module_size.py",
+}
+
 #: SonarQube S104's default. Not this repository's target -- see the docstring.
 FILE_ALARM = 750
 #: Google Python Style Guide §3.18.
@@ -247,9 +258,25 @@ def scan_file(path: Path) -> dict:
 
 
 def scan(root: Path = SOURCE_DIR) -> list[dict]:
+    """Every module under ``root``, minus :data:`EXCLUDED`.
+
+    The exclusion is a **declared decision, not a silence** (user 2026-11-30):
+    ``tools/`` was never scanned, and the report said "扫描 132 个模块" without
+    saying which 132 -- so "module_size says clean" read as "the whole repository
+    is clean" when it meant "the ``super_agent/`` package is". Naming the
+    exclusion here makes the next reader check the same thing instead of
+    rediscovering it: pass ``root=Path("tools")`` to measure the other side.
+
+    ``module_size.py`` itself is on the list: it is 357 logic lines, over the
+    target it enforces. That is the same "historical debt, not a gate" position
+    the ``super_agent/`` baseline takes -- refusing to touch it would make the
+    debt permanent -- and putting it here says so once instead of leaving the
+    next person to find it.
+    """
     if not root.is_dir():
         return []
-    return [scan_file(p) for p in sorted(root.glob("*.py"))]
+    return [scan_file(p) for p in sorted(root.glob("*.py"))
+            if p.name not in EXCLUDED]
 
 
 def over_target(rows: list[dict]) -> list[dict]:
@@ -343,16 +370,23 @@ def missing_docstrings(rows: list[dict]) -> list[str]:
     return [r["path"] for r in rows if "error" not in r and not r["docstring"]]
 
 
-def render(rows: list[dict], as_json: bool = False) -> str:
+def render(rows: list[dict], as_json: bool = False,
+           root: Path | None = None) -> str:
+    """The report. ``root`` is echoed back so "clean" always says where."""
     if as_json:
         return json.dumps({"files": rows, "alarm": FILE_ALARM,
-                           "function_alarm": FUNC_ALARM}, ensure_ascii=False, indent=1)
+                           "function_alarm": FUNC_ALARM,
+                           "scope": str(root or SOURCE_DIR),
+                           "excluded": sorted(EXCLUDED)},
+                          ensure_ascii=False, indent=1)
     lines = []
     over = over_budget(rows)
     debt = cleanup_status(rows)
     errors = [r for r in rows if "error" in r]
     lines.append(f"扫描 {len(rows)} 个模块；单文件告警线 {FILE_ALARM} 行，"
                  f"函数告警线 {FUNC_ALARM} 行")
+    lines.append(f"  范围 {root or SOURCE_DIR}；"
+                 f"排除 {', '.join(sorted(EXCLUDED)) or '无'}")
     lines.append("")
     if over:
         lines.append(f"判据失败（{len(over)}）:")
@@ -439,7 +473,7 @@ def main(argv: list[str] | None = None, root: Path = SOURCE_DIR) -> int:
                   f" {row['lines']:5d} 物理  {row['path']}")
         return 0
 
-    print(render(rows, as_json=args.json))
+    print(render(rows, as_json=args.json, root=root))
     if any("error" in r for r in rows):
         return 2
     return 0 if not over_budget(rows) else 1

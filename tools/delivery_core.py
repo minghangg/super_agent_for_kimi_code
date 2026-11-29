@@ -57,14 +57,13 @@ import json
 import re
 import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
-import module_size as ms  # noqa: E402  the measurement already exists
+import module_size as ms
 
 #: A new file this large is not "slightly over": the rule is about not adding a
 #: second big file beside the first.
@@ -146,6 +145,7 @@ def changed_files(base: str) -> list[Path]:
     """
     out = subprocess.run(
         ["git", "-C", str(ROOT), "diff", "--name-only", "--diff-filter=ACMR", base],
+        check=False,
         capture_output=True, text=True, encoding="utf-8", errors="replace")
     if out.returncode != 0:
         raise RuntimeError(f"git diff {base} failed: {out.stderr.strip()}")
@@ -156,6 +156,7 @@ def _blob(path: Path, ref: str) -> str | None:
     """The file at ``ref``, or ``None`` when it did not exist there."""
     out = subprocess.run(
         ["git", "-C", str(ROOT), "show", f"{ref}:{_rel(path)}"],
+        check=False,
         capture_output=True, text=True, encoding="utf-8", errors="replace")
     return out.stdout if out.returncode == 0 else None
 
@@ -310,21 +311,6 @@ def _is_test(path: Path) -> bool:
     return "tests" in path.parts or path.name.startswith("test_")
 
 
-def check_privacy(report: Report) -> None:
-    """Reuse :mod:`tools/privacy_gate`, never a second implementation."""
-    gate = ROOT / "tools" / "privacy_gate.py"
-    if not gate.is_file():
-        report.add("warn", "privacy_gate_missing", "找不到 tools/privacy_gate.py")
-        return
-    out = subprocess.run([sys.executable, str(gate)], cwd=str(ROOT),
-                         capture_output=True, text=True, encoding="utf-8",
-                         errors="replace")
-    if out.returncode != 0:
-        tail = (out.stdout or out.stderr).strip().splitlines()[-3:]
-        report.add("block", "privacy_gate_red", " | ".join(tail),
-                   fix="按 privacy_gate 的输出逐条修")
-
-
 # ----------------------------------------------------------------------- run
 def run(*, base: str, changed: list[Path], comment: str, issue_body: str,
         with_privacy: bool = True) -> Report:
@@ -333,6 +319,7 @@ def run(*, base: str, changed: list[Path], comment: str, issue_body: str,
     ``comment`` empty skips the text checks (4-6) -- a caller without a draft
     still gets the AST half, which is where the #148 defect lives.
     """
+    import delivery_gates as gates
     import delivery_text as text
 
     report = Report()
@@ -343,8 +330,9 @@ def run(*, base: str, changed: list[Path], comment: str, issue_body: str,
         text.check_comment_fields(comment, report)
         text.check_counterexample_evidence(comment, report)
     text.check_scope(issue_body, changed, report)
+    gates.check_lint(changed, report)
     if with_privacy:
-        check_privacy(report)
+        gates.check_privacy(report)
     return report
 
 
