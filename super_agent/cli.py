@@ -22,7 +22,6 @@ are told apart by the message.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import threading
 import time
@@ -83,27 +82,6 @@ def _repo_allowlist() -> str:
     """
     candidate = Path(__file__).resolve().parent.parent / "config" / "allowlist.json"
     return str(candidate) if candidate.is_file() else ""
-
-
-def _legacy_root(cfg: dict) -> Path | None:
-    """The pre-migration runtime root, or ``None`` when it is not declared.
-
-    ``legacy_state_dir`` is the **only** source (#140). It used to default to
-    the ``state`` sibling of the chosen root, which read a directory by its
-    name: once a deployment moved its root to ``<workbench>/data`` the guess
-    named ``<workbench>/state``, a directory that no longer exists, so the
-    look-up returned "no legacy data" instead of failing. A guess that silently
-    answers "empty" is worse than no guess at all.
-
-    An upgrade from a pre-migration layout therefore declares the old root::
-
-        {"state_dir": ".../data", "legacy_state_dir": ".../state"}
-
-    The look-up itself lives in :func:`config_paths.runtime_root`, so this
-    module and ``at_serve`` cannot answer it differently (QA 7222834246).
-    """
-    raw = path_rules.declared(cfg.get("legacy_state_dir"))
-    return Path(raw).resolve() if raw else None
 
 
 def _build(args) -> tuple[dict, Store]:
@@ -372,21 +350,18 @@ def _agent_overrides(args) -> dict:
 def _resolve_path(raw: str) -> str:
     """A declared path, resolved the one way this package resolves paths.
 
-    Relative values anchor to this deployment's root, never the working
-    directory — ``state_dir`` / ``project_env_dir`` already do it inside
-    ``agent_config``; a ``--config`` file's value arrives here unresolved, so it
-    gets the same rule rather than a second one. The anchor moved off the fixed
-    checkout in #81 milestone 1 (QA 7245728744 P0-1).
+    Two delegates, no local rule: ``agent_config.anchor`` picks the directory
+    the value belongs to (per value, so a pre-#81 ``new_workbench/...`` value
+    keeps anchoring at the checkout) and ``config_paths.anchored`` applies it.
+    This function used to spell both steps out itself, and the copy drifted
+    once already: QA 7245728744 P0-1 fixed the anchoring of ``state_dir`` /
+    ``project_env_dir`` *inside* ``agent_config``, which is upstream of every
+    ``--config`` value that reaches here. One definition serves both, so the
+    next change to the rule cannot land in one place and miss the other.
     """
     from . import agent_config
 
-    text = str(raw or "").strip()
-    if not text:
-        return ""
-    path = Path(os.path.expanduser(text))
-    if not path.is_absolute():
-        path = agent_config.anchor() / path
-    return str(path.resolve())
+    return path_rules.anchored(raw, agent_config.anchor())
 
 
 def cmd_doctor(args) -> int:

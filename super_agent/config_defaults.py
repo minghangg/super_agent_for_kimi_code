@@ -8,7 +8,6 @@ sit beside it.
 """
 from __future__ import annotations
 
-
 DEFAULTS: dict = {
     "role": "supervisor",
     "mode": "observe",
@@ -16,7 +15,7 @@ DEFAULTS: dict = {
     # The pre-migration runtime root. Declared or absent (#140): there is no
     # "sibling ``state/``" default any more, because finding a directory by its
     # name answered "no legacy data" as soon as a deployment moved its root to
-    # ``data``. See ``cli._legacy_root``.
+    # ``data``. See ``config_paths.runtime_root``.
     "legacy_state_dir": "",
     # #144: the zone the display layer prints in. Top level, not under
     # ``github``: it describes how timestamps are *shown*, not where they come
