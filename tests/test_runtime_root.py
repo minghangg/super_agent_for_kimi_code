@@ -100,10 +100,21 @@ class LegacyFallback(Base):
         self.assertIn("both", text)
         self.assertIn("delete", text)
 
-    def test_fresh_install_has_no_warning(self):
+    def test_fresh_install_warns_only_about_the_empty_allowlist(self):
+        """A fresh clone warns about exactly one thing: the empty table (#155 S3).
+
+        The shipped ``config/allowlist.json`` names no project on purpose
+        (#146), so "nothing will be dispatched" has to be said out loud — that
+        is the whole complaint #155 answers. What must stay silent is the
+        runtime-root rule: no guessed legacy directory, no inferred workbench.
+        """
         code, text = self.once()
         self.assertEqual(code, 0, text)
-        self.assertNotIn("WARN", text)
+        warns = [line for line in text.splitlines() if line.startswith("WARN")]
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("零项目", warns[0])
+        self.assertNotIn("runtime state read from legacy path", text)
+        self.assertNotIn("反推", text)
 
     def test_undeclared_sibling_state_is_not_adopted(self):
         """A ``state/`` beside the root is only read when it is declared.
@@ -148,11 +159,20 @@ class ExplicitRoot(Base):
         self.assertNotIn("runtime state read from legacy path", text)
         self.assertTrue((target / "index.json").is_file())
 
-    def test_explicit_fresh_root_has_no_warning(self):
+    def test_explicit_fresh_root_warns_only_about_the_empty_allowlist(self):
+        """``--state-dir`` silences the root rule; the shipped empty table stays loud.
+
+        Two subjects meet in this one command, and conflation is what this test
+        guards: an explicit root owes no root warning, while the checkout's
+        own empty allowlist still means "zero projects may be dispatched".
+        """
         target = self.base / "c" / "x"
         code, text = self.once("--state-dir", str(target))
         self.assertEqual(code, 0, text)
-        self.assertNotIn("WARN", text)
+        warns = [line for line in text.splitlines() if line.startswith("WARN")]
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("零项目", warns[0])
+        self.assertNotIn("反推", text)
 
     def test_explicit_root_still_reads_a_declared_legacy_root(self):
         target = self.base / "d" / "x"

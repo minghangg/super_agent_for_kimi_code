@@ -37,6 +37,7 @@ from . import (
     cli_session_view,
     cli_workbench,
     github_source,
+    run_guard,
     runloop,
     session_events,
     session_ledger,
@@ -187,69 +188,33 @@ def _bus(cfg: dict) -> BusClient:
 
 
 def _recover(engine) -> dict:
-    """Startup recovery: recover -> replay prepared -> reconcile uncertain.
-
-    ``Engine.startup`` is the production entry for the three methods that used
-    to be dead code. It returns ``{"ok": False, ...}`` when recovery failed:
-    the caller must not start a round then, since an unresolved outbox would be
-    carried into a live loop.
-    """
-    startup = getattr(engine, "startup", None)
-    if callable(startup):
-        return startup()
-    recover = getattr(engine, "recover", None)
-    if callable(recover):
-        recover()
-    return {"ok": True, "error": ""}
+    """Forwarder: the sequence lives in :func:`run_guard.recover`."""
+    return run_guard.recover(engine)
 
 
 def _recovery_refusal(result: dict) -> int:
-    print(f"recovery failed: {result.get('error') or 'unknown error'}", file=sys.stderr)
-    return 1
+    """Forwarder: see :func:`run_guard.recovery_refusal`."""
+    return run_guard.recovery_refusal(result)
 
 
 def _cursor_refusal(exc, store) -> int:
-    """Refuse to run on an untrustworthy cursor, and name the way out.
-
-    Two ways out, in the order a person should try them: rebuild the cursor
-    from the event log (the ``comment.processed`` rows carry the ids), or - if
-    the log is gone too - accept the re-scan explicitly. The explicit flag is
-    printed as a command, so it cannot be reached by forgetting a setting.
-    """
-    print(f"cursor refused: {exc}", file=sys.stderr)
-    print("  rebuild it first: replay each issue from the source "
-          "(python -m super_agent.cli replay --issue <n>),", file=sys.stderr)
-    print("  which rewrites cursor.json from the comments it reads.", file=sys.stderr)
-    print("  to accept a full re-scan instead, run once with "
-          "--allow-empty-cursor.", file=sys.stderr)
-    print(f"  state dir: {store.root}", file=sys.stderr)
-    return 4
+    """Forwarder: see :func:`run_guard.cursor_refusal`."""
+    return run_guard.cursor_refusal(exc, store)
 
 
 def _apply_index_options(args, store: Store) -> None:
-    """Open the write-back gate when the flag was given, and say so."""
-    if not getattr(args, "accept_empty_index", False):
-        return
-    if store.index_unreadable:
-        print(f"accepted empty index: {store.index_unreadable} "
-              f"(kept copy: {store.index_quarantined or 'none'})", file=sys.stderr)
-    store.accept_empty_index()
+    """Forwarder: see :func:`run_guard.apply_index_options`."""
+    run_guard.apply_index_options(args, store)
 
 
 def _refuse_bad_cursor(args, cfg: dict, store) -> int | None:
-    """Refuse **before** recovery, or return None when the cursor is fine.
+    """Forwarder: see :func:`run_guard.refuse_bad_cursor`.
 
-    Ordered before ``_recover`` on purpose: recovery replays ``prepared``
-    outbox actions, and a replay is a POST to GitHub. Refusing after that would
-    have already acted on the untrustworthy state.
+    Kept as a name because ``launcher.cmd_run`` reaches it through this module
+    and because its ordering against recovery is a contract, not a helper.
+
     """
-    if getattr(args, "allow_empty_cursor", False):
-        cfg.setdefault("engine", {})["allow_empty_cursor"] = True
-        return None
-    problem = store.cursor_problem()
-    if not problem:
-        return None
-    return _cursor_refusal(store_mod.CursorRefused(problem), store)
+    return run_guard.refuse_bad_cursor(args, cfg, store)
 
 
 def cmd_once(args) -> int:
@@ -259,6 +224,9 @@ def cmd_once(args) -> int:
         return refusal
     engine = _engine(cfg, store, _bus(cfg),
                       session_api=_session_api(getattr(args, "session_api", None)))
+    refusal = run_guard.preflight(engine, store)
+    if refusal is not None:
+        return refusal
     try:
         with PidLock(store.pid_path, argv=["super_agent", "once"]):
             recovery = _recover(engine)
@@ -322,6 +290,9 @@ def cmd_run(args) -> int:
         return refusal
     engine = _engine(cfg, store, _bus(cfg),
                       session_api=_session_api(getattr(args, "session_api", None)))
+    refusal = run_guard.preflight(engine, store)
+    if refusal is not None:
+        return refusal
     interval = args.interval
     if interval is None:
         interval = float((cfg.get("github") or {}).get("poll_interval_s") or 60)

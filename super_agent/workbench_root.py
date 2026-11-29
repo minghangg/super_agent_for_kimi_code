@@ -147,6 +147,17 @@ def resolve_root(override=None, *, env=None, inferred=None,
         "③先跑 init 建工作台。这里不会回落到当前目录或本仓。")
 
 
+def inferred_warning(resolved) -> str:
+    """The one sentence an inferred root owes the reader (#155 S4).
+
+    Two entry points print it — ``inspect`` and the ``once``/``run`` startup
+    check — and they used to have separate copies of the idea, so ``once`` had
+    none at all. One definition here keeps them from drifting again.
+    """
+    return (f"工作台根是反推得到的（{resolved}）；建议显式设 "
+            f"${WORKBENCH_ENV}")
+
+
 def revision(path) -> str:
     """First :data:`REVISION_CHARS` hex of the file's SHA-256; ``""`` if absent.
 
@@ -280,5 +291,6 @@ def anchor(config_path=None, *, root=None) -> Path:
 __all__ = [
     "CONFIG_REL", "REVISION_CHARS", "SCHEMA_VERSION", "WORKBENCH_ENV",
     "WorkbenchRootMissing", "anchor", "config_root", "has_markers",
-    "infer_from_runtime", "normalize", "resolve_root", "revision", "schema_problem",
+    "infer_from_runtime", "inferred_warning", "normalize", "resolve_root",
+    "revision", "schema_problem",
 ]

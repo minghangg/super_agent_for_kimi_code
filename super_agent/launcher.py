@@ -63,10 +63,16 @@ def build_engine_component(cfg: dict, store, bus=None, *, session_api=None):
     ``asyncio.to_thread``, which covers C's paging call and B's archive /
     ``session_info`` call alike.
     """
+    from . import run_guard
     from .cli import _bus, _engine, _session_api
 
     engine = _engine(cfg, store, bus if bus is not None else _bus(cfg),
                      session_api=_session_api(session_api))
+    # The launcher is the long-lived entry, and it used to be the *quietest*
+    # one: a misconfigured allowlist there meant a resident loop that could
+    # never dispatch, reporting healthy. Refused here, once, before any leg
+    # starts (#155).
+    run_guard.preflight_or_raise(engine, store)
     failure = engine.startup()
     if not failure.get("ok", True):
         raise RuntimeError(f"outbox recovery failed: {failure.get('error')}")

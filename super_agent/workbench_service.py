@@ -82,8 +82,7 @@ def inspect(root=None, *, env=None, inferred=None) -> dict:
     if source == "inferred":
         # The one WARN the reverse inference owes: it answered without being
         # told, so the operator must know which directory it picked.
-        warnings.append(f"工作台根是反推得到的（{resolved}）；建议显式设 "
-                        f"${workbench_root.WORKBENCH_ENV}")
+        warnings.append(workbench_root.inferred_warning(resolved))
     cfg_path = resolved / CONFIG_REL
     evidence = {
         "root": str(resolved),
