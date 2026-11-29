@@ -335,6 +335,32 @@ class TestRoutes(_Workbench):
         except urllib.error.HTTPError as exc:
             self.assertEqual(exc.code, 405)
 
+    def test_a_stalled_body_still_gets_a_405_within_the_deadline(self):
+        """A client that declares 1 MiB and sends nothing must not hang the 405.
+
+        The drain reads a *declared* length, so without a deadline a slow client
+        pins the thread and never receives an answer (measured before the fix:
+        no response at all in 6 s). The deadline is 5 s, so the bound asserted
+        here is the constant plus a generous margin -- the point is that an
+        answer *arrives*, not how fast.
+        """
+        import socket
+        import time
+
+        connection = socket.create_connection(
+            ("127.0.0.1", self.server.server_address[1]), timeout=20)
+        self.addCleanup(connection.close)
+        connection.sendall(
+            b"POST /?t=" + self.token.encode() + b" HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\nContent-Length: 1048576\r\n\r\n{}")
+        connection.settimeout(workbench_ui_serve.DRAIN_TIMEOUT + 10)
+        started = time.monotonic()
+        status_line = connection.recv(200).split(b"\r\n")[0]
+        elapsed = time.monotonic() - started
+        self.assertIn(b"405", status_line, status_line)
+        self.assertLess(elapsed, workbench_ui_serve.DRAIN_TIMEOUT + 5,
+                        f"405 用了 {elapsed:.2f}s，超出 drain 时限的合理余量")
+
 
 class TestNoWrites(_Workbench):
     """判据 3: the whole tree is byte-identical after every page was fetched."""
