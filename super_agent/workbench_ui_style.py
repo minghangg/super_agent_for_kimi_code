@@ -61,8 +61,32 @@ header.bar h1 { margin: var(--ui-space-1) 0 var(--ui-space-3); font-size: 22px; 
   text-transform: uppercase;
   color: var(--ui-muted);
 }
-nav { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); }
-nav a {
+/* Skip link: visually hidden until it takes focus, then a fixed banner at the
+   top-left so the rest of the page does not shift (#81 M3 accessibility pass). */
+.skip-link {
+  position: absolute;
+  left: var(--ui-space-3);
+  top: calc(-1 * var(--ui-space-6));
+  z-index: 10;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border-radius: 6px;
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+  text-decoration: none;
+}
+.skip-link:focus-visible {
+  top: var(--ui-space-3);
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+main:focus-visible { outline: none; }
+caption {
+  padding: var(--ui-space-2) var(--ui-space-3);
+  text-align: left;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+nav { display: flex; flex-wrap: wrap; gap: var(--ui-space-2); }nav a {
   padding: var(--ui-space-2) var(--ui-space-3);
   border: 1px solid var(--ui-rule);
   border-radius: 999px;

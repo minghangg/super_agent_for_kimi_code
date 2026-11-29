@@ -29,10 +29,16 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import ClassVar
 
-from super_agent import (agent_config, workbench_root, workbench_ui_config,
-                         workbench_ui_lists, workbench_ui_page, workbench_ui_serve,
-                         workbench_ui_view)
+from super_agent import (
+    agent_config,
+    workbench_root,
+    workbench_ui_lists,
+    workbench_ui_page,
+    workbench_ui_serve,
+    workbench_ui_view,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -148,6 +154,50 @@ class TestBinding(_Workbench):
     def test_criterion_1_the_host_constant_is_loopback(self):
         self.assertEqual(workbench_ui_serve.HOST, "127.0.0.1")
         self.assertIn(workbench_ui_serve.HOST, workbench_ui_serve.LOOPBACK_HOSTS)
+
+    def test_criterion_2_the_cli_refuses_a_fixed_port(self):
+        """The criterion is "端口不可固定", and the CLI is where a person types it.
+
+        QA 7251113280 P0: ``--port`` accepted any integer, so the banner said
+        "端口随机" while the URL named a fixed one. The refusal has to name the
+        reason — ``choices=[0]`` alone says "invalid choice", which does not.
+        """
+        for port in ("18099", "8080", "1"):
+            code, err = self.cli("--port", port)
+            self.assertEqual(code, 2, f"--port {port} 必须被拒")
+            self.assertIn("不可固定", err, f"--port {port} 的错误要说清原因")
+
+    def test_criterion_2_the_default_port_stays_zero(self):
+        """The constant, the CLI default and the service default are one value."""
+        import inspect as _inspect
+
+        self.assertEqual(workbench_ui_serve.PORT, 0)
+        default = _inspect.signature(workbench_ui_serve.make_server).parameters[
+            "port"].default
+        self.assertEqual(default, workbench_ui_serve.PORT)
+
+    def test_criterion_2_the_server_layer_refuses_a_fixed_port_too(self):
+        """A caller that skips the CLI reaches this function directly."""
+        with self.assertRaises(ValueError) as caught:
+            workbench_ui_serve.make_server(port=18099, token="x")
+        self.assertIn("不可固定", str(caught.exception))
+
+    def test_criterion_2_without_the_flag_the_service_still_starts(self):
+        code, err = self.cli("--root", str(self.root), "--once")
+        self.assertEqual(code, 0, err)
+
+    def cli(self, *argv):
+        """Run ``workbench_ui.main`` in-process; ``(rc, stderr)``."""
+        import contextlib
+        import io
+
+        from super_agent import workbench_ui
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer), contextlib.redirect_stdout(
+                io.StringIO()):
+            code = workbench_ui.main(list(argv))
+        return code, buffer.getvalue()
 
     def test_criterion_1_a_public_bind_is_refused(self):
         for host in ("0.0.0.0", "::", "192.168.1.10", "example.com"):
@@ -390,6 +440,37 @@ class TestPages(_Workbench):
             self.assertNotIn("http://", page.replace("http://127.0.0.1", ""), name)
             self.assertNotIn("https://", page, name)
 
+    def test_every_table_has_a_caption(self):
+        """A ``<table>`` without a caption has no accessible name at all.
+
+        Measured on the first delivery: three tables per page and every one of
+        them announced as "table" with nothing to tell them apart.
+        """
+        for name, page in self.render_all().items():
+            self.assertEqual(page.count("<table>"), page.count("<caption>"),
+                             f"{name}：每个 table 都要有 caption")
+
+    def test_every_page_offers_a_skip_link_to_main(self):
+        """``<main>`` is reachable by keyboard without tabbing the whole nav."""
+        for name, page in self.render_all().items():
+            self.assertIn('class="skip-link"', page, name)
+            self.assertIn('href="#content"', page, name)
+            self.assertIn('id="content"', page, name)
+            self.assertLess(page.index('href="#content"'), page.index("<nav"),
+                            f"{name}：skip link 必须在 nav 之前")
+
+    def test_the_token_input_is_described_by_its_hint(self):
+        page = workbench_ui_page.render_token_form("")
+        self.assertIn('aria-describedby="t-hint"', page)
+        self.assertIn('id="t-hint"', page)
+        self.assertIn('<label for="t">', page)
+
+    def test_the_backups_page_reports_a_relative_directory(self):
+        """P2-1: every path below the root is relative, like the config page."""
+        listing = workbench_ui_view.backups(self.inspection())
+        self.assertEqual(listing["backups_dir"], workbench_ui_lists.BACKUPS_DIR)
+        self.assertNotIn(str(self.root), listing["backups_dir"])
+
     def test_a_hostile_project_name_is_escaped(self):
         (self.root / "allowlist.json").write_text(json.dumps({
             "schema_version": 1,
@@ -419,7 +500,7 @@ class TestConfigView(_Workbench):
 
     def test_declared_paths_are_relative_to_the_root(self):
         table = workbench_ui_view.config_table(self.inspection())
-        values = dict((name, value) for name, value in table["fields"])
+        values = dict(table["fields"])
         self.assertEqual(values["state_dir"], "data")
         self.assertNotIn(str(self.root), values["state_dir"])
         self.assertNotIn(str(self.root), values["token 文件"])
@@ -551,8 +632,9 @@ class TestDependencies(unittest.TestCase):
     #: explicit rather than "anything not in the stdlib": the assertion must be
     #: readable, and a new dependency would also have to appear in
     #: ``pyproject.toml``, which the case above pins.
-    TEMPTING = {"aiohttp", "requests", "flask", "fastapi", "jinja2", "django",
-                "starlette", "tornado", "bottle"}
+    TEMPTING: ClassVar[frozenset[str]] = frozenset({
+        "aiohttp", "requests", "flask", "fastapi", "jinja2", "django",
+        "starlette", "tornado", "bottle"})
 
     def test_the_new_modules_import_no_third_party_package(self):
         for name in self.MODULES:

@@ -137,7 +137,7 @@ class _Handler(BaseHTTPRequestHandler):
                               "SameSite=Strict"}
 
     # ------------------------------------------------------------------ verbs
-    def do_GET(self):                          # noqa: N802  (http.server API)
+    def do_GET(self):
         if self._refuse_host():
             return
         parts = urlsplit(self.path)
@@ -165,7 +165,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._html(404, page_mod.render_not_found(list(ROUTES)))
 
-    def do_HEAD(self):                         # noqa: N802
+    def do_HEAD(self):
         if self._refuse_host():
             return
         self._html(200, "")
@@ -199,10 +199,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(405, {"error": "read-only surface",
                          "detail": "本页只接受 GET，没有写操作"})
 
-    do_POST = _read_only                       # noqa: N815
-    do_PUT = _read_only                        # noqa: N815
-    do_DELETE = _read_only                     # noqa: N815
-    do_PATCH = _read_only                      # noqa: N815
+    do_POST = _read_only
+    do_PUT = _read_only
+    do_DELETE = _read_only
+    do_PATCH = _read_only
 
 
 def _verify_name(path: str) -> str | None:
@@ -237,6 +237,12 @@ def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
     """
     if host not in LOOPBACK_HOSTS:
         raise ValueError(f"只允许 loopback 地址，实际 {host!r}")
+    if int(port) != PORT:
+        # 裁决 M3 判据 2: the port may not be fixed, so a scanner cannot learn
+        # where this service listens and probe it later. Enforced here as well
+        # as in the CLI because this is the function a caller reaches directly.
+        raise ValueError(
+            f"端口不可固定：只接受 {PORT}（由系统分配），实际 {port}")
     chosen = secrets.token_urlsafe(18) if token is None else token
     server = _Server((host, int(port)), token=chosen, inspect=inspect)
     return server, chosen

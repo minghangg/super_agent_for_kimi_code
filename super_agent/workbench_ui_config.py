@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import agent_config, agent_config_view, allowlist
+from . import agent_config, allowlist
 
 #: Files read to describe one deployment's projects. The overlay narrows the
 #: tracked table; it is not a second project list (:data:`allowlist.OVERLAY_FIELDS`).
@@ -137,8 +137,8 @@ def models(doc: dict, doc_problem: str) -> dict:
     """
     from . import pick_worker_model
 
-    declared = str(((doc.get("engine") or {}).get("model_profiles_path")
-                    or (doc.get("models") or {}).get("profiles_file") or "")).strip()
+    declared = str((doc.get("engine") or {}).get("model_profiles_path")
+                    or (doc.get("models") or {}).get("profiles_file") or "").strip()
     builtin = _rotation(pick_worker_model.ROTATION)
     rotation: list[dict] = []
     profiles: list[str] = []

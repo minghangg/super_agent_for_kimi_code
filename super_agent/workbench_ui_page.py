@@ -47,12 +47,13 @@ _SHELL = """<!doctype html>
 <style>{style}</style>
 </head>
 <body>
+<a href="#content" class="skip-link">跳到主要内容</a>
 <header class="bar">
 <p class="eyebrow">safkc 工作台 · 只读</p>
 <h1>{title}</h1>
 {nav}
 </header>
-<main>
+<main id="content" tabindex="-1">
 {body}
 </main>
 <footer><p class="hint">本地只读页：GET 请求，不写配置、不启停进程、不提供任意文件读取。</p></footer>
@@ -80,15 +81,24 @@ def page(title: str, body: str, *, here: str = "") -> str:
                          nav=_nav(here), body=body)
 
 
-def _table(headers: list[str], rows: list[list[str]], *, empty: str) -> str:
+def _table(headers: list[str], rows: list[list[str]], *, caption: str,
+           empty: str) -> str:
+    """One data table. ``caption`` is its accessible name, never a visual title.
+
+    The caption is required rather than optional because ``<table>`` without one
+    has no accessible name at all, and a page of four tables gives a screen
+    reader four "table" announcements it cannot tell apart.
+    """
     if not rows:
-        return f'<p class="empty">{html.escape(empty)}</p>'
-    head = "".join(f"<th scope=\"col\">{html.escape(name)}</th>" for name in headers)
+        return (f'<table><caption>{html.escape(caption)}</caption></table>'
+                f'<p class="empty">{html.escape(empty)}</p>')
+    head = "".join(f'<th scope="col">{html.escape(name)}</th>' for name in headers)
     body = []
     for row in rows:
         cells = "".join(f"<td>{cell}</td>" for cell in row)
         body.append(f"<tr>{cells}</tr>")
-    return (f'<table><thead><tr>{head}</tr></thead><tbody>'
+    return (f'<table><caption>{html.escape(caption)}</caption>'
+            f'<thead><tr>{head}</tr></thead><tbody>'
             + "".join(body) + "</tbody></table>")
 
 
@@ -148,7 +158,7 @@ def render_overview(view: dict) -> str:
           html.escape(row["mode"]), str(row["files"]), str(row["bytes"]),
           _yes_no(row["manifest_ok"], "可读", row["problem"] or "不可读")]
          for row in backups["rows"]],
-        empty="还没有备份包（跑 cli backup create）"))
+        caption="最近备份包", empty="还没有备份包（跑 cli backup create）"))
     archive = view["archive"]
     body.append(f'<p class="hint">归档批次：{archive["total"]} 个'
                 + (f'（{html.escape(archive["problem"])}）' if archive.get("problem") else "")
@@ -166,7 +176,7 @@ def _project_table(projects: dict) -> str:
     note = ('<p class="hint">部署开关（enabled）由 M5 的 launcher 决定；'
             '本页只读列出 allowlist 已有字段，不发明开关。</p>')
     return _table(["项目", "repo", "mode", "creation_mode", "at_mode", "issues"],
-                  rows, empty="allowlist 里没有项目") + note
+                  rows, caption="项目清单", empty="allowlist 里没有项目") + note
 
 
 # --------------------------------------------------------------------- config
@@ -178,7 +188,7 @@ def render_config(view: dict) -> str:
         body.append(_warnings([view["document_problem"]], level="配置"))
     body.append("<h2>声明项</h2>")
     body.append(_kv([(name, value or "(未配置)") for name, value in view["fields"]]))
-    body.append(f'<p class="hint">路径一律相对工作台根；token 只显示来源，不显示值。</p>')
+    body.append('<p class="hint">路径一律相对工作台根；token 只显示来源，不显示值。</p>')
     body.append("<h2>项目</h2>")
     body.append(_project_table(view["projects"]))
     models = view["models"]
@@ -188,7 +198,8 @@ def render_config(view: dict) -> str:
             for row in (models["rotation"] or models["builtin"])]
     source = "文件 rotation" if models["rotation"] else "内置 rotation"
     body.append(f'<p class="hint">来源：{source}</p>')
-    body.append(_table(["model", "effort"], rows, empty="没有模型档位"))
+    body.append(_table(["model", "effort"], rows, caption="模型档位",
+                       empty="没有模型档位"))
     if models["profiles"]:
         body.append('<p class="hint">已定义档位：'
                     + html.escape("、".join(models["profiles"])) + "</p>")
@@ -210,7 +221,7 @@ def render_backups(view: dict) -> str:
                      html.escape(row["mode"]), str(row["files"]),
                      str(row["bytes"]), verify])
     body.append(_table(["包", "时间", "方式", "文件", "字节", "操作"], rows,
-                       empty="还没有备份包"))
+                       caption="备份包", empty="还没有备份包"))
     archive = view["archive"]
     body.append("<h2>归档批次</h2>")
     if archive.get("problem"):
@@ -219,27 +230,34 @@ def render_backups(view: dict) -> str:
              html.escape(str(row.get("kind") or "")),
              str(row.get("files")), str(row.get("bytes")),
              html.escape(str(row.get("created_at") or "")),
-             html.escape(((row.get("retention") or {}).get("policy") or ""))]
+             html.escape((row.get("retention") or {}).get("policy") or "")]
             for row in archive["batches"]]
     body.append(_table(["archive_id", "kind", "文件", "字节", "时间", "保留策略"],
-                       rows, empty="还没有归档批次"))
+                       rows, caption="归档批次", empty="还没有归档批次"))
     body.append('<p class="hint">校验是只读调用：读 manifest 并重算 hash，不修改包。</p>')
     return page("备份／归档", "".join(body), here="backups")
 
 
 # ------------------------------------------------------------ token and errors
 def render_token_form(message: str = "", *, status: str = "") -> str:
-    """The one form: a GET form for the access token (no method that writes)."""
+    """The one form: a GET form for the access token (no method that writes).
+
+    The hint is linked with ``aria-describedby`` rather than left as a bare
+    paragraph: a description that is only *near* the input is invisible to a
+    screen reader, which announces the label and the control type and stops
+    there.
+    """
     notice = (f'<p class="notices" role="alert">{html.escape(message)}</p>'
               if message else "")
     body = (
         notice
         + '<h2>输入访问令牌</h2>'
-        + '<p class="hint">令牌在启动命令打印的第一行里；它每次启动都会重新生成，'
-          '换进程即作废。它是本机访问口令，不是 GitHub token。</p>'
         + '<form method="get" action="/" class="token">'
           '<label for="t">一次性访问令牌</label>'
-          '<input id="t" name="t" type="text" autocomplete="off" required>'
+          '<p class="hint" id="t-hint">令牌在启动命令打印的第一行里；它每次启动都会'
+          '重新生成，换进程即作废。它是本机访问口令，不是 GitHub token。</p>'
+          '<input id="t" name="t" type="text" autocomplete="off" required '
+          'aria-describedby="t-hint">'
           '<button type="submit">进入</button></form>'
         + (f'<p class="hint">{html.escape(status)}</p>' if status else ""))
     return page("需要访问令牌", body)
@@ -249,7 +267,7 @@ def render_not_found(paths: list[str]) -> str:
     body = ('<h2>没有这个页面</h2>'
             '<p class="empty">这个服务只回答下表列出的路径，不提供静态文件。'
             '任何其他路径一律 404，以免变成任意文件读取。</p>'
-            + "<ul>" + "".join(f"<li><code>{html.escape(p)}</code></li>" for p in paths)
+             "<ul>" + "".join(f"<li><code>{html.escape(p)}</code></li>" for p in paths)
             + "</ul>")
     return page("404", body)
 

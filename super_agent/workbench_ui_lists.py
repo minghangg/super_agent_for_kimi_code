@@ -28,6 +28,10 @@ from . import workbench_archive_index, workbench_backup_create, workbench_backup
 #: Package directory prefix, from the writer that names them.
 PKG_PREFIX = workbench_backup_create.PKG_PREFIX
 
+#: Where packages live, **relative to the workbench root**. Published as text so
+#: a page never carries a second absolute path beside the root.
+BACKUPS_DIR = "backups"
+
 #: How many rows the overview quotes; the full list has its own page.
 LIST_LIMIT = 5
 
@@ -86,7 +90,10 @@ def listing(insp: dict) -> dict:
         "ok": True,
         "warnings": list(insp.get("warnings") or []),
         "root": str(root),
-        "backups_dir": str(root / "backups"),
+        # Relative to the root, like every other path this page publishes: the
+        # root itself is the deployment's identity, everything below it is not
+        # (#81 M3 QA 7251113280 P2-1).
+        "backups_dir": BACKUPS_DIR,
         "packages": rows(root),
         "archive": archive(root),
     }
@@ -125,5 +132,6 @@ def verify_package(insp: dict, name: str) -> dict:
     }
 
 
-__all__ = ["LIST_LIMIT", "MANIFEST_FIELDS", "PKG_PREFIX", "archive", "listing",
+__all__ = ["BACKUPS_DIR", "LIST_LIMIT", "MANIFEST_FIELDS", "PKG_PREFIX", "archive",
+           "listing",
            "manifest_of", "rows", "verify_package"]

@@ -34,8 +34,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import (agent_config_view, health, pidlock, timefmt, workbench_service,
-               workbench_ui_config, workbench_ui_lists)
+from . import (
+    agent_config_view,
+    health,
+    pidlock,
+    timefmt,
+    workbench_service,
+    workbench_ui_config,
+    workbench_ui_lists,
+)
 
 #: The two runtime roots the layout defines. Consulted only **after** the
 #: document's own declared root, and only inside the root being inspected.

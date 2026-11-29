@@ -31,13 +31,20 @@ def main(argv=None) -> int:
     parser.add_argument("--root", default="",
                         help="工作台根（默认 $SAFKC_WORKBENCH，再退到 events.jsonl 反推）")
     parser.add_argument("--port", type=int, default=serve_mod.PORT,
-                        help="端口（默认 0：由系统分配空闲端口）")
+                        help="端口固定为 0：由系统分配空闲端口（裁决 M3 判据 2）")
     parser.add_argument("--host", default=serve_mod.HOST,
                         help="监听地址（只允许 127.0.0.1）")
     parser.add_argument("--once", action="store_true",
                         help="只渲染一次总览文本，不监听端口（自检用）")
     args = parser.parse_args(argv)
-    if args.host not in ("127.0.0.1", "::1", "localhost"):
+    # 裁决 M3 判据 2 原文「端口不可固定」。The check is explicit rather than
+    # ``choices=[0]`` because argparse's own message ("invalid choice: 18099")
+    # never says *why* the value is refused, and the reason is the criterion.
+    if args.port != serve_mod.PORT:
+        print(f"workbench_ui: 端口不可固定，--port 只接受 {serve_mod.PORT}"
+              f"（由系统分配空闲端口）；实际 {args.port}", file=sys.stderr)
+        return 2
+    if args.host not in serve_mod.LOOPBACK_HOSTS:
         print(f"workbench_ui: 只允许 loopback，实际 --host {args.host}", file=sys.stderr)
         return 2
     root = args.root.strip() or None
