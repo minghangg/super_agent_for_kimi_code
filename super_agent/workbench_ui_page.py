@@ -62,7 +62,8 @@ _SHELL = """<!doctype html>
 """
 
 _NAV = """<nav aria-label="页面">
-<a href="/"{cur_home}>总览</a>
+<a href="/"{cur_home}>需要我</a>
+<a href="/deployment"{cur_deployment}>部署</a>
 <a href="/projects"{cur_projects}>项目</a>
 <a href="/config"{cur_config}>配置（脱敏）</a>
 <a href="/backups"{cur_backups}>备份／归档</a>
@@ -72,6 +73,7 @@ _NAV = """<nav aria-label="页面">
 def _nav(here: str) -> str:
     return _NAV.format(
         cur_home=' aria-current="page"' if here == "home" else "",
+        cur_deployment=' aria-current="page"' if here == "deployment" else "",
         cur_projects=' aria-current="page"' if here == "projects" else "",
         cur_config=' aria-current="page"' if here == "config" else "",
         cur_backups=' aria-current="page"' if here == "backups" else "")
@@ -127,7 +129,7 @@ def _yes_no(value, yes: str = "是", no: str = "否") -> str:
 # ------------------------------------------------------------------- overview
 def render_overview(view: dict) -> str:
     if not view.get("ok"):
-        return page("总览", _refusal(view), here="home")
+        return page("部署", _refusal(view), here="deployment")
     engine = view["engine"]
     label, reading = VERDICTS.get(str(engine.get("verdict")), ("未知", ""))
     rows = [
@@ -165,7 +167,7 @@ def render_overview(view: dict) -> str:
     body.append(f'<p class="hint">归档批次：{archive["total"]} 个'
                 + (f'（{html.escape(archive["problem"])}）' if archive.get("problem") else "")
                 + "</p>")
-    return page("总览", "".join(body), here="home")
+    return page("部署", "".join(body), here="deployment")
 
 
 def _projecttable(projects: dict) -> str:

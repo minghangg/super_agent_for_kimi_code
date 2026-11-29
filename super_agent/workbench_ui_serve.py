@@ -37,6 +37,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import workbench_ui_drain as drain_mod
+from . import workbench_ui_home as home_mod
+from . import workbench_ui_home_page as home_page
 from . import workbench_ui_page as page_mod
 from . import workbench_ui_projects as projects_mod
 from . import workbench_ui_projects_page as projects_page
@@ -52,17 +54,20 @@ PORT = 0
 #: The cookie that carries the token after the first visit.
 COOKIE = "safkc_wb_ui"
 
-#: JSON routes, page routes, and the one pattern-shaped route. ``/projects`` and
-#: ``/projects/<name>`` are the #148 project view; the detail name is resolved
-#: against the allowlist's projects, never joined into a path.
-PAGES = {"/": "home", "/projects": "projects", "/config": "config",
-         "/backups": "backups"}
-JSONS = {"/api/inspect.json", "/api/overview.json", "/api/config.json",
-         "/api/backups.json", "/api/projects.json"}
+#: JSON routes, page routes, and the one pattern-shaped route. ``/`` is the
+#: #149 home page ("what needs me"); ``/projects`` and ``/projects/<name>`` are
+#: the #148 project view; the detail name is resolved against the allowlist's
+#: projects, never joined into a path.
+PAGES = {"/": "home", "/deployment": "deployment", "/projects": "projects",
+         "/config": "config", "/backups": "backups"}
+JSONS = {"/api/inspect.json", "/api/overview.json", "/api/home.json",
+         "/api/config.json", "/api/backups.json", "/api/projects.json"}
 
 #: Route names published by the 404 body, so a wrong URL is self-explanatory.
-ROUTES = ("/", "/projects", "/projects/<项目短名>", "/config", "/backups",
-          "/api/inspect.json", "/api/overview.json", "/api/config.json",
+ROUTES = ("/", "/deployment", "/projects", "/projects/<项目短名>", "/config",
+          "/backups",
+          "/api/inspect.json", "/api/overview.json", "/api/home.json",
+          "/api/config.json",
           "/api/backups.json", "/api/projects.json",
           "/api/backups/<包名>/verify.json")
 
@@ -206,6 +211,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _render(self, name: str) -> str:
         insp = self.server.inspection()
         if name == "home":
+            return home_page.render_home(home_mod.home(insp))
+        if name == "deployment":
             return page_mod.render_overview(view_mod.overview(insp))
         if name == "projects":
             return projects_page.render_projects(projects_mod.projects(insp))
@@ -217,6 +224,8 @@ class _Handler(BaseHTTPRequestHandler):
         insp = self.server.inspection()
         if path == "/api/inspect.json":
             return view_mod.inspect_json(insp)
+        if path == "/api/home.json":
+            return home_mod.home(insp)
         if path == "/api/overview.json":
             return view_mod.overview(insp)
         if path == "/api/projects.json":
