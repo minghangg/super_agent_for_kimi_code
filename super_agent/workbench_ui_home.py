@@ -51,23 +51,29 @@ from pathlib import Path
 
 from . import (
     config as config_mod,
+)
+from . import (
     config_paths,
     reporter,
     timefmt,
-    workbench_ui_delivery as delivery_mod,
     workbench_ui_config,
+)
+from . import (
+    workbench_ui_delivery as delivery_mod,
 )
 from .engine import Engine
 from .github_source import NullSource
 from .store import Store
 
 #: The bucket order the page prints, and the category set that feeds it. The
-#: first two are reporter categories verbatim; ``busy`` is this module's name for
-#: "blocked", and the constant exists so the page and this module cannot spell
-#: the three differently.
+#: first two are reporter categories verbatim; the third borrows the reporter's
+#: own wording for ``blocked`` — ``CATEGORY_TITLES`` calls it「卡人工」, and QA
+#: 7257200648 §四 asked for that rather than a label of my own invention: 「在做」
+#: reads as "someone is working on it", the opposite of what ``blocked`` means.
 BUCKETS = (("wait", reporter.CATEGORY_USER, "等你拍板"),
            ("decide", reporter.CATEGORY_ROLE, "等 supervisor 裁决"),
-           ("busy", reporter.CATEGORY_BLOCKED, "角色在做"))
+           ("busy", reporter.CATEGORY_BLOCKED, reporter.CATEGORY_TITLES[
+               reporter.CATEGORY_BLOCKED]))
 
 #: The reporter's three ``status`` values, named so the page does not compare
 #: bare strings against a module it does not import.
@@ -282,7 +288,8 @@ def _engine_config(doc: dict, cfg_path: Path, root: Path) -> dict:
 
 
 def _anchor(raw, cfg_path: Path, root: Path) -> str:
-    from . import config_paths as path_rules, workbench_root
+    from . import config_paths as path_rules
+    from . import workbench_root
 
     anchor = workbench_root.anchor_for_value(raw, config_path=cfg_path, root=root)
     return path_rules.anchored(raw, anchor)

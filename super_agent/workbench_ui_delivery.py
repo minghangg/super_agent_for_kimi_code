@@ -43,16 +43,26 @@ LOG_NAME = "delivery_undelivered.log"
 _ABSENT = "状态文件不存在：投递监视器未启动，或还没建立基线"
 
 
-def thresholds() -> tuple[int, int]:
-    """``(red_at, cap)``, read from the module that actually enforces them.
+def thresholds() -> int:
+    """``DELIVERY_PENDING_MAX`` — the queue's own pruning ceiling.
 
-    Imported lazily: ``decide_watch`` pulls the whole watch port (autostart,
-    paths, session probing) and a page that only wants to *render* a stored
-    number should not pay for it in every process that imports this module.
+    One number, because ``pending`` has one dimension: it is the **global**
+    queue of reminders waiting for a receipt, and ``DELIVERY_PENDING_MAX`` is
+    the constant ``decide_watch`` defines for exactly this queue (its comment:
+    「已升级的 pending 只保留最近 200 条」).
+
+    ``DELIVERY_MAX_PER_DAY`` is deliberately **not** used here, and that is the
+    correction QA 7257200648 asked for: that constant is one *thread's* daily
+    delivery budget (「任何单一天 20 条提醒都不正常」), and comparing a global
+    queue length against a per-thread limit is two units. Measured against the
+    live deployment: 31 pending entries, no tripped breaker, no undelivered
+    count, no escalation — a healthy queue — and the old ``31 >= 20`` painted it
+    red on every visit. An alert that is always red is the same failure as one
+    that never fires: the reader learns to ignore it.
     """
     from . import decide_watch as watch
 
-    return int(watch.DELIVERY_MAX_PER_DAY), int(watch.DELIVERY_PENDING_MAX)
+    return int(watch.DELIVERY_PENDING_MAX)
 
 
 def _first(root, doc, cfg, name: str) -> Path | None:
@@ -78,10 +88,10 @@ def alert(root, doc, cfg) -> dict:
     missing file is ``found=False`` with a reason, because that is a different
     deployment state: the watch may simply never have run.
     """
-    red_at, cap = thresholds()
+    red_at = thresholds()
     out = {"ok": True, "problem": "", "path": "", "found": False,
            "pending": None, "pending_red": False, "pending_red_at": red_at,
-           "pending_cap": cap, "stats_date": "", "undelivered_today": None,
+           "stats_date": "", "undelivered_today": None,
            "nudges_today": None, "escalations_today": None,
            "newest": None, "escalated": 0, "breakers": [], "baseline": None,
            "reasons": [], "log": log_state(root, doc, cfg)}

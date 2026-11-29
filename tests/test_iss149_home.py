@@ -253,26 +253,57 @@ class TestDelivery(_Home):
         self.assertFalse(log["exists"])
         self.assertIn("不是「0 条失败」", self.page())
 
-    def test_pending_at_the_daily_budget_is_red(self):
+    def test_pending_at_the_queue_ceiling_is_red(self):
+        """``DELIVERY_PENDING_MAX`` is the queue's own unit (QA 7257200648 P1)."""
         self.index()
-        red_at = workbench_ui_delivery.thresholds()[0]
+        cap = workbench_ui_delivery.thresholds()
         pending = {f"dl-{i}": {"repo": "owner/demo", "issue": i,
-                               "nudge_ts": 1764000000.0} for i in range(red_at)}
+                               "nudge_ts": 1764000000.0} for i in range(cap)}
         self.delivery(pending=pending)
         view = self.view()["delivery"]
-        self.assertEqual(view["pending_red_at"], red_at)
+        self.assertEqual(view["pending_red_at"], cap)
         self.assertTrue(view["pending_red"])
         page = self.page()
         self.assertIn('role="alert"', page)
         self.assertIn("pending 已达", page)
+        self.assertIn("队列裁剪上限", page)
 
-    def test_the_thresholds_are_the_senders_own(self):
-        """A number invented here would let the page and the sender disagree."""
+    def test_a_healthy_queue_is_not_red(self):
+        """The live deployment's shape: 31 pending, nothing else wrong.
+
+        Measured on 2026-11-29: ``pending=31``, ``undelivered=0``,
+        ``escalations=0``, ``breakers={}``. The first delivery compared 31
+        against ``DELIVERY_MAX_PER_DAY`` (20) — one thread's daily budget — and
+        painted this healthy queue red on every visit, which is the failure the
+        QA rejection recorded. 31 is also the number this test pins, so the
+        regression cannot come back through a threshold that happens to be
+        smaller than the live queue.
+        """
+        self.index()
+        live = 31
+        self.assertLess(live, workbench_ui_delivery.thresholds(),
+                        "现网条数必须低于判红阈值，否则页面恒红")
+        pending = {f"dl-{i}": {"repo": "owner/demo", "issue": i,
+                              "nudge_ts": 1764000000.0, "escalated": True}
+                   for i in range(live)}
+        self.delivery(pending=pending, stats={"date": "2026-11-29",
+                                             "undelivered": 0,
+                                             "escalations": 0, "nudges": 20})
+        view = self.view()["delivery"]
+        self.assertEqual(view["pending"], live)
+        self.assertFalse(view["pending_red"])
+        page = self.page()
+        self.assertNotIn("队列裁剪上限", page)
+
+    def test_the_threshold_is_the_queues_own_and_not_the_per_thread_budget(self):
+        """The unit, pinned: a per-thread daily budget cannot grade a global queue."""
         from super_agent import decide_watch
 
         self.assertEqual(workbench_ui_delivery.thresholds(),
-                         (decide_watch.DELIVERY_MAX_PER_DAY,
-                          decide_watch.DELIVERY_PENDING_MAX))
+                         decide_watch.DELIVERY_PENDING_MAX)
+        self.assertNotEqual(workbench_ui_delivery.thresholds(),
+                            decide_watch.DELIVERY_MAX_PER_DAY,
+                            "判红阈值不得取单张单的当日投递上限")
 
     def test_a_wrong_shaped_pending_is_refused_not_rendered_as_zero(self):
         self.index()

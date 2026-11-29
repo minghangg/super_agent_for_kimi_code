@@ -24,7 +24,12 @@ from __future__ import annotations
 
 import html
 
+from .workbench_ui_home import BUCKETS
 from .workbench_ui_page import kv, page, table, warnings
+
+#: ``category -> title``, from the one table that also feeds the bucket headings.
+#: Two spellings of a label is how a page starts describing one bucket two ways.
+BUCKET_TITLES = {category: title for _key, category, title in BUCKETS}
 
 #: What a cell shows when a value could not be computed. Never ``0``.
 UNKNOWN = "—"
@@ -82,9 +87,14 @@ def _status(view: dict) -> str:
                 "<p>读不到的源与「确实没有」在页面上必须长得不一样，所以这里不给数字。"
                 "下面每一桶的条数都显示「—」。</p></section>")
     else:
+        # The third label comes from the bucket table, not a second literal:
+        # QA 7257200648 §四 pointed out that「角色在做」reads as "someone is
+        # working on it" while ``blocked`` means stuck, so the summary line and
+        # the bucket heading must say the same thing.
+        busy = BUCKET_TITLES.get("blocked") or "卡人工"
         head = (f'<p class="hint">状态：{html.escape(label)}；合计 {total} 项'
                 f"（等你 {_num(counts.get('user'))}／裁决 {_num(counts.get('role'))}"
-                f"／角色在做 {_num(counts.get('blocked'))}）</p>")
+                f"／{html.escape(busy)} {_num(counts.get('blocked'))}）</p>")
     parts.append(head)
     if not view.get("index_ok"):
         parts.append(warnings(["index.json 不可读：assignments 与待办都算不出来"],
@@ -98,9 +108,10 @@ def _status(view: dict) -> str:
     if view.get("source_error"):
         parts.append(warnings([view["source_error"]], level="数据源"))
     if view.get("unlisted_categories"):
+        joined = "、".join(view["unlisted_categories"])
         parts.append(warnings(
-            [f"reporter 报告了本页没有列出的分类：{'、'.join(view['unlisted_categories'])}"
-             "（这些行未计入三个桶）"], level="分类未覆盖"))
+            [(f"reporter 报告了本页没有列出的分类：{joined}"
+              "（这些行未计入三个桶）")], level="分类未覆盖"))
     if view.get("report_error"):
         parts.append(warnings([view["report_error"]], level="报表未生成"))
     return "".join(parts)
@@ -178,7 +189,7 @@ def _time_cell(row: dict, tz: str | None) -> str:
     expiry = dict(row.get("expiry") or {})
     stamp = str(expiry.get("at") or "")
     if not stamp:
-        return f'<span class="none">时间未知</span>'
+        return '<span class="none">时间未知</span>'
     from . import timefmt
 
     label = _age(expiry)
@@ -207,26 +218,28 @@ def _num(value) -> str:
 def _delivery(view: dict) -> str:
     """The delivery strip: pending, today's failures, and the last one.
 
-    A missing state file is「无记录」with the reason — never 「0 条」. The
-    header count is marked red (``class="error"``) when ``pending`` has reached
-    the sender's own daily budget, which is the threshold that made the
-    2026-11-29 stall invisible.
+    A missing state file is「无记录」with the reason — never 「0 条」. The block
+    turns red when ``pending`` has reached the **queue's own** pruning ceiling
+    (``decide_watch.DELIVERY_PENDING_MAX``), which is the unit that number is
+    in. QA 7257200648 P1: the first version compared it against
+    ``DELIVERY_MAX_PER_DAY`` — one *thread's* daily budget — so the live
+    deployment's healthy 31-entry queue was painted red on every visit.
     """
     if not view.get("ok"):
         reason = view.get("problem") or "投递状态读不出"
-        return (f'<section class="error" role="alert" aria-labelledby="delivery">'
-                f'<h2 id="delivery">投递告警不可信</h2>'
+        return ('<section class="error" role="alert" aria-labelledby="delivery">'
+                '<h2 id="delivery">投递告警不可信</h2>'
                 f"<p>{html.escape(reason)}</p>"
                 "<p>这一块不给数字：读不到的文件与「没有待投递」必须长得不一样。</p>"
                 "</section>")
     if not view.get("found"):
-        return (f'<section class="notices" aria-labelledby="delivery">'
-                f'<h2 id="delivery">投递告警</h2>'
-                f'<p class="empty">无记录：'
+        return ('<section class="notices" aria-labelledby="delivery">'
+                '<h2 id="delivery">投递告警</h2>'
+                '<p class="empty">无记录：'
                 + html.escape("；".join(view.get("reasons") or ["状态文件不存在"]))
                 + "</p></section>")
     pending = view.get("pending")
-    head = f'<h2 id="delivery">投递告警</h2>'
+    head = '<h2 id="delivery">投递告警</h2>'
     parts = [head]
     rows = [
         ("pending（已发出的提醒等 PM 收据）", _num(pending)),
@@ -246,8 +259,9 @@ def _delivery(view: dict) -> str:
                          str(newest.get("evidence") or "")) if part))))
     red = bool(view.get("pending_red"))
     note = (f'<p class="notices" role="alert">pending 已达 '
-            f'{int(view.get("pending_red_at") or 0)} 条（发送端当日投递上限）：'
-            "有提醒在等收据，PM 可能没被叫醒。</p>" if red else "")
+            f'{int(view.get("pending_red_at") or 0)} 条（队列裁剪上限，'
+            "已升级的条目只保留最近这么多）：队列接近溢出，"
+            "更旧的提醒即将被裁掉而不再可见。</p>" if red else "")
     parts.append(note)
     parts.append(kv(rows))
     if view.get("breakers"):
@@ -318,8 +332,9 @@ def _second_screen(view: dict, *, known: bool) -> str:
              count(row.get("active"))] for row in projects]
     body = ["<h2>第二屏（统计）</h2>"]
     if not known:
-        body.append(warnings(["index.json 不可读：项目行来自别处，"
-                              "登记的 issue 与在飞数都显示「—」"], level="统计不可信"))
+        body.append(warnings([("index.json 不可读：项目行来自别处，"
+                               "登记的 issue 与在飞数都显示「—」")],
+                             level="统计不可信"))
     body.append(table(["项目", "登记的 issue", "在飞 assignment"], rows,
                       caption="按项目统计", empty="没有项目行"))
     backlog_rows = [[html.escape(str(row.get("reason") or "")), count(row.get("count"))]
