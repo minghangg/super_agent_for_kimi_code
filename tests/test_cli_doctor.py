@@ -131,7 +131,7 @@ class AmbiguousTest(_Base):
         second = self.env_dir / "demo.MD"
         real_glob = Path.glob
 
-        def fake_glob(self, pattern, **kwargs):  # noqa: ANN001
+        def fake_glob(self, pattern, **kwargs):
             if pattern == "*.md":
                 return iter([first, second])
             return real_glob(self, pattern, **kwargs)
@@ -197,6 +197,37 @@ class ConfiguredDirectoryTest(_Base):
         rc, _out, err = self.doctor("webapp")
         self.assertEqual(rc, 2)
         self.assertNotIn("未登记", err)
+
+
+class ResolvePathTest(_Base):
+    """``cli._resolve_path`` is a delegate now, and its contract stays pinned.
+
+    The function resolves the value ``doctor --project`` reads out of a
+    ``--config`` file. It used to spell out ``agent_config.anchor`` +
+    ``config_paths.anchored`` itself; #155 QA P1 turned it into a delegate so
+    the rule has one definition. These cases are the ones the hand-rolled copy
+    answered, so the drop in lines cannot quietly change an answer.
+    """
+
+    def test_empty_and_blank_are_the_empty_string(self) -> None:
+        for raw in ("", "   ", None):
+            with self.subTest(raw=raw):
+                self.assertEqual(cli._resolve_path(raw), "")
+
+    def test_an_absolute_value_passes_through_resolved(self) -> None:
+        target = self.root / "somewhere"
+        self.assertEqual(Path(cli._resolve_path(str(target))), target.resolve())
+
+    def test_a_relative_value_anchors_at_the_deployment_root(self) -> None:
+        got = Path(cli._resolve_path("project_env"))
+        self.assertTrue(got.is_absolute(), got)
+        self.assertEqual(got.name, "project_env")
+        self.assertEqual(got, agent_config.anchor() / "project_env")
+
+    def test_a_tilde_is_expanded(self) -> None:
+        got = Path(cli._resolve_path("~/envs"))
+        self.assertTrue(got.is_absolute(), got)
+        self.assertEqual(got.name, "envs")
 
 
 class ConfigKeyTest(_Base):
