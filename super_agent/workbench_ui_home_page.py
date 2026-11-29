@@ -241,9 +241,13 @@ def _delivery(view: dict) -> str:
     pending = view.get("pending")
     head = '<h2 id="delivery">投递告警</h2>'
     parts = [head]
+    dropped = view.get("breaker_dropped_today")
     rows = [
         ("pending（已发出的提醒等 PM 收据）", _num(pending)),
         ("今天的未投递计数（当日累计）", _num(view.get("undelivered_today"))),
+        # #163: 「熔断丢弃」与「重试耗尽」是两个事实。缺这个数时写 UNKNOWN，
+        # 不写 0——「读不到」与「没丢」必须长得不一样。
+        ("熔断丢弃 N 条（今日）", _num(dropped)),
         ("今天的提醒发出次数", _num(view.get("nudges_today"))),
         ("今天的升级次数", _num(view.get("escalations_today"))),
         ("其中已升级", str(int(view.get("escalated") or 0))),
@@ -257,11 +261,16 @@ def _delivery(view: dict) -> str:
                          str(newest.get("at") or ""),
                          f'#{newest["issue"]}' if newest.get("issue") is not None else "",
                          str(newest.get("evidence") or "")) if part))))
-    red = bool(view.get("pending_red"))
+    red = bool(view.get("pending_red")) or bool(view.get("breaker_dropped_red"))
     note = (f'<p class="notices" role="alert">pending 已达 '
             f'{int(view.get("pending_red_at") or 0)} 条（队列裁剪上限，'
             "已升级的条目只保留最近这么多）：队列接近溢出，"
-            "更旧的提醒即将被裁掉而不再可见。</p>" if red else "")
+            "更旧的提醒即将被裁掉而不再可见。</p>" if bool(view.get("pending_red")) else "")
+    if view.get("breaker_dropped_red"):
+        note += ('<p class="notices" role="alert">今天有 '
+                 f'{int(dropped)} 条交付提醒被熔断丢弃：它们没有发给 PM，'
+                 "也不会自动补发（停发至次日 0 点）。这一项不是「重试耗尽」，"
+                 "两件事分开计。</p>")
     parts.append(note)
     parts.append(kv(rows))
     if view.get("breakers"):
@@ -277,6 +286,10 @@ def _delivery(view: dict) -> str:
         detail = f'{int(log.get("lines") or 0)} 行'
         if log.get("last"):
             detail += f'；最近：{html.escape(str(log["last"]))}'
+        if log.get("breaker_lines"):
+            detail += f'；其中熔断留痕 {int(log["breaker_lines"])} 行（不重试）'
+            if log.get("breaker_last"):
+                detail += f'，最近一条：{html.escape(str(log["breaker_last"]))}'
         if log.get("problem"):
             detail = html.escape(str(log["problem"]))
         parts.append(f'<p class="hint">未投递队列（{html.escape(str(log.get("path") or ""))}）：'

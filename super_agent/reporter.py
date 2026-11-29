@@ -28,6 +28,7 @@ from pathlib import Path
 
 from . import assignments as asg_mod
 from . import brief as brief_mod
+from . import delivery_counters
 from . import issuekey
 from . import needs as needs_mod
 from . import timefmt
@@ -862,6 +863,12 @@ def collect(engine, *, source=None, quotes: bool = True, now=None,
         "engine": _engine_state(engine, health),
         "storage": _storage(store),
         "backlog": _backlog_summary(health["index"].get("data")),
+        # #163: the breaker's drop count, so a report reader can tell「没有丢」
+        # from「丢过但没记」. Additive only - no existing key changes meaning.
+        # The helper lives in ``delivery_counters`` because this file is over the
+        # logic-line target and a new pure function here is a delivery block.
+        "breaker_dropped": delivery_counters.report_entry(
+            Path(store.root) / delivery_counters.STATE_NAME),
     }
 
 

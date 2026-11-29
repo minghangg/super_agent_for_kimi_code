@@ -67,6 +67,11 @@ def _render_details(report: dict, tz: str | None = None) -> list[str]:
     stuck = engine.get("stuck")
     out.append(f"<dt>超时未完成</dt>"
                f"<dd>{'未知' if stuck is None else int(stuck)}</dd>")
+    # #163: 熔断丢弃是「发出去了没有」之外的第三种事实。``None`` 表示读不出，
+    # 不能渲染成 0——那正是本单要修的那类谎。
+    dropped = report.get("breaker_dropped") or {}
+    out.append("<dt>今日熔断丢弃</dt>"
+               f"<dd>{'未知（' + _esc(dropped.get('problem')) + '）' if dropped.get('value') is None else int(dropped['value'])}</dd>")
     out.append("</dl>")
     backlog = report.get("backlog") or {}
     out.append('<h3 id="backlog-title">运行积压</h3>')

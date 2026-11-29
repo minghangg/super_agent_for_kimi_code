@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import timefmt, workbench_ui_config
+from . import delivery_counters, timefmt, workbench_ui_config
 
 #: The two files ``decide_watch`` owns. Names, not paths: the directory comes
 #: from :func:`workbench_ui_config.runtime_dirs`, which is also how the health
@@ -92,6 +92,7 @@ def alert(root, doc, cfg) -> dict:
     out = {"ok": True, "problem": "", "path": "", "found": False,
            "pending": None, "pending_red": False, "pending_red_at": red_at,
            "stats_date": "", "undelivered_today": None,
+           "breaker_dropped_today": None, "breaker_dropped_red": False,
            "nudges_today": None, "escalations_today": None,
            "newest": None, "escalated": 0, "breakers": [], "baseline": None,
            "reasons": [], "log": log_state(root, doc, cfg)}
@@ -122,6 +123,15 @@ def alert(root, doc, cfg) -> dict:
     out["pending_red"] = len(pending) >= red_at
     out["stats_date"] = str(stats.get("date") or "")
     out["undelivered_today"] = _count(stats.get("undelivered"))
+    # #163: 「熔断丢了几条」与 `undelivered`（重试耗尽）是两个事实。键不存在
+    # （文件早于 #163）时留 None：页面写「没有这个数」，不写 0。
+    out["breaker_dropped_today"] = delivery_counters.breaker_dropped(raw) \
+        if "breaker_dropped" in stats else None
+    out["breaker_dropped_red"] = bool(out["breaker_dropped_today"])
+    if out["breaker_dropped_today"] is None:
+        out["reasons"].append(
+            "state 的 stats 里没有 breaker_dropped（该文件早于 #163）："
+            "熔断丢弃数不可知，不等于 0")
     out["nudges_today"] = _count(stats.get("nudges"))
     out["escalations_today"] = _count(stats.get("escalations"))
     out["escalated"] = sum(1 for rec in pending.values()
@@ -138,28 +148,31 @@ def alert(root, doc, cfg) -> dict:
 
 
 def log_state(root, doc, cfg) -> dict:
-    """``{path, exists, lines, last}`` for the undelivered queue.
+    """``{path, exists, lines, last, breaker_lines, breaker_last}`` for the queue.
 
     ``exists=False`` is reported as itself. The scout's note is explicit: this
     file does not exist on the current deployment, and a page that printed
     「0 条失败」for an absent file would be inventing an all-clear.
+
+    ``lines`` counts **retry rows only** (#163): a row carrying ``reason="breaker"``
+    is a record of a drop the reader will skip, so folding it into the queue
+    count would say the queue holds something it will never send.
     """
     path = log_path(root, doc, cfg)
     if path is None:
-        return {"path": "", "exists": False, "lines": 0, "last": ""}
+        return {"path": "", "exists": False, "lines": 0, "last": "",
+                "breaker_lines": 0, "breaker_last": ""}
     rel = workbench_ui_config.relative_to_root(path, root)
-    lines, last = 0, ""
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for row in fh:
-                lines += 1
-                if row.strip():
-                    last = row.strip()
-    except OSError as exc:
-        return {"path": rel, "exists": True, "lines": 0, "last": "",
-                "problem": f"读不出：{type(exc).__name__}: {exc}"}
-    return {"path": rel, "exists": True, "lines": lines,
-            "last": _last_label(last)}
+    split = delivery_counters.split_log(path)
+    out = {"path": rel, "exists": True, "lines": split["lines"],
+           "breaker_lines": split["breaker_lines"],
+           "last": _last_label(split["last"]) if split["last"] else "",
+           "breaker_last": (_last_label(split["breaker_last"])
+                            if split["breaker_last"] else "")}
+    if split.get("problem"):
+        out.update({"lines": 0, "last": "", "breaker_lines": 0, "breaker_last": "",
+                    "problem": split["problem"]})
+    return out
 
 
 def _last_label(raw: str) -> str:

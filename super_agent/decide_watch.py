@@ -1160,6 +1160,7 @@ DELIVERY_SINK = None                # 自检用：非 None 时只记录不发送
 # 三道夹具闸（issue #15 第一笔退修 U1）住在 :mod:`decide_watch_parts.gates`。
 # 2026-11-07 14:17 的事故与「默认通、显式断」的语义见该模块 docstring；名字在这里
 # 保持可调，因为 `main()` 与自检都按名寻址，workbench 也一样。
+from .decide_watch_parts import breaker_ledger as _breaker_ledger
 from .decide_watch_parts import gates as _gates
 from .decide_watch_parts import state as _state_part
 
@@ -1249,7 +1250,9 @@ def _stats(st: dict, now: float) -> dict:
                 pass
         s = {"date": today, "hits": 0, "nudges": 0, "summaries": 0, "dedup_skips": 0,
              "merged": 0, "escalations": 0, "undelivered": 0, "false_pos": 0, "missed": 0,
-             "no_evidence": 0, "parse_errors": 0}
+             "no_evidence": 0, "parse_errors": 0,
+             # #163：熔断丢弃与 `undelivered`（重试耗尽）是两个事实，分开计。
+             "breaker_dropped": 0}
         st["stats"] = s
     return s
 
@@ -1460,6 +1463,7 @@ def _trip_breaker(st: dict, key: str, now: float, dry: bool) -> None:
     # more interruption, which is the opposite of what it is for - the log line
     # is the record, and the day rolls over on its own.
     delivery_log(f"breaker tripped: {key} 当日第 {DELIVERY_MAX_PER_DAY + 1} 次交付提醒 ⇒ 该单停发至次日 0 点")
+
 
 
 def _window_open(st: dict, key: str, now: float) -> bool:
@@ -1778,6 +1782,10 @@ def enqueue_delivery(st: dict, rec: dict, *, dry: bool, now: float,
     br = (st.get("breakers") or {}).get(key) or {}
     tripped = br.get("date") == today and br.get("enabled") is False
     if tripped and not force_send:
+        _breaker_ledger.track(
+            _delivery_paths()["undelivered"], rec, now,
+            bump=lambda: stats_inc(st, "breaker_dropped", now=now),
+            log=delivery_log)
         stats_inc(st, "dedup_skips", now=now)
         delivery_log(f"熔断中，跳过 {key} {rec['evidence']}")
         return 0
@@ -1785,6 +1793,10 @@ def enqueue_delivery(st: dict, rec: dict, *, dry: bool, now: float,
     day["count"] = int(day.get("count") or 0) + 1
     if day["count"] > DELIVERY_MAX_PER_DAY and not force_send:
         _trip_breaker(st, key, now, dry)
+        _breaker_ledger.track(
+            _delivery_paths()["undelivered"], rec, now,
+            bump=lambda: stats_inc(st, "breaker_dropped", now=now),
+            log=delivery_log)
         stats_inc(st, "dedup_skips", now=now)
         return 0
 
@@ -2077,6 +2089,8 @@ def retry_undelivered(st: dict, *, dry: bool, now: float) -> int:
             continue
         if not isinstance(item, dict):
             continue
+        if _breaker_ledger.is_breaker_row(item):
+            continue                           # #163 留痕行：只记录，不补发
         rec = item.get("rec") or item         # 两种形态：套 rec，或扁平即 rec
         if not isinstance(rec, dict) or not rec.get("repo"):
             continue
@@ -2087,15 +2101,26 @@ def retry_undelivered(st: dict, *, dry: bool, now: float) -> int:
 
 
 def _undelivered_ts(raw: str) -> float:
-    """读一条 undelivered 行的入队时刻；读不出返回 0.0（当旧行，照常重试）。"""
+    """读一条 undelivered 行的入队时刻；读不出返回 0.0（当旧行，照常重试）。
+
+    显式写了 `enqueued_ts` 就**只认它**，包括 0（#163 的熔断留痕行）。写成
+    `item.get("enqueued_ts") or item.get("t")` 会让 0 落回 `t`（本轮时刻），
+    那行就被判成「本轮才入队」而 `break` 在它上面、冻住 offset——它自己下轮
+    再被读、再被认成新行，后面的真未投递行永远等不到重试。
+    """
     try:
         item = json.loads(raw)
     except ValueError:
         return 0.0
     if not isinstance(item, dict):
         return 0.0
+    if "enqueued_ts" in item:
+        try:
+            return float(item["enqueued_ts"])
+        except (TypeError, ValueError):
+            return 0.0
     try:
-        return float(item.get("enqueued_ts") or item.get("t") or 0)
+        return float(item.get("t") or 0)
     except (TypeError, ValueError):
         return 0.0
 
