@@ -75,7 +75,7 @@ Skip it and you stop at `ModuleNotFoundError: No module named 'aiohttp'` — it 
 
 ### From zero to watching your first issue
 
-Six steps. Each says what you should see and where to look when you don't.
+Seven steps. Each says what you should see and where to look when you don't. Step 3 is new: since 2026-11 the engine wants an explicit workbench root instead of guessing one.
 
 **1. Clone and install.** Check `python -V` first: the requirement is `requires-python` in `pyproject.toml`, i.e. 3.10+.
 
@@ -92,9 +92,34 @@ Look for `Successfully installed … super-agent-0.1.0` (with `aiohttp` and frie
 python -m super_agent.cli doctor
 ```
 
-On a fresh machine you will see `[FAIL] bus-down`, a final `result: fail`, and exit code 1. **That is normal here**: no event-bus daemon is running yet, and `doctor` counts "bus unreachable" as a fail rather than a warn. Nothing after step 3 depends on it (see "Three things that look wrong but aren't" below). Every other row should be `[OK]`. (Anything else: read the check name on that row; each row carries a plain-language explanation, and the table lives in `super_agent/engine_parts/doctor.py`.)
+On a fresh machine you will see `[FAIL] bus-down`, a final `result: fail`, and exit code 1. **That is normal here**: no event-bus daemon is running yet, and `doctor` counts "bus unreachable" as a fail rather than a warn. Nothing after step 3 depends on it (see "Four things that look wrong but aren't" below). Every other row should be `[OK]`. This step also prints one `workbench unresolved (…)` line: that is what step 3 fixes, so settle the root there. Anything else: read the check name on that row; each row carries a plain-language explanation, and the table lives in `super_agent/engine_parts/doctor.py`.
 
-**3. Tell it which repository to watch.** `config/allowlist.json` ships empty (`{"projects": {}}`). That is not a packaging mistake, it is deliberately left for you: it decides which project, which issue, which action the engine may touch.
+**3. Pin the workbench root.** The root is this deployment's own directory: runtime state, private config and backups all live under it. Exactly one of three things decides it, in this order:
+
+1. `--root <dir>` — named explicitly for this one run;
+2. `$SAFKC_WORKBENCH` — the deployment's standing answer;
+3. **reverse inference** — only when `<runtime>/events.jsonl` really exists and the candidate carries a workbench marker (`config/agent.json`, `engine.json`, `allowlist.json` or `data`), and it always prints a WARN naming the directory it picked.
+
+With none of the three, it **fails** (rc=2, `inspect: 工作台根未解析…`) rather than falling back to the current directory or this checkout: every path below the root follows it, and a guessed root is worse than a refusal.
+
+```bash
+python -m super_agent.cli init --root D:/my_workbench
+export SAFKC_WORKBENCH=D:/my_workbench              # Windows: set SAFKC_WORKBENCH=D:/my_workbench
+export SAFKC_AGENT_CONFIG=D:/my_workbench/config/agent.json
+python -m super_agent.cli inspect
+```
+
+`init` prints `initialized D:\my_workbench  created=11 entries` and lists `config/`, `data/`, `state/`, `handoff/`, `archive/issues/`, `backups/`, `trash/`, `auth/` plus `config/agent.json`, `engine.json`, `allowlist.json`. Running it again on the same root is refused: `init: … 已存在：init 不覆盖已有配置（确要重建请加 --force）`, rc=1.
+
+`inspect` starts with `workbench  root=D:\my_workbench source=env`, then one `config` line (exists, revision, schema), one `dirs` line (`present=8/8`) and one `token` line giving the **source** only, never the value. **`source=env` is the check for this step**:
+
+- `source=inferred` — the environment variable did not take effect; act on the `WARN 工作台根是反推得到的（…）；建议显式设 $SAFKC_WORKBENCH` line it printed itself;
+- `source=argument` — you passed `--root`, which covers this run only; the next command will not remember it;
+- rc=2 with `inspect: 工作台根未解析…` — none of the three was given; pick one as the message suggests.
+
+The `SAFKC_AGENT_CONFIG` line matters just as much: the root answers "which deployment is this", while relative paths such as `paths.state_dir` live in `<root>/config/agent.json`. Without it, `doctor`'s `paths` row still points at this checkout's default (`…\super_agent_for_kimi_code\new_workbench\config\agent.json`) and runtime state lands inside the source tree.
+
+**4. Tell it which repository to watch.** `config/allowlist.json` ships empty (`{"projects": {}}`). That is not a packaging mistake, it is deliberately left for you: it decides which project, which issue, which action the engine may touch.
 
 The empty table is a **valid** configuration meaning "zero projects allowed", not a broken file: the `config` row stays `[OK] ok … allowlist ok projects=[]`, and `once` still exits 0 — it reads fine, it just approves no action. (Whether the overall `result` is ok still depends on other rows, e.g. fail with no bus — see step 2.) So the two cases look different: a broken file says `config-bad` explicitly (below); an empty table says nothing and allows nothing. **Go by `projects=[]`, not by whether something complained.**
 
@@ -113,7 +138,11 @@ python -m super_agent.cli doctor
 
 The `config` row should read `allowlist ok projects=['my-project']`. A malformed file (missing `schema_version`, a `repo` that is not `owner/name`) gives `[FAIL] config-bad: allowlist …` and rc=1 instead of being silently skipped. What happens next depends on whether a good copy exists: with one, it stays in force (`still using the previous copy`); without one, nothing is allowed. Field meanings: `config/sample.allowlist.json`.
 
-**4. Give it a real source.** The default is `source=none`, which reads nothing. Reading GitHub needs a token and a minimal engine config:
+That is the nine-field shape. A newcomer should not copy nine fields on the first try: the loader only requires `schema_version`, `projects`, and each project's `repo` and `cwd`; everything else has a default. The minimal runnable table is in [docs/quickstart.md](docs/quickstart.md).
+
+Watch which file is actually read: `doctor`'s `paths` row prints `allowlist=<path>`. Shipped, it points at this checkout's `config/allowlist.json`; to make the allowlist follow the workbench root instead of staying in the source tree, add `"github": {"allowlist_file": "<absolute path>"}` to `<root>/config/agent.json` — a relative value resolves against the process's working directory, so the pointer lands somewhere else silently (measured: `"allowlist.json"` gives `config-bad: cannot read allowlist allowlist.json; nothing is allowed`). `init` already created an empty `<root>/allowlist.json` for you to fill in.
+
+**5. Give it a real source.** The default is `source=none`, which reads nothing. Reading GitHub needs a token and a minimal engine config:
 
 ```bash
 export GITHUB_TOKEN=<your read-only token>
@@ -124,7 +153,7 @@ EOF
 
 Scopes the token needs are in [docs/auth.md](docs/auth.md); do not put it in any tracked file.
 
-**5. Run one round and see what it read.**
+**6. Run one round and see what it read.**
 
 ```bash
 python -m super_agent.cli once --mode observe --source live --config safkc.json
@@ -134,16 +163,32 @@ You should see one line `mode=observe issues=N new_comments=M processed=M needs_
 
 Without `github.repo` it exits 1 and prints `warning: issues: SourceError: github.repo must be 'owner/name' for source=live` rather than pretending the round ran.
 
-**6. Let it keep running, and look only at "what needs a human".**
+**7. Let it keep running, and look only at "what needs a human".**
 
 ```bash
-python -m super_agent.cli run --mode observe --source live --config safkc.json
+python -m super_agent.launcher --mode observe --source live --config safkc.json run
 python -m super_agent.cli reporter --out status.html      # in a second terminal
 ```
 
 `run` prints one `round=N ok=observe …` line per round; `status.html` is a self-contained page you open in a browser. To let it actually act, switch `--mode observe` to `assist` and list actions in the allowlist — until then it only computes.
 
-Allowlist refusals are **not on standard output**. They go into one line of `data/events.jsonl`:
+`launcher run` instead of `cli run` differs in exactly one thing, and it is what this step is for: **the launcher starts the local page as one of its legs.** The address is not on stdout; it is written to `<state_dir>/workbench_ui.url`:
+
+```bash
+cat D:/my_workbench/data/workbench_ui.url
+# http://127.0.0.1:58733/?t=<token>
+```
+
+- port `58733` by default; change it in the `--config` JSON with `{"workbench_ui": {"port": 58734}}` — **it does not read `agent.json`**: `workbench_ui` is not in the private file's mapping table, so writing it there does nothing;
+- same place to turn the page off: `{"workbench_ui": {"enabled": "off"}}` (`off`, `none`, `0`, `false` all work);
+- **the token is regenerated on every start**, so always read the address from this file — never hardcode it, never put it in a tracked file;
+- **no `<state_dir>/workbench_ui.url` means the page is not running.** A held port is the usual cause: run `netstat -ano | grep 58733` and see whether something else is listening; change the port or disable the page, then start again. The engine itself is unaffected and keeps running rounds.
+
+Measured once: with `{"workbench_ui": {"port": 58734}}` the file reads `http://127.0.0.1:58734/?t=…`, `curl` on that address returns `http=200`, and the page title is "现在什么需要我".
+
+The home page shows "需要我" — read-only, GET only, writes no config and starts no process. The four neighbours ("部署", "项目", "配置（脱敏）", "备份／归档") answer "what is this configured as", from the same source as `inspect`.
+
+Allowlist refusals are **not on standard output**. They go into one line of `<state_dir>/events.jsonl` (this checkout's `data/events.jsonl` when no root is set):
 
 ```json
 {"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
@@ -153,11 +198,13 @@ Allowlist refusals are **not on standard output**. They go into one line of `dat
 
 One thing not to waste time on: you cannot verify a refusal by putting a wrong issue number in the allowlist. `issues` is rewritten every round to the numbers the source actually returned (`_sync_allowlist_issues` in `engine.py`), so a wrong number does not survive. The durable, reproducible refusal is a **project name that does not match the repository** — the `no project claims this repository` line above.
 
-### Three things that look wrong but aren't
+### Four things that look wrong but aren't
 
 **`bus` is optional.** It is a WSS event bus (`super_agent.wss_bus`) used to wake sessions automatically. Without it, `observe` works normally: with the bus port closed, `once` and `run --mode observe` still finish every round at `rc=0` (measured); only the `bus` row in `doctor` reports `[FAIL] bus-down … unreachable: timed out`. A failing `bus` row does not affect the first five minutes; start the daemon when you want automatic wake-ups: `python -m super_agent.wss_bus --daemon` (`--status` to check, `--install-autostart` to start it at login).
 
-**`new_workbench/` is optional.** It is a workbench directory (runtime state, session ledger, private config). safkc runs without it — a fresh clone does not have it, and `git ls-files new_workbench/` returns nothing. Seeing `…\new_workbench\config\agent.json` on the `paths` row of `doctor` is the **default config path**; the file not existing is normal, and the path showing up means some feature would use it, not that you installed something wrong.
+**`new_workbench/` is optional.** It is this checkout's own default workbench directory (runtime state, session ledger, private config). safkc runs without it — a fresh clone does not have it, and `git ls-files new_workbench/` returns nothing. Seeing `…\new_workbench\config\agent.json` on the `paths` row of `doctor` is the **default config path**; the file not existing is normal, and the path showing up means `SAFKC_AGENT_CONFIG` is not pointing at your own root, not that you installed something wrong (once step 3 pinned a root, you stop seeing it).
+
+**The workbench root has one definition, and it is not `new_workbench/`.** The root is the directory step 3 pinned (`--root` → `$SAFKC_WORKBENCH` → evidence-based inference); `new_workbench/` is only the historical default where there is no root. With neither, the engine still runs a round (`once --source none` measured `rc=0`), it just keeps runtime state inside the current checkout and `doctor`'s workbench row says `workbench unresolved (…)`. **Not setting a root does not scatter runtime state into whatever directory you run from** — the inference demands real `events.jsonl` evidence and refuses to guess without it.
 
 **`doctor`'s exit code follows `result`.** `result: ok` and `result: warn` are both rc=0; only `result: fail` is rc=1. `warn` does not mean unusable (an unfinished assignment, for example) — it means "worth a look". In scripts, branch on the exit code, not on grepping `[WARN]`.
 

@@ -83,7 +83,7 @@ python -m pip install -e .
 
 ### 从 0 到盯住你的第一个 issue
 
-六步。每步都写了「你应该看到什么」，不符时看括号里指的那一节。
+七步。每步都写了「你应该看到什么」，不符时看括号里指的那一节。第 3 步是新的：2026-11 之后引擎要一个显式的工作台根，不再靠猜。
 
 **1. 克隆并安装。** 先自己看一眼 `python -V`：要求就是 `pyproject.toml` 的 `requires-python`，即 3.10 及以上。
 
@@ -100,9 +100,34 @@ python -m pip install -e .
 python -m super_agent.cli doctor
 ```
 
-全新机器上会看到 `[FAIL] bus-down`，末行 `result: fail`、退出码 1——**这是正常的**：这台机器还没起事件总线 daemon，而 `doctor` 把「总线连不上」算作 fail，不是 warn。步骤 3 之后的一切都不受影响（见下文「三件容易误会的事」）。其余行应是 `[OK]`。（哪一项不对：看该行右侧的检查名，每行自带一句人话解释；检查表在 `super_agent/engine_parts/doctor.py`。）
+全新机器上会看到 `[FAIL] bus-down`，末行 `result: fail`、退出码 1——**这是正常的**：这台机器还没起事件总线 daemon，而 `doctor` 把「总线连不上」算作 fail，不是 warn。步骤 3 之后的一切都不受影响（见下文「四件容易误会的事」）。其余行应是 `[OK]`。本步还会多打一行 `workbench unresolved (…三选一…)`：那是步骤 3 要解决的事，先在步骤 3 里定根。哪一项不对：看该行右侧的检查名，每行自带一句人话解释；检查表在 `super_agent/engine_parts/doctor.py`。
 
-**3. 告诉它盯哪个仓库。** `config/allowlist.json` 出厂是空的 `{"projects": {}}`，这不是装错了，是**故意留给你填**：它决定引擎能碰哪个项目、哪张单、哪个动作。
+**3. 定工作台根。** 工作台根是这个部署自己的目录：运行态、私有配置、备份都在它下面。它只由这三处之一决定，优先级从上到下：
+
+1. `--root <目录>` —— 这一次运行显式指定；
+2. `$SAFKC_WORKBENCH` —— 这个部署的常设答案；
+3. **反推** —— 只有 `<运行态>/events.jsonl` 真实存在、且候选目录带工作台标记（`config/agent.json`／`engine.json`／`allowlist.json`／`data`）时才成立，并且一定打一条 WARN 说明它反推到了哪个目录。
+
+三处都没有就**报错退出**（rc=2，`inspect: 工作台根未解析…`），不回落到当前目录、也不回落到本仓：根下面每条路径都跟着它走，猜错根比明确报错更危险。
+
+```bash
+python -m super_agent.cli init --root D:/my_workbench
+export SAFKC_WORKBENCH=D:/my_workbench              # Windows: set SAFKC_WORKBENCH=D:/my_workbench
+export SAFKC_AGENT_CONFIG=D:/my_workbench/config/agent.json
+python -m super_agent.cli inspect
+```
+
+`init` 打印 `initialized D:\my_workbench  created=11 entries`，并逐行列出 `config/`、`data/`、`state/`、`handoff/`、`archive/issues/`、`backups/`、`trash/`、`auth/` 与 `config/agent.json`、`engine.json`、`allowlist.json`。对已有的根再跑会被拒：`init: …已存在：init 不覆盖已有配置（确要重建请加 --force）`，rc=1。
+
+`inspect` 首行应是 `workbench  root=D:\my_workbench source=env`，随后两行给 `config`（是否存在、revision、schema）和 `dirs`（`present=8/8`），最后一行是 token 的**来源**（不打印值）。**`source=env` 就是这一步的判据**：
+
+- 看到 `source=inferred` —— 环境变量没生效，按它自己打的那条 `WARN 工作台根是反推得到的（…）；建议显式设 $SAFKC_WORKBENCH` 处理；
+- 看到 `source=argument` —— 你传了 `--root`，只对这一次有效，别指望下一条命令还记得；
+- rc=2 且 `inspect: 工作台根未解析…` —— 三处都没给，按提示三选一。
+
+`SAFKC_AGENT_CONFIG` 那一行同样不能省：根只回答「这个部署在哪」，`paths.state_dir` 这类相对路径写在根下面的 `config/agent.json` 里。少了它，`doctor` 的 `paths` 行仍指着本仓的默认位置（`…\super_agent_for_kimi_code\new_workbench\config\agent.json`），运行态就落在源码树里。
+
+**4. 告诉它盯哪个仓库。** `config/allowlist.json` 出厂是空的 `{"projects": {}}`，这不是装错了，是**故意留给你填**：它决定引擎能碰哪个项目、哪张单、哪个动作。
 
 出厂空表是一份**合法**配置，含义是「允许零个项目」，不是坏文件：`doctor` 里 `config` 那一行仍是 `[OK] ok … allowlist ok projects=[]`，`once` 也照常 `rc=0`——它读得动，只是一个动作都不会被批准。（整体 `result` 是不是 ok 还取决于别的行，比如没起总线时是 fail，见步骤 2。）所以「装坏了」和「空表」外观不同：坏文件明确报 `config-bad`（见下），空表不报错，只是什么都不允许。**判断依据是 `projects=[]` 这五个字，不是有没有报错。**
 
@@ -121,7 +146,11 @@ python -m super_agent.cli doctor
 
 `config` 行应变成 `allowlist ok projects=['my-project']`。填错（缺 `schema_version`、`repo` 不是 `owner/name`）会看到 `[FAIL] config-bad: allowlist … ` 并以 rc=1 结束，不会静默跳过。之后怎么办取决于有没有上一份好副本：有就继续用上一份（`still using the previous copy`），没有就什么都不允许。字段含义见 `config/sample.allowlist.json`。
 
-**4. 给它一个真数据源。** 默认 `source=none`，什么都不读。读 GitHub 需要 token 和一份最小引擎配置：
+上面那份是九字段的全量写法。新人不该第一次就抄九字段：加载器只强制 `schema_version`、`projects`、每个项目的 `repo` 与 `cwd`，其余都有默认值。最小可跑的一份在 [docs/quickstart.md](docs/quickstart.md)。
+
+读的是哪一份也要看清：`doctor` 的 `paths` 行会打 `allowlist=<路径>`。出厂时它指向本仓的 `config/allowlist.json`；想让白名单跟着工作台根走（而不是留在源码树里），就在 `<根>/config/agent.json` 里加 `"github": {"allowlist_file": "<绝对路径>"}`——相对路径按进程当前目录解释，会把指向悄悄落到别处（实测：写 `"allowlist.json"` 得到 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`）。`init` 已经在本仓外建好一份空的 `<根>/allowlist.json` 等你填。
+
+**5. 给它一个真数据源。** 默认 `source=none`，什么都不读。读 GitHub 需要 token 和一份最小引擎配置：
 
 ```bash
 export GITHUB_TOKEN=<你的只读 token>
@@ -132,7 +161,7 @@ EOF
 
 token 需要什么 scope 见 [docs/auth.md](docs/auth.md)；不要把它写进任何被跟踪的文件。
 
-**5. 跑一轮，看它读到了什么。**
+**6. 跑一轮，看它读到了什么。**
 
 ```bash
 python -m super_agent.cli once --mode observe --source live --config safkc.json
@@ -142,16 +171,32 @@ python -m super_agent.cli once --mode observe --source live --config safkc.json
 
 缺 `github.repo` 会以 rc=1 结束并打 `warning: issues: SourceError: github.repo must be 'owner/name' for source=live`，不会假装跑过了。
 
-**6. 让它持续跑，只看「什么需要人」。**
+**7. 让它持续跑，只看「什么需要人」。**
 
 ```bash
-python -m super_agent.cli run --mode observe --source live --config safkc.json
+python -m super_agent.launcher --mode observe --source live --config safkc.json run
 python -m super_agent.cli reporter --out status.html      # 另开一个终端
 ```
 
 `run` 每轮打一行 `round=N ok=observe …`；`status.html` 是自包含页面，浏览器打开即可。想让它真做事，把 `--mode observe` 换成 `assist`，并在 allowlist 里放行动作——在那之前它只计算。
 
-白名单拒绝**不在标准输出里**。它写进 `data/events.jsonl` 的一行：
+用 `launcher run` 而不是 `cli run` 的区别只有一处，但正是这一步要的：**launcher 把本地页面当作一条腿一起起**。地址不在标准输出里，而写在 `<state_dir>/workbench_ui.url`：
+
+```bash
+cat D:/my_workbench/data/workbench_ui.url
+# http://127.0.0.1:58733/?t=<token>
+```
+
+- 端口默认 `58733`；要改就在 `--config` 那份 JSON 里写 `{"workbench_ui": {"port": 58734}}`——**它不认 `agent.json`**，`workbench_ui` 不在私有配置的映射表里，写在那里等于没写；
+- 同理关页面：`--config` 那份里写 `{"workbench_ui": {"enabled": "off"}}`（`off`／`none`／`0`／`false` 等价）；
+- **token 每次启动重新生成**，所以地址永远从这个文件读，不要硬编码、也不要存进任何被跟踪的文件；
+- `<state_dir>/workbench_ui.url` **不存在＝页面没起**。最常见的原因是端口被占：先 `netstat -ano | grep 58733` 看有没有别的进程听着，有就换端口或关页面，再跑一次；引擎本身不受影响，照常跑轮次。
+
+实测过一遍：`{"workbench_ui": {"port": 58734}}` 起完后 `workbench_ui.url` 就是 `http://127.0.0.1:58734/?t=…`，`curl` 该地址得 `http=200`，页面标题是「现在什么需要我」。
+
+打开首页应看到「需要我」：只读、GET 请求，不写配置、不启停进程。旁边的「部署」「项目」「配置（脱敏）」「备份／归档」四页回答的是「这东西现在配成了什么」，与 `inspect` 同源。
+
+白名单拒绝**不在标准输出里**。它写进 `<state_dir>/events.jsonl` 的一行（没定根时是本仓的 `data/events.jsonl`）：
 
 ```json
 {"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
@@ -161,11 +206,13 @@ python -m super_agent.cli reporter --out status.html      # 另开一个终端
 
 顺带一句免得你白试：想在 allowlist 里故意写个错单号来验证拒绝，是验不出来的。`issues` 每轮会被改写成数据源返回的真实单号（`engine.py` 的 `_sync_allowlist_issues`），写错的单号很快就不存在了。真正长期有效、可复现的拒绝是**项目名与仓库对不上**，也就是上面那条 `no project claims this repository`。
 
-### 三件容易误会的事
+### 四件容易误会的事
 
 **`bus` 是可选的。** 它是 WSS 事件总线（`super_agent.wss_bus`），用来自动唤醒会话。没有它 `observe` 模式照常工作：实测总线端口关掉时，`once` 与 `run --mode observe` 都照常 `rc=0` 跑完每一轮，只有 `doctor` 的 `bus` 项会报 `[FAIL] bus-down … unreachable: timed out`。这一项 FAIL 不影响前五分钟体验；需要自动唤醒时再起 daemon：`python -m super_agent.wss_bus --daemon`（`--status` 看状态，`--install-autostart` 开机自启）。
 
-**`new_workbench/` 是可选的。** 它是工作台目录（放运行态、会话台账、私有配置）。safkc 没有它也能跑——`git clone` 之后本来就没有这个目录，`git ls-files new_workbench/` 零命中。`doctor` 的 `paths` 行里出现 `…\new_workbench\config\agent.json` 是**默认配置路径**，文件不存在属正常；看到这个路径说明某项功能要靠它，不是装错了。
+**`new_workbench/` 是可选的。** 它是本仓自己的默认工作台目录（放运行态、会话台账、私有配置）。safkc 没有它也能跑——`git clone` 之后本来就没有这个目录，`git ls-files new_workbench/` 零命中。`doctor` 的 `paths` 行里出现 `…\new_workbench\config\agent.json` 是**默认配置路径**，文件不存在属正常；看到这个路径说明 `SAFKC_AGENT_CONFIG` 没指向你自己的根，而不是装错了（步骤 3 定过根就不会再看到它）。
+
+**工作台根只有一处定义，但它和 `new_workbench/` 不是一回事。** 根是步骤 3 定的那个目录（`--root` → `$SAFKC_WORKBENCH` → 证据反推），`new_workbench/` 只是没有根时的历史默认位置。两者都不存在时引擎照常跑一轮（`once --source none` 实测 `rc=0`），只是运行态落在当前检出里、`doctor` 的 workbench 行打 `workbench unresolved (…)`。**不设根不会让运行态散落到各个当前目录**——反推要求实打实的 `events.jsonl` 证据，证据不足就明确报错，不猜。
 
 **`doctor` 的退出码按 `result` 算。** `result: ok` 与 `result: warn` 都是 rc=0，只有 `result: fail` 是 rc=1。`warn` 不代表不能用（例如还有未收尾的派单），它是「有事值得看」。脚本里判失败请用退出码，不要 grep 文本里的 `[WARN]`。
 
