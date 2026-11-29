@@ -27,6 +27,7 @@ from .runloop import DEFAULT_MAX_FAILURES
 def build_parser() -> argparse.ArgumentParser:
     from . import (
         cli,  # handlers live there; imported here to keep the direction one-way
+        cli_archive,  # the archive pair: handlers live beside their renderers
         cli_migration,  # the migration pair: its handlers live beside its renderers
     )
 
@@ -148,6 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="machine-readable result")
     p_map.set_defaults(func=cli_migration.cmd_migration_apply)
 
+    p_asc, p_aap = cli_archive.register(sub, cli_options)
+
     p_unblock = sub.add_parser("unblock", help="move one blocked assignment back to working")
     cli_options.add_common(p_unblock, suppress=True)
     cli_options.index_options(p_unblock, suppress=True)
@@ -264,7 +267,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_recycle.set_defaults(func=cli.cmd_recycle)
 
     for sub_parser in (p_once, p_run, p_status, p_doctor, p_init, p_inspect,
-                       p_backup, p_bverify, p_mpv, p_map, p_unblock, p_resolve,
+                       p_backup, p_bverify, p_mpv, p_map, p_asc, p_aap,
+                       p_unblock, p_resolve,
                        p_replay, p_resume, p_rec, p_brief, p_ctx, p_rep):
         sub_parser.set_defaults(_has_common=True)
 

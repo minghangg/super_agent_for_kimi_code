@@ -38,6 +38,7 @@ from pathlib import Path
 from . import (
     agent_config,
     agent_config_view,
+    workbench_archive,
     workbench_backup,
     workbench_layout,
     workbench_migration,
@@ -266,7 +267,12 @@ backup_verify = workbench_backup.backup_verify
 migration_preview = workbench_migration.migration_preview
 migration_apply = workbench_migration.migration_apply
 
+#: Same pattern for archive (里程碑 2b-2, §7): §3 keeps every operation in this
+#: one service, and the file that grows per archive feature is
+#: :mod:`super_agent.workbench_archive`, not this facade.
+archive_scan = workbench_archive.archive_scan
+archive_apply = workbench_archive.archive_apply
 
-__all__ = ["CONFIG_REL", "DIRS", "REQUIRED_DIRS", "backup_create",
-           "backup_verify", "init", "inspect", "migration_apply",
+__all__ = ["CONFIG_REL", "DIRS", "REQUIRED_DIRS", "archive_apply", "archive_scan",
+           "backup_create", "backup_verify", "init", "inspect", "migration_apply",
            "migration_preview", "validate"]
