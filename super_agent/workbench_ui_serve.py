@@ -59,6 +59,11 @@ ROUTES = ("/", "/config", "/backups", "/api/inspect.json", "/api/overview.json",
           "/api/config.json", "/api/backups.json",
           "/api/backups/<包名>/verify.json")
 
+#: Largest request body a refused verb will drain before answering 405. A cap
+#: rather than "read whatever it claims": a client can declare any length, and
+#: reading it all would let one request hold a thread.
+MAX_DRAIN = 1 << 20
+
 
 class _Server(ThreadingHTTPServer):
     """``ThreadingHTTPServer`` that refuses a port somebody else already holds.
@@ -195,7 +200,25 @@ class _Handler(BaseHTTPRequestHandler):
             return view_mod.config_table(insp)
         return view_mod.backups(insp)
 
-    def _read_only(self):                      # pragma: no cover - see do_POST
+    def _read_only(self):
+        """405 for every writing verb, **after** consuming the declared body.
+
+        Not reading the body is what makes this flaky (measured: 4 of 160
+        requests aborted). ``http.server`` speaks HTTP/1.0 by default, so it
+        closes the connection right after the response; a client still writing
+        its ``{}`` then gets an RST, and ``urllib`` raises
+        ``ConnectionAbortedError`` instead of reporting the 405. Draining first
+        lets the response be read, and the method is still refused — the body is
+        read to discard it, never parsed.
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 0:
+                self.rfile.read(min(length, MAX_DRAIN))
+        except (ValueError, OSError):
+            # A client that lied about its length gets the 405 anyway: the
+            # refusal is the answer, and the connection is about to close.
+            pass
         self._json(405, {"error": "read-only surface",
                          "detail": "本页只接受 GET，没有写操作"})
 
@@ -268,5 +291,6 @@ def serve(server, token: str) -> int:
     return 0
 
 
-__all__ = ["COOKIE", "HOST", "JSONS", "PAGES", "PORT", "ROUTES", "make_server",
+__all__ = ["COOKIE", "HOST", "JSONS", "MAX_DRAIN", "PAGES", "PORT", "ROUTES",
+           "make_server",
            "serve", "url_of"]
