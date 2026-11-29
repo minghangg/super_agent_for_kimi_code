@@ -290,12 +290,24 @@ def check_tests_touched(changed: list[Path], report: Report) -> None:
     A pure refactor or a docstring edit needs no test, and blocking it teaches
     people to add an empty test file -- which is worse than no test.
     """
-    src = [p for p in changed if p.suffix == ".py" and "test" not in p.parts]
-    tst = [p for p in changed if p.suffix == ".py" and "test" in p.parts]
+    src = [p for p in changed if p.suffix == ".py" and not _is_test(p)]
+    tst = [p for p in changed if p.suffix == ".py" and _is_test(p)]
     if src and not tst:
         report.add("warn", "no_test",
                    f"改了 {len(src)} 个源文件但没改任何测试",
                    fix="补测试，或在交付里写「为何不需要」")
+
+
+def _is_test(path: Path) -> bool:
+    """True for a test file: under ``tests/``, or named ``test_*``.
+
+    ``"test" in p.parts`` was always true, because ``Path.parts`` holds the
+    **filename** as its last element and every file here starts with ``test_``;
+    so a diff that added ``tests/test_x.py`` still reported "changed 9 source
+    files but no tests" (measured on #156). Which directory a file lives in is
+    the fact this check needs.
+    """
+    return "tests" in path.parts or path.name.startswith("test_")
 
 
 def check_privacy(report: Report) -> None:
