@@ -55,6 +55,10 @@ SOURCE_DIR = ROOT / "super_agent"
 FILE_ALARM = 750
 #: Google Python Style Guide §3.18.
 FUNC_ALARM = 40
+#: This repository's own target (``engine_incremental_architecture.md``). A target,
+#: not a wall -- ``worker.md`` §3.1.1. Judged on :func:`logic_lines`, so markup and
+#: other embedded documents do not count against a page module (user 2026-11-29).
+LOGIC_TARGET = 300
 
 #: How many lines an existing large file may grow before it is a failure.
 #: Not zero: an ordinary edit adds a few lines, and forbidding that forbids the
@@ -124,6 +128,86 @@ def code_lines(text: str) -> int:
                if line.strip() and not line.strip().startswith("#"))
 
 
+def _template_spans(text: str, tree) -> set[int]:
+    """Line numbers that are **entirely** inside a multi-line string constant.
+
+    This is the exemption's measurement (user ruling 2026-11-29). A workbench page
+    module is mostly HTML; ``workbench_ui_style.py`` is one CSS string and nothing
+    else. Counting those lines as logic says the file is 203 lines of code when it
+    holds one assignment, and the only way to satisfy such a count is to squash the
+    markup onto fewer lines -- which makes it worse, not smaller.
+
+    So markup and SQL and any other embedded document is *data*, not logic. The line
+    is drawn at the AST: a ``str`` constant that spans more than one line and is not
+    a module/class/function docstring. Single-line strings stay counted, because a
+    line that also runs code is a line someone has to read.
+
+    Only the lines the document *occupies by itself* are free. The opening line of
+    ``STYLE = \"\"\"`` also holds an assignment, and the closing ``\"\"\"`` may share a
+    line with code; both still count. That distinction is not cosmetic -- charging
+    the whole span lets a writer hide a statement inside a template's first line and
+    have it vanish from the count.
+
+    Why not a per-file exemption list? A list needs a person to decide each entry,
+    and the decision is exactly the judgement the rule is trying to remove. The AST
+    answers the same question mechanically, and the number can be re-derived by
+    anyone who runs the tool.
+    """
+    docstring_lines: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                 ast.AsyncFunctionDef)):
+            continue
+        body = node.body
+        if not body:
+            continue
+        first = body[0]
+        if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)):
+            docstring_lines.update(range(first.lineno, (first.end_lineno or first.lineno) + 1))
+    source = text.splitlines()
+    spans: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        end = node.end_lineno or node.lineno
+        if end <= node.lineno:
+            continue
+        for line in range(node.lineno, end + 1):
+            if line in docstring_lines:
+                continue
+            raw = source[line - 1] if line - 1 < len(source) else ""
+            if line == node.lineno and raw[:node.col_offset].strip():
+                continue          # code before the string opens: the line counts
+            if line == end and raw[node.end_col_offset:].strip():
+                continue          # code after the string closes: the line counts
+            spans.add(line)
+    return spans
+
+
+def logic_lines(text: str, tree) -> int:
+    """Lines that carry **behaviour**: no blanks, no ``#`` lines, no embedded documents.
+
+    ``code_lines`` answers "how much text is here"; this answers "how much of it
+    runs". The difference is the page modules: markup is a string constant, so it
+    is data. Two rules read different numbers on purpose --
+
+    * growth of ``code_lines`` still fails, because adding markup to a page is a
+      real change someone has to review;
+    * the 300-line target is judged on ``logic_lines``, because that is the count
+      a page module can actually satisfy.
+
+    A file that does not parse returns the ``code_lines`` count, so an unreadable
+    file never looks exempt.
+    """
+    if tree is None:
+        return code_lines(text)
+    skip = _template_spans(text, tree)
+    return sum(1 for number, line in enumerate(text.splitlines(), start=1)
+               if line.strip() and not line.strip().startswith("#")
+               and number not in skip)
+
+
 def _parse(path: Path):
     """The module AST, or ``None`` when it does not parse.
 
@@ -155,6 +239,7 @@ def scan_file(path: Path) -> dict:
         "path": path.name,
         "lines": len(text.splitlines()),
         "code_lines": code_lines(text),
+        "logic_lines": logic_lines(text, tree),
         "docstring": bool(ast.get_docstring(tree)),
         "functions": len(funcs),
         "long_functions": [f for f in funcs if f["lines"] > FUNC_ALARM],
@@ -165,6 +250,24 @@ def scan(root: Path = SOURCE_DIR) -> list[dict]:
     if not root.is_dir():
         return []
     return [scan_file(p) for p in sorted(root.glob("*.py"))]
+
+
+def over_target(rows: list[dict]) -> list[dict]:
+    """Files over the repository's own 300-line target, judged on logic lines.
+
+    **Reported, never failed.** ``worker.md`` §3.1.1 calls 300 a target and not a
+    wall, so the exit code must not turn it into one -- a check that blocks every
+    page module gets switched off, and then nothing is measured at all. What QA
+    needs is the number and the file, so the delivery can say why it could not be
+    split; that is what this returns.
+
+    The count is :func:`logic_lines`, not physical and not ``code_lines``: a page
+    module is mostly one HTML string, and charging it for its own markup leaves
+    only two ways to comply, deleting markup or squashing it onto fewer lines.
+    Neither makes the file smaller in any sense a reader cares about.
+    """
+    return [row for row in rows
+            if "error" not in row and row.get("logic_lines", 0) > LOGIC_TARGET]
 
 
 def over_budget(rows: list[dict]) -> list[dict]:
@@ -263,7 +366,7 @@ def render(rows: list[dict], as_json: bool = False) -> str:
         cleaned = [d for d in debt if d["cleaned"]]
         lines.append("")
         lines.append(f"历史超线（{len(debt)}）— 不判失败；改它时目标是净降:")
-        lines.append(f"  {'物理':>6s} {'代码':>6s}  {'文件':22s} {'基线':>5s}  变化")
+        lines.append(f"  {'物理':>6s} {'代码':>6s} {'逻辑':>6s}  {'文件':22s} {'基线':>5s}  变化")
         for row in sorted(debt, key=lambda d: d["lines"], reverse=True):
             mark = f"净降 {-row['delta']}" if row["cleaned"] else (
                 f"+{row['delta']}" if row["delta"] else "未变")
@@ -288,6 +391,13 @@ def render(rows: list[dict], as_json: bool = False) -> str:
     lines.append("")
     lines.append(f"缺模块 docstring: {len(missing)} 个"
                  + (f" {missing}" if missing else ""))
+    over_line = over_target(rows)
+    lines.append("")
+    lines.append(f"超 {LOGIC_TARGET} 逻辑行（{len(over_line)}）— 目标，不是硬墙；"
+                 f"超线须给 理由：＋已试：")
+    for row in sorted(over_line, key=lambda r: r["logic_lines"], reverse=True):
+        lines.append(f"  {row['logic_lines']:6d} 逻辑 / {row['code_lines']:5d} 代码 /"
+                     f" {row['lines']:5d} 物理  {row['path']}")
     if errors:
         lines.append("")
         lines.append(f"读不到（{len(errors)}）:")
@@ -301,6 +411,8 @@ def main(argv: list[str] | None = None, root: Path = SOURCE_DIR) -> int:
     parser.add_argument("--files", action="store_true", help="只列超预算文件")
     parser.add_argument("--docstrings", action="store_true", help="只列缺 docstring 的文件")
     parser.add_argument("--json", action="store_true", help="机器可读输出")
+    parser.add_argument("--target", action="store_true",
+                        help=f"只列超 {LOGIC_TARGET} 逻辑行的文件（报告，不判失败）")
     args = parser.parse_args(argv)
 
     rows = scan(root)
@@ -319,6 +431,13 @@ def main(argv: list[str] | None = None, root: Path = SOURCE_DIR) -> int:
         for name in missing:
             print(name)
         return 0 if not missing else 1
+    if args.target:
+        # Reported, not failed: the 300 target is a target (worker.md §3.1.1).
+        over = over_target(rows)
+        for row in over:
+            print(f"{row['logic_lines']:6d} 逻辑 / {row['code_lines']:5d} 代码 /"
+                  f" {row['lines']:5d} 物理  {row['path']}")
+        return 0
 
     print(render(rows, as_json=args.json))
     if any("error" in r for r in rows):

@@ -124,6 +124,7 @@ python tools/module_size.py --docstrings
 | 项 | 阈值 | 出处 |
 |---|---|---|
 | 单文件行数 | 300 行（本仓目标，见 `engine_incremental_architecture.md`）；750 行是行业告警线 | SonarQube S104 默认 750；本仓取更严的 300 |
+| 单文件行数（判据） | 判 **「逻辑行」**：多行字符串里的 HTML／CSS／SQL 算数据不算逻辑（用户 2026-11-29 令） | `tools/module_size.py` 的 `logic_lines` 列；`--target` 列出超线文件 |
 | 函数行数 | 40 行 | Google Style Guide §3.18「If a function exceeds about 40 lines, think about whether it can be broken up」 |
 | 模块 docstring | 必须有 | Google Style Guide §3.8.2 |
 

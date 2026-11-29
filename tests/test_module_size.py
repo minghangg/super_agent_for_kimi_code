@@ -20,6 +20,7 @@ Run: ``python -m pytest tests/test_module_size.py -q``
 from __future__ import annotations
 
 import importlib.util
+import ast
 import io
 import contextlib
 import tempfile
@@ -207,6 +208,67 @@ class CodeLines(unittest.TestCase):
     def test_every_code_baseline_has_a_physical_baseline(self):
         """Two tables must cover the same files, or one column silently skips."""
         self.assertEqual(set(ms.CODE_BASELINE), set(ms.BASELINE))
+
+
+class LogicLines(unittest.TestCase):
+    """Markup is data, not logic (user ruling 2026-11-29).
+
+    The counter-example that forced this column: ``workbench_ui_style.py`` is one
+    CSS string and nothing else. ``code_lines`` calls it 203 lines of code, and the
+    only ways to satisfy that count are deleting the stylesheet or squashing it
+    onto fewer lines -- both make the file worse. The page modules have the same
+    shape at a smaller scale (287 physical, 187 logic for ``workbench_ui_page``).
+
+    Each test below is a way the measurement could be wrong rather than a happy
+    path: single-line strings must still count (a line that also runs code is a
+    line someone reads), docstrings must not be double-counted as templates, and
+    an unparsable file must never look exempt.
+    """
+
+    def test_a_multiline_string_constant_is_not_logic(self):
+        text = 'STYLE = """\n:root {\n  color: red;\n}\n"""\nx = 1\n'
+        tree = ast.parse(text)
+        self.assertEqual(ms.code_lines(text), 6)
+        self.assertEqual(ms.logic_lines(text, tree), 2)   # the assignment + x = 1
+
+    def test_a_single_line_string_still_counts(self):
+        # "x = 'a'" runs code on the line; it is not a document.
+        text = "x = 'a'\ny = 'b'\n"
+        self.assertEqual(ms.logic_lines(text, ast.parse(text)), 2)
+
+    def test_a_docstring_is_not_double_counted_as_a_template(self):
+        text = '"""Module doc.\n\nMore prose.\n"""\nx = 1\n'
+        tree = ast.parse(text)
+        # Both columns charge the docstring: it is content someone reads.
+        self.assertEqual(ms.code_lines(text), 4)
+        self.assertEqual(ms.logic_lines(text, tree), 4)
+
+    def test_an_unparsable_file_is_never_exempt(self):
+        text = "def broken(:\n  pass\n"
+        self.assertEqual(ms.logic_lines(text, None), ms.code_lines(text))
+
+    def test_the_stylesheet_module_reports_near_zero_logic(self):
+        """The real file, not a fixture: this is the case that started it."""
+        row = next(r for r in ms.scan() if r["path"] == "workbench_ui_style.py")
+        self.assertGreater(row["code_lines"], 100)
+        self.assertLess(row["logic_lines"], 20, row)
+
+    def test_over_target_is_reported_but_never_fails(self):
+        row = {"path": "x.py", "lines": 400, "code_lines": 400, "logic_lines": 400}
+        self.assertEqual([r["path"] for r in ms.over_target([row])], ["x.py"])
+        # The gate is over_budget; a target-only violation must not appear there.
+        self.assertEqual(ms.over_budget([row]), [])
+
+    def test_page_modules_are_under_the_target_after_the_exemption(self):
+        """A page module must be judged on what it runs, or it can never comply."""
+        rows = {r["path"]: r for r in ms.scan()}
+        for name in ("workbench_ui_page.py", "workbench_ui_projects_page.py"):
+            self.assertLessEqual(rows[name]["logic_lines"], ms.LOGIC_TARGET, name)
+
+    def test_every_row_carries_a_logic_count(self):
+        """A column missing on some rows would silently skip them in the report."""
+        for row in ms.scan():
+            self.assertIn("logic_lines", row, row.get("path"))
 
 
 if __name__ == "__main__":
