@@ -234,6 +234,7 @@ class ClaimsBlockTheMove(_Base):
         blocked = {row["path"]: row["reason"] for row in out["plan"]["blocked"]}
         self.assertIn("sidecar_unreadable", blocked.get("diag.py", ""))
 
+
     def test_an_unreadable_index_refuses_the_whole_scan(self):
         base = self.root()
         (base / "data" / "index.json").write_text("{not json", encoding="utf-8")
@@ -256,6 +257,110 @@ class ClaimsBlockTheMove(_Base):
         self.assertEqual(list((base / "archive").rglob("files")), [],
                          "被认领的文件仍被复制了")
 
+
+class TheClaimCarrierFollowsItsArtifact(_Base):
+    """QA 7248076194 P0: a sidecar is a claim, not independent evidence.
+
+    Reproduced there: ``live.md`` was refused for the claim inside
+    ``live.md.json``, while ``live.md.json`` — the claim itself — was archived
+    into the same batch. These three cases are the入口级 ones QA asked for, and
+    the third is the one that stops the fix from becoming "refuse every .json".
+    """
+
+    def _claim(self, base: Path, artifact: str, **extra) -> None:
+        target = base / "handoff" / artifact
+        workbench_archive_guard.sidecar_for(target).write_text(
+            json.dumps({"schema_version": 1, **extra}, ensure_ascii=False),
+            encoding="utf-8")
+
+    def _active(self, base: Path, aid="asg_live_1") -> None:
+        (base / "data" / "index.json").write_text(json.dumps({
+            "assignments": {aid: {"id": aid, "status": "working", "role": "worker"}},
+            "issues": {}}, ensure_ascii=False), encoding="utf-8")
+
+    def test_an_active_assignment_sidecar_is_not_archived_and_names_its_owner(self):
+        base = self.root()
+        self._active(base)
+        self._claim(base, "iss1.md", assignment_id="asg_live_1")
+        out = self.scan(base)
+        self.assertTrue(out["ok"], out["errors"])
+        archived = [row["path"] for row in out["plan"]["files"]]
+        self.assertNotIn("iss1.md", archived)
+        self.assertNotIn("iss1.md.json", archived, "承载 claim 的 sidecar 被归档了")
+        reasons = {row["path"]: row["reason"] for row in out["plan"]["blocked"]}
+        self.assertIn("active_assignment", reasons.get("iss1.md", ""))
+        self.assertIn("sidecar_of_blocked", reasons.get("iss1.md.json", ""))
+        self.assertIn("iss1.md", reasons["iss1.md.json"], "没点名它属于哪个 artifact")
+
+        applied = workbench_service.archive_apply(out)
+        self.assertTrue(applied["ok"], applied["errors"])
+        manifest = json.loads(
+            (Path(applied["evidence"]["batch"]) / "manifest.json").read_text(
+                encoding="utf-8"))
+        shipped = [row["path"] for row in manifest["files"]]
+        self.assertNotIn("iss1.md.json", shipped, "归档包里仍带着活动 claim")
+        self.assertIn("iss2.md", shipped, "未被 claim 的同级文件应照常归档")
+
+    def test_a_pinned_sidecar_is_not_archived(self):
+        base = self.root()
+        self._claim(base, "iss2.md", retention={"policy": "pinned", "pinned": True})
+        out = self.scan(base)
+        self.assertTrue(out["ok"], out["errors"])
+        archived = [row["path"] for row in out["plan"]["files"]]
+        self.assertNotIn("iss2.md.json", archived)
+        reasons = {row["path"]: row["reason"] for row in out["plan"]["blocked"]}
+        self.assertIn("pinned", reasons.get("iss2.md", ""))
+        self.assertIn("sidecar_of_blocked", reasons.get("iss2.md.json", ""))
+
+    def test_a_sidecar_of_a_sidecar_follows_the_same_chain(self):
+        # One step was not enough: ``x.json.json`` describes the sidecar, and
+        # archiving it beside a batch that refused ``x`` is the same
+        # contradiction one level deeper (measured before this case existed).
+        base = self.root()
+        self._active(base)
+        self._claim(base, "iss1.md", assignment_id="asg_live_1")
+        (base / "handoff" / "iss1.md.json.json").write_text(
+            json.dumps({"note": "meta of the sidecar"}), encoding="utf-8")
+        out = self.scan(base)
+        archived = [row["path"] for row in out["plan"]["files"]]
+        self.assertEqual([rel for rel in archived if rel.startswith("iss1.md")], [],
+                         "claim 链上仍有文件被归档")
+        reasons = {row["path"]: row["reason"] for row in out["plan"]["blocked"]}
+        self.assertIn("sidecar_of_blocked", reasons.get("iss1.md.json.json", ""))
+
+    def test_an_orphan_sidecar_carrying_a_live_claim_is_not_archived(self):
+        # No artifact to follow, so the chain is silent -- yet the file still
+        # says "asg_live_1 is working". Shipping that claim is the same defect
+        # QA named, one shape further out.
+        base = self.root()
+        self._active(base)
+        (base / "handoff" / "gone.md.json").write_text(
+            json.dumps({"assignment_id": "asg_live_1"}), encoding="utf-8")
+        out = self.scan(base)
+        archived = [row["path"] for row in out["plan"]["files"]]
+        self.assertNotIn("gone.md.json", archived, "孤儿 sidecar 的活 claim 被归档")
+        reasons = {row["path"]: row["reason"] for row in out["plan"]["blocked"]}
+        self.assertIn("self_claim", reasons.get("gone.md.json", ""))
+        self.assertIn("asg_live_1", reasons["gone.md.json"])
+
+    def test_a_sidecar_with_no_claim_still_archives(self):
+        # The fix must not degenerate into "refuse every .json": historical
+        # evidence would then be unarchivable for ever, which QA called worse
+        # than the gap. Two shapes of legitimate sidecar: a finished assignment's
+        # and an orphan whose artifact is not in the source at all.
+        base = self.root()
+        (base / "data" / "index.json").write_text(json.dumps({
+            "assignments": {"asg_done_1": {"status": "completed"}},
+            "issues": {}}, ensure_ascii=False), encoding="utf-8")
+        self._claim(base, "iss1.md", assignment_id="asg_done_1")
+        (base / "handoff" / "gone.md.json").write_text(
+            json.dumps({"assignment_id": "asg_long_gone"}), encoding="utf-8")
+        out = self.scan(base)
+        self.assertTrue(out["ok"], out["errors"])
+        archived = [row["path"] for row in out["plan"]["files"]]
+        self.assertIn("iss1.md.json", archived, "已完成 Assignment 的 sidecar 应可归档")
+        self.assertIn("gone.md.json", archived, "孤立 sidecar（artifact 不在）应可归档")
+        self.assertEqual(out["plan"]["blocked"], [])
 
 class AChangedFileStopsTheApply(_Base):
     """硬判据 3: 扫描后被改的文件不许移动。"""

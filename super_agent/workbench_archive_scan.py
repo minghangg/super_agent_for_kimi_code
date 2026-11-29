@@ -134,11 +134,13 @@ def scan(kind, *, root, source=None) -> dict:
     files: list[dict] = []
     blocked: list[dict] = []
     unclaimed = 0
+    present = {path for path in src_resolved.rglob("*") if path.is_file()}
     for path in sorted(src_resolved.rglob("*")):
         rel = path.relative_to(src_resolved).as_posix()
         if path.is_dir():
             continue
-        decision = _refusal(path, rel, src_resolved, active)
+        decision = (_refusal(path, rel, src_resolved, active)
+                    or workbench_archive_guard.inherited_reason(path, present, active))
         if decision:
             blocked.append({"path": rel, "reason": decision})
             continue

@@ -108,13 +108,25 @@ def block_reason(path, active: set[str]) -> str:
     sidecar = sidecar_for(path)
     if not sidecar.is_file():
         return ""
+    return claim_in_file(sidecar, active)
+
+
+def claim_in_file(path, active: set[str]) -> str:
+    """The claim the file **itself** holds, read as a sidecar; ``""`` when none.
+
+    Split out from :func:`block_reason` (QA 7248076194 follow-up): one caller asks
+    "does ``x``'s sidecar claim it", another asks "does this file, which *is* a
+    sidecar, carry a live claim of its own". Same document, same rules, and the
+    messages stay identical so a report never says two things about one claim.
+    """
+    name = Path(path).name
     try:
-        doc = json.loads(sidecar.read_text(encoding="utf-8"))
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         # Not "no claim": the unreadable file may be the one that says "pinned".
-        return f"sidecar_unreadable: {sidecar.name}（{type(exc).__name__}）"
+        return f"sidecar_unreadable: {name}（{type(exc).__name__}）"
     if not isinstance(doc, dict):
-        return f"sidecar_unreadable: {sidecar.name} 顶层不是 JSON 对象"
+        return f"sidecar_unreadable: {name} 顶层不是 JSON 对象"
     for key in ASSIGNMENT_KEYS:
         value = doc.get(key)
         if isinstance(value, str) and value:
@@ -123,16 +135,89 @@ def block_reason(path, active: set[str]) -> str:
             names = [str(item) for item in value if str(item or "").strip()]
         else:
             continue
-        claimed = sorted(name for name in names if name in active)
+        claimed = sorted(one for one in names if one in active)
         if claimed:
-            return f"active_assignment: {', '.join(claimed)}（{sidecar.name}）"
+            return f"active_assignment: {', '.join(claimed)}（{name}）"
     retention = doc.get("retention")
     if isinstance(retention, dict) and retention.get(PIN_KEY) is True:
-        return f"pinned: {sidecar.name} 的 retention.{PIN_KEY}=true"
+        return f"pinned: {name} 的 retention.{PIN_KEY}=true"
     if doc.get(PIN_KEY) is True:
-        return f"pinned: {sidecar.name} 的 {PIN_KEY}=true"
+        return f"pinned: {name} 的 {PIN_KEY}=true"
     return ""
 
 
+def sidecar_owner(path, present) -> Path | None:
+    """The artifact ``path`` describes, when ``path`` is itself a sidecar.
+
+    A sidecar is not independent evidence: it is the *claim* about another file.
+    Archiving it while the file it describes stayed behind puts a live claim
+    inside the archive for an artifact that never arrived — the exact
+    contradiction QA reproduced (cid 7248076194), where ``live.md.json`` said
+    ``asg_live_1`` was working while ``live.md`` was refused for that same claim.
+
+    ``present`` is the set of files the caller can see: an orphaned ``x.json``
+    whose artifact is not there describes nothing, so it is not a sidecar for this
+    purpose. Refusing every ``.json`` would make historical evidence
+    unarchivable, which is worse than the gap this closes.
+    """
+    if not is_sidecar_name(path):
+        return None
+    name = Path(path).name
+    owner = Path(path).with_name(name[:-len(SIDECAR_SUFFIX)])
+    return owner if owner in present else None
+
+
+def is_sidecar_name(path) -> bool:
+    """True when the **name** looks like a sidecar (ends with the suffix).
+
+    About the name, not the directory: whether it has a subject to follow is
+    :func:`sidecar_owner`'s question, and the two are asked separately because an
+    orphan is still a claim carrier for the purpose of its own content.
+    """
+    name = Path(path).name
+    return name.endswith(SIDECAR_SUFFIX) and name != SIDECAR_SUFFIX
+
+
+def inherited_reason(path, present, active) -> str:
+    """Why ``path`` is blocked because the artifact it describes is; ``""`` if not.
+
+    One rule: "a claim carrier follows its artifact". If the artifact is refused,
+    the sidecar that made the claim is refused with it — an archive must not hold
+    a claim whose subject was deliberately left out.
+
+    The walk goes **up the whole chain**, not one step: ``x.json.json`` describes
+    the sidecar of ``x``, and archiving it beside a batch that refused ``x`` is
+    the same contradiction one level deeper (measured). Each step strips one
+    suffix, so the chain is finite; ``seen`` is a belt-and-braces guard against a
+    pathological name that maps to itself.
+
+    The chain's answer wins over the file's own claim, because "this belongs to
+    ``x``, and ``x`` was refused" is the fact the operator acts on. The own-claim
+    check therefore only speaks for an orphan, where there is no chain at all.
+    """
+    seen: set[Path] = set()
+    current = Path(path)
+    while True:
+        owner = sidecar_owner(current, present)
+        if owner is None or owner in seen:
+            # An *orphan* sidecar has no subject to follow, but it can still
+            # carry a live claim of its own: shipping that into the archive is
+            # the same "claim without its subject" this rule forbids. An empty
+            # answer would be a silent pass at the one place that matters most.
+            if current == Path(path):
+                own = claim_in_file(path, active)
+                if own and not own.startswith("sidecar_unreadable"):
+                    return (f"self_claim: {path.name} 自身携带 claim（{own}），"
+                            "不随归档下架")
+            return ""
+        seen.add(owner)
+        claim = block_reason(owner, active)
+        if claim:
+            return (f"sidecar_of_blocked: {owner.name} 被拦（{claim}），"
+                    "它的 sidecar 随之下架")
+        current = owner
+
+
 __all__ = ["ASSIGNMENT_KEYS", "INDEX_REL", "PIN_KEY", "SIDECAR_SUFFIX",
-           "ClaimIndexUnreadable", "active_ids", "block_reason", "sidecar_for"]
+           "ClaimIndexUnreadable", "active_ids", "block_reason", "claim_in_file",
+           "inherited_reason", "is_sidecar_name", "sidecar_for", "sidecar_owner"]
