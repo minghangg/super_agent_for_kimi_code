@@ -25,12 +25,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import agent_config, allowlist
+from . import agent_config, agent_config_view, allowlist
 
 #: Files read to describe one deployment's projects. The overlay narrows the
 #: tracked table; it is not a second project list (:data:`allowlist.OVERLAY_FIELDS`).
 ALLOWLIST_NAME = "allowlist.json"
 OVERLAY_NAME = "allowlist.local.json"
+
+#: The two runtime roots the layout defines. Consulted only **after** the
+#: document's own declared root, and only inside the root being inspected.
+RUNTIME_ROOTS = ("data", "state")
 
 
 def document(cfg: Path) -> tuple[dict, str]:
@@ -46,6 +50,40 @@ def document(cfg: Path) -> tuple[dict, str]:
         return agent_config.peek(cfg), ""
     except (agent_config.AgentConfigError, OSError) as exc:
         return {}, f"{cfg.name} 读不出：{type(exc).__name__}: {exc}"
+
+
+def relative_to_root(raw, root) -> str:
+    """``raw`` relative to ``root`` when it sits inside it, else ``raw``.
+
+    One spelling for every path this page publishes: the root is the
+    deployment's identity, everything below it is not.
+    """
+    text = str(raw or "")
+    if not text or not str(root):
+        return text
+    try:
+        return Path(text).resolve().relative_to(Path(root).resolve()).as_posix()
+    except (ValueError, OSError):
+        return text
+
+
+def runtime_dirs(root, doc: dict, cfg) -> list[Path]:
+    """Directories a runtime file may live in, in the order the loader anchors.
+
+    The document's declared roots come first because a deployment on another
+    disk keeps its runtime there; ``data``/``state`` follow because that is the
+    layout. Both callers (the health snapshot and the assignment ledger) need
+    this order, so it has one implementation (#148).
+    """
+    values = agent_config_view.describe(agent_config, doc=doc, config_path=cfg,
+                                        root=root)
+    dirs: list[Path] = []
+    for raw in (values.get("engine_state_dir"), values.get("state_dir")):
+        text = str(raw or "")
+        if text and not text.startswith("("):
+            dirs.append(Path(text))
+    dirs.extend(Path(root) / name for name in RUNTIME_ROOTS)
+    return dirs
 
 
 def config_table(insp: dict) -> dict:
@@ -75,29 +113,59 @@ def config_table(insp: dict) -> dict:
         "warnings": list(insp.get("warnings") or []),
         "root": str(root),
         "fields": [[name, "" if value is None else str(value)] for name, value in rows],
-        "projects": projects(root),
+        "projects": projects(root, doc, Path(ev["config_path"])),
         "models": models(doc, problem),
         "document_problem": problem,
     }
 
 
-def projects(root) -> dict:
-    """``{ok, problem, rows}`` from the allowlist, read without touching it.
+def allowlist_path(root, doc: dict, cfg) -> Path:
+    """Where the project table lives: the document's declaration, else the root.
+
+    ``github.allowlist_file`` is the engine's own declaration
+    (:func:`super_agent.agent_config.allowlist_file`), and a deployment may put
+    the file outside the root — the live workbench does exactly that. Reading
+    ``<root>/allowlist.json`` unconditionally made the page show a different
+    project table from the one the engine enforces, which is the "two answers"
+    failure this service exists to prevent (#148 QA counterexample). The
+    fallback stays ``<root>/allowlist.json`` because that is the layout's floor
+    document, and it is where a workbench without the key keeps its table.
+    """
+    from . import config_paths as path_rules
+
+    github = (doc.get("github") or {}) if isinstance(doc, dict) else {}
+    # ``declared`` passes an absolute value through unchanged; a relative one is
+    # anchored at the **workbench root**, not the process working directory.
+    # ``agent_config.allowlist_file`` leaves a relative value to the caller, and
+    # for the engine that caller is a CLI whose cwd is the checkout — a page has
+    # no such cwd, and resolving against it would make one deployment answer two
+    # ways depending on where the server was started.
+    raw = path_rules.declared(github.get("allowlist_file"))
+    if not raw:
+        return Path(root) / ALLOWLIST_NAME
+    path = Path(raw)
+    return path if path.is_absolute() else Path(root) / path
+
+
+def projects(root, doc: dict | None = None, cfg=None) -> dict:
+    """``{ok, problem, path, rows}`` from the allowlist, read without touching it.
 
     ``allowlist.load`` is the obvious call and the wrong one here: its ``reload``
     refreshes ``<allowlist>.last-good``, so a GET would write. Merge and gate are
     pure, and they are the loader's own two functions.
     """
-    path = Path(root) / ALLOWLIST_NAME
+    path = (Path(root) / ALLOWLIST_NAME if doc is None
+            else allowlist_path(root, doc, cfg))
+    rel = relative_to_root(path, root)
     if not path.is_file():
-        return {"ok": False, "problem": f"{ALLOWLIST_NAME} 不存在", "rows": []}
+        return {"ok": False, "problem": f"{rel} 不存在", "rows": [], "path": rel}
     try:
         tracked = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        return {"ok": False, "rows": [],
-                "problem": f"{ALLOWLIST_NAME} 读不出：{type(exc).__name__}: {exc}"}
+        return {"ok": False, "rows": [], "path": rel,
+                "problem": f"{rel} 读不出：{type(exc).__name__}: {exc}"}
     if not isinstance(tracked, dict):
-        return {"ok": False, "problem": f"{ALLOWLIST_NAME} 顶层不是对象", "rows": []}
+        return {"ok": False, "path": rel, "problem": f"{rel} 顶层不是对象", "rows": []}
     overlay: dict = {}
     local = path.with_name(OVERLAY_NAME)
     if local.is_file():
@@ -111,7 +179,8 @@ def projects(root) -> dict:
     try:
         data = allowlist.validate(allowlist.merge_overlay(tracked, overlay))
     except (ValueError, allowlist.AllowlistError) as exc:
-        return {"ok": False, "problem": f"allowlist 校验未过：{exc}", "rows": []}
+        return {"ok": False, "path": rel,
+                "problem": f"allowlist 校验未过：{exc}", "rows": []}
     rows = []
     for name, entry in sorted((data.get("projects") or {}).items()):
         rows.append({
@@ -124,7 +193,7 @@ def projects(root) -> dict:
             "issues": len(entry.get("issues") or []),
             "actions": list(entry.get("actions") or []),
         })
-    return {"ok": True, "problem": "", "rows": rows}
+    return {"ok": True, "problem": "", "path": rel, "rows": rows}
 
 
 def models(doc: dict, doc_problem: str) -> dict:

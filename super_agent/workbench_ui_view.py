@@ -35,7 +35,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import (
-    agent_config_view,
     health,
     pidlock,
     timefmt,
@@ -44,9 +43,9 @@ from . import (
     workbench_ui_lists,
 )
 
-#: The two runtime roots the layout defines. Consulted only **after** the
-#: document's own declared root, and only inside the root being inspected.
-RUNTIME_ROOTS = ("data", "state")
+#: The two runtime roots the layout defines, re-exported from the module that
+#: owns the candidate order (:func:`workbench_ui_config.runtime_dirs`).
+RUNTIME_ROOTS = workbench_ui_config.RUNTIME_ROOTS
 
 #: 重设计 §8: a heartbeat older than five minutes is a stalled engine.
 HEARTBEAT_STALE_S = 300.0
@@ -80,14 +79,8 @@ def inspect_json(insp: dict) -> dict:
 
 
 def _relative(raw, root: Path) -> str:
-    """``raw`` relative to ``root`` when it sits inside it, else ``raw``."""
-    text = str(raw or "")
-    if not text or not str(root):
-        return text
-    try:
-        return str(Path(text).resolve().relative_to(root.resolve()))
-    except (ValueError, OSError):
-        return text
+    """Kept as a local name; the rule lives in :mod:`workbench_ui_config`."""
+    return workbench_ui_config.relative_to_root(raw, root)
 
 
 # -------------------------------------------------------------------- overview
@@ -113,7 +106,7 @@ def overview(insp: dict) -> dict:
         "config_exists": bool(ev.get("config_exists")),
         "dirs": dict(ev.get("dirs") or {}),
         "missing_dirs": [name for name, ok in (ev.get("dirs") or {}).items() if not ok],
-        "projects": workbench_ui_config.projects(root),
+        "projects": workbench_ui_config.projects(root, doc, cfg),
         "engine": engine(root, doc, cfg, problem),
         "backups": {"total": len(packages),
                     "rows": packages[:workbench_ui_lists.LIST_LIMIT]},
@@ -132,13 +125,8 @@ def credential(root: Path, ev: dict) -> dict:
     """
     token = dict(ev.get("token") or {})
     raw = str(token.get("file") or "")
-    rel = raw
-    if raw:
-        try:
-            rel = str(Path(raw).resolve().relative_to(Path(root).resolve()))
-        except (ValueError, OSError):
-            rel = raw
-    return {"env": str(token.get("env") or ""), "file": rel,
+    return {"env": str(token.get("env") or ""),
+            "file": workbench_ui_config.relative_to_root(raw, root),
             "env_present": bool(token.get("env_present")),
             "configured": bool(token.get("configured"))}
 
@@ -196,23 +184,11 @@ def engine(root: Path, doc: dict, cfg: Path, doc_problem: str) -> dict:
 def _health_path(root: Path, doc: dict, cfg: Path) -> Path | None:
     """The first candidate that holds a snapshot; ``None`` when none does.
 
-    Order: the document's declared runtime roots (``describe`` anchors them the
-    one way the loader does), then the two directories the layout defines. The
-    declared root comes first because a deployment on another disk keeps its
-    snapshot there, and a page that only looked under ``data/`` would call a
-    running engine "no snapshot".
+    The candidate order lives in :func:`workbench_ui_config.runtime_dirs`, which
+    the assignment ledger reads too: two spellings of "where does runtime live"
+    is how a page and a table end up describing different deployments.
     """
-    from . import agent_config
-
-    values = agent_config_view.describe(agent_config, doc=doc, config_path=cfg,
-                                        root=root)
-    candidates: list[Path] = []
-    for raw in (values.get("engine_state_dir"), values.get("state_dir")):
-        text = str(raw or "")
-        if text and not text.startswith("("):
-            candidates.append(Path(text))
-    candidates.extend(root / name for name in RUNTIME_ROOTS)
-    for directory in candidates:
+    for directory in workbench_ui_config.runtime_dirs(root, doc, cfg):
         path = directory / "health.json"
         if path.is_file():
             return path

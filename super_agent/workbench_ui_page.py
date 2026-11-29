@@ -63,6 +63,7 @@ _SHELL = """<!doctype html>
 
 _NAV = """<nav aria-label="页面">
 <a href="/"{cur_home}>总览</a>
+<a href="/projects"{cur_projects}>项目</a>
 <a href="/config"{cur_config}>配置（脱敏）</a>
 <a href="/backups"{cur_backups}>备份／归档</a>
 </nav>"""
@@ -71,6 +72,7 @@ _NAV = """<nav aria-label="页面">
 def _nav(here: str) -> str:
     return _NAV.format(
         cur_home=' aria-current="page"' if here == "home" else "",
+        cur_projects=' aria-current="page"' if here == "projects" else "",
         cur_config=' aria-current="page"' if here == "config" else "",
         cur_backups=' aria-current="page"' if here == "backups" else "")
 
@@ -81,8 +83,8 @@ def page(title: str, body: str, *, here: str = "") -> str:
                          nav=_nav(here), body=body)
 
 
-def _table(headers: list[str], rows: list[list[str]], *, caption: str,
-           empty: str) -> str:
+def table(headers: list[str], rows: list[list[str]], *, caption: str,
+          empty: str) -> str:
     """One data table. ``caption`` is its accessible name, never a visual title.
 
     The caption is required rather than optional because ``<table>`` without one
@@ -102,14 +104,14 @@ def _table(headers: list[str], rows: list[list[str]], *, caption: str,
             + "".join(body) + "</tbody></table>")
 
 
-def _kv(rows: list[tuple[str, str]]) -> str:
+def kv(rows: list[tuple[str, str]]) -> str:
     items = "".join(
         f"<dt>{html.escape(name)}</dt><dd>{html.escape(str(value))}</dd>"
         for name, value in rows)
     return f'<dl class="kv">{items}</dl>'
 
 
-def _warnings(lines: list[str], *, level: str = "WARN") -> str:
+def warnings(lines: list[str], *, level: str = "WARN") -> str:
     if not lines:
         return ""
     items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
@@ -142,17 +144,17 @@ def render_overview(view: dict) -> str:
         ("凭据来源", f'{view["credential"]["env"]} / {view["credential"]["file"]}'
                    f'（{"已配置" if view["credential"]["configured"] else "未配置"}）'),
     ]
-    body = [_warnings(view.get("warnings") or [])]
+    body = [warnings(view.get("warnings") or [])]
     if view.get("missing_dirs"):
-        body.append(_warnings([f"缺目录 {name}/" for name in view["missing_dirs"]],
+        body.append(warnings([f"缺目录 {name}/" for name in view["missing_dirs"]],
                               level="缺目录"))
-    body.append(_kv(rows))
+    body.append(kv(rows))
     projects = view["projects"]
     body.append("<h2>项目</h2>")
-    body.append(_project_table(projects))
+    body.append(_projecttable(projects))
     backups = view["backups"]
     body.append("<h2>最近备份</h2>")
-    body.append(_table(
+    body.append(table(
         ["包", "时间", "方式", "文件", "字节", "清单"],
         [[html.escape(row["name"]), html.escape(row["created_at"]),
           html.escape(row["mode"]), str(row["files"]), str(row["bytes"]),
@@ -166,7 +168,7 @@ def render_overview(view: dict) -> str:
     return page("总览", "".join(body), here="home")
 
 
-def _project_table(projects: dict) -> str:
+def _projecttable(projects: dict) -> str:
     if not projects.get("ok"):
         return f'<p class="empty">{html.escape(projects.get("problem") or "")}</p>'
     rows = [[html.escape(row["name"]), html.escape(row["repo"]),
@@ -175,7 +177,7 @@ def _project_table(projects: dict) -> str:
             for row in projects["rows"]]
     note = ('<p class="hint">部署开关（enabled）由 M5 的 launcher 决定；'
             '本页只读列出 allowlist 已有字段，不发明开关。</p>')
-    return _table(["项目", "repo", "mode", "creation_mode", "at_mode", "issues"],
+    return table(["项目", "repo", "mode", "creation_mode", "at_mode", "issues"],
                   rows, caption="项目清单", empty="allowlist 里没有项目") + note
 
 
@@ -183,22 +185,22 @@ def _project_table(projects: dict) -> str:
 def render_config(view: dict) -> str:
     if not view.get("ok"):
         return page("配置（脱敏）", _refusal(view), here="config")
-    body = [_warnings(view.get("warnings") or [])]
+    body = [warnings(view.get("warnings") or [])]
     if view.get("document_problem"):
-        body.append(_warnings([view["document_problem"]], level="配置"))
+        body.append(warnings([view["document_problem"]], level="配置"))
     body.append("<h2>声明项</h2>")
-    body.append(_kv([(name, value or "(未配置)") for name, value in view["fields"]]))
+    body.append(kv([(name, value or "(未配置)") for name, value in view["fields"]]))
     body.append('<p class="hint">路径一律相对工作台根；token 只显示来源，不显示值。</p>')
     body.append("<h2>项目</h2>")
-    body.append(_project_table(view["projects"]))
+    body.append(_projecttable(view["projects"]))
     models = view["models"]
     body.append("<h2>模型表</h2>")
-    body.append(_kv([("声明文件", models["declared"] or "(未配置，用内置)")]))
+    body.append(kv([("声明文件", models["declared"] or "(未配置，用内置)")]))
     rows = [[html.escape(row["model"]), html.escape(row["effort"])]
             for row in (models["rotation"] or models["builtin"])]
     source = "文件 rotation" if models["rotation"] else "内置 rotation"
     body.append(f'<p class="hint">来源：{source}</p>')
-    body.append(_table(["model", "effort"], rows, caption="模型档位",
+    body.append(table(["model", "effort"], rows, caption="模型档位",
                        empty="没有模型档位"))
     if models["profiles"]:
         body.append('<p class="hint">已定义档位：'
@@ -210,7 +212,7 @@ def render_config(view: dict) -> str:
 def render_backups(view: dict) -> str:
     if not view.get("ok"):
         return page("备份／归档", _refusal(view), here="backups")
-    body = [_warnings(view.get("warnings") or [])]
+    body = [warnings(view.get("warnings") or [])]
     body.append(f'<p class="hint">目录：{html.escape(view["backups_dir"])}</p>')
     body.append("<h2>备份包</h2>")
     rows = []
@@ -220,19 +222,19 @@ def render_backups(view: dict) -> str:
         rows.append([html.escape(row["name"]), html.escape(row["created_at"]),
                      html.escape(row["mode"]), str(row["files"]),
                      str(row["bytes"]), verify])
-    body.append(_table(["包", "时间", "方式", "文件", "字节", "操作"], rows,
+    body.append(table(["包", "时间", "方式", "文件", "字节", "操作"], rows,
                        caption="备份包", empty="还没有备份包"))
     archive = view["archive"]
     body.append("<h2>归档批次</h2>")
     if archive.get("problem"):
-        body.append(_warnings([archive["problem"]], level="归档索引"))
+        body.append(warnings([archive["problem"]], level="归档索引"))
     rows = [[html.escape(str(row.get("archive_id") or "")),
              html.escape(str(row.get("kind") or "")),
              str(row.get("files")), str(row.get("bytes")),
              html.escape(str(row.get("created_at") or "")),
              html.escape((row.get("retention") or {}).get("policy") or "")]
             for row in archive["batches"]]
-    body.append(_table(["archive_id", "kind", "文件", "字节", "时间", "保留策略"],
+    body.append(table(["archive_id", "kind", "文件", "字节", "时间", "保留策略"],
                        rows, caption="归档批次", empty="还没有归档批次"))
     body.append('<p class="hint">校验是只读调用：读 manifest 并重算 hash，不修改包。</p>')
     return page("备份／归档", "".join(body), here="backups")
@@ -274,11 +276,12 @@ def render_not_found(paths: list[str]) -> str:
 
 def _refusal(view: dict) -> str:
     errors = list(view.get("errors") or []) or ["没有可显示的配置"]
-    body = [_warnings(errors, level="未能读取")]
+    body = [warnings(errors, level="未能读取")]
     body.append('<p class="hint">修正后重启本服务；也可以先用 '
                 '<code>python -m super_agent.cli inspect</code> 在同一台机器上核对。</p>')
     return "".join(body)
 
 
-__all__ = ["VERDICTS", "page", "render_backups", "render_config", "render_not_found",
-           "render_overview", "render_token_form"]
+__all__ = ["VERDICTS", "kv", "page", "render_backups", "render_config",
+           "render_not_found", "render_overview", "render_token_form", "table",
+           "warnings"]

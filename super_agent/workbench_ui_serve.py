@@ -38,6 +38,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import workbench_ui_drain as drain_mod
 from . import workbench_ui_page as page_mod
+from . import workbench_ui_projects as projects_mod
+from . import workbench_ui_projects_page as projects_page
 from . import workbench_ui_view as view_mod
 from .launcher_parts.readapi import LOOPBACK_HOSTS, host_allowed
 
@@ -50,14 +52,18 @@ PORT = 0
 #: The cookie that carries the token after the first visit.
 COOKIE = "safkc_wb_ui"
 
-#: JSON routes, page routes, and the one pattern-shaped route.
-PAGES = {"/": "home", "/config": "config", "/backups": "backups"}
+#: JSON routes, page routes, and the one pattern-shaped route. ``/projects`` and
+#: ``/projects/<name>`` are the #148 project view; the detail name is resolved
+#: against the allowlist's projects, never joined into a path.
+PAGES = {"/": "home", "/projects": "projects", "/config": "config",
+         "/backups": "backups"}
 JSONS = {"/api/inspect.json", "/api/overview.json", "/api/config.json",
-         "/api/backups.json"}
+         "/api/backups.json", "/api/projects.json"}
 
 #: Route names published by the 404 body, so a wrong URL is self-explanatory.
-ROUTES = ("/", "/config", "/backups", "/api/inspect.json", "/api/overview.json",
-          "/api/config.json", "/api/backups.json",
+ROUTES = ("/", "/projects", "/projects/<项目短名>", "/config", "/backups",
+          "/api/inspect.json", "/api/overview.json", "/api/config.json",
+          "/api/backups.json", "/api/projects.json",
           "/api/backups/<包名>/verify.json")
 
 #: Largest request body a refused verb will drain before answering 405. A cap
@@ -170,6 +176,15 @@ class _Handler(BaseHTTPRequestHandler):
         if path in JSONS:
             self._json(200, self._payload(path))
             return
+        name = _project_name(path)
+        if name is not None:
+            view = projects_mod.detail(self.server.inspection(), name)
+            # An unknown project name is a wrong URL (404); a failed *read* is
+            # the page's job to explain and keeps 200, like the other pages.
+            code = 404 if view.get("code") == "project_unknown" else 200
+            self._html(code, projects_page.render_project(view, name),
+                       extra=self._cookie_header())
+            return
         name = _verify_name(path)
         if name is not None:
             self._json(200, view_mod.verify_package(self.server.inspection(), name))
@@ -192,6 +207,8 @@ class _Handler(BaseHTTPRequestHandler):
         insp = self.server.inspection()
         if name == "home":
             return page_mod.render_overview(view_mod.overview(insp))
+        if name == "projects":
+            return projects_page.render_projects(projects_mod.projects(insp))
         if name == "config":
             return page_mod.render_config(view_mod.config_table(insp))
         return page_mod.render_backups(view_mod.backups(insp))
@@ -202,6 +219,8 @@ class _Handler(BaseHTTPRequestHandler):
             return view_mod.inspect_json(insp)
         if path == "/api/overview.json":
             return view_mod.overview(insp)
+        if path == "/api/projects.json":
+            return projects_mod.projects(insp)
         if path == "/api/config.json":
             return view_mod.config_table(insp)
         return view_mod.backups(insp)
@@ -222,6 +241,25 @@ class _Handler(BaseHTTPRequestHandler):
     do_PUT = _read_only
     do_DELETE = _read_only
     do_PATCH = _read_only
+
+
+def _project_name(path: str) -> str | None:
+    """``/projects/<name>`` -> ``<name>``; ``None`` for anything else.
+
+    The name is a **lookup key**, not a path: the caller resolves it against the
+    allowlist's project table and answers 404 when it is absent, so a crafted
+    segment never becomes a filename. The shape check here only rejects the
+    forms that cannot be a project key at all.
+    """
+    parts = [part for part in path.split("/") if part]
+    if len(parts) != 2 or parts[0] != "projects":
+        return None
+    name = unquote(parts[1])
+    if not name or name in (".", "..") or name.startswith("."):
+        return None
+    if "/" in name or "\\" in name or ":" in name:
+        return None
+    return name
 
 
 def _verify_name(path: str) -> str | None:

@@ -19,6 +19,7 @@ STYLE = """
   --ui-rule:       rgba(29, 36, 51, .12);
   --ui-accent:     #2f54eb;
   --ui-warn:       #8a4b00;
+  --ui-bad:        #a8071a;
 
   --ui-radius:     10px;
   --ui-space-1:    4px;
@@ -39,6 +40,7 @@ STYLE = """
     --ui-rule:       rgba(232, 230, 227, .16);
     --ui-accent:     #7b93ff;
     --ui-warn:       #ffc477;
+    --ui-bad:        #ff7875;
   }
 }
 * { box-sizing: border-box; }
@@ -149,6 +151,20 @@ section.notices {
 }
 section.notices h2 { margin: 0 0 var(--ui-space-2); font-size: 14px; color: var(--ui-warn); }
 section.notices ul { margin: 0; padding-left: var(--ui-space-5); }
+/* A refused read (#148): "could not read" must not look like "read, and it was
+   empty". Same shape as .notices, different colour and a role="alert" in the
+   markup, so the difference survives a monochrome print and a screen reader. */
+section.error {
+  margin: var(--ui-space-3) 0;
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 2px solid var(--ui-bad);
+  border-radius: var(--ui-radius);
+  background: var(--ui-surface);
+}
+section.error h2 { margin: 0 0 var(--ui-space-2); font-size: 14px; color: var(--ui-bad); }
+section.error ul { margin: 0; padding-left: var(--ui-space-5); }
+section.error p { margin: var(--ui-space-2) 0 0; color: var(--ui-ink); }
+td.none { color: var(--ui-muted); font-style: italic; }
 .hint, .empty { color: var(--ui-muted); font-size: 13px; }
 .empty { padding: var(--ui-space-3); border: 1px dashed var(--ui-rule); border-radius: var(--ui-radius); }
 form.token {

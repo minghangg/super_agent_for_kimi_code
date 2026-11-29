@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from . import workbench_ui_projects as projects_mod
 from . import workbench_ui_serve as serve_mod
 from . import workbench_ui_view as view_mod
 
@@ -58,6 +59,13 @@ def main(argv=None) -> int:
               f"engine={out['engine'].get('verdict')} "
               f"projects={len(out['projects'].get('rows') or [])} "
               f"backups={out['backups']['total']}")
+        summary = projects_mod.projects(view_mod.inspect(root))
+        ledger = summary.get("ledger") or {}
+        print(f"workbench_ui: assignments="
+              f"{ledger.get('total') if ledger.get('ok') else '未知'}"
+              f"（{ledger.get('path') or '无台账'}）"
+              f" 在飞={sum(row['in_flight'] or 0 for row in summary.get('projects') or [])}",
+              flush=True)
         for warn in out.get("warnings") or []:
             print(f"WARN {warn}", file=sys.stderr)
         return 0
