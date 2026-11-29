@@ -187,7 +187,7 @@ grep -c '"type": "run.started"' D:/my_workbench/data/events.jsonl   # 累计跑�
 python -m super_agent.launcher status                               # last_loop_at = 最近一轮完成时间
 ```
 
-`status` 打的是锁与健康快照（`last_loop_at`、`phase`、`code_commit`），`--state-dir` 是**全局选项**，要写在 `status` 前面：`python -m super_agent.launcher --state-dir <state_dir> status`（写在后面会被 argparse 拒掉）。第三个观测点是 readapi 的 `/healthz`（默认 `58732`，`--config` 里 `readapi.port` 可改）——**不是页面端口**：页面（`58733`）只服务 `/`、`/deployment`、`/projects`、`/config`、`/backups` 和 `/api/*.json`，没有 `/healthz`。它给各条腿的 `running`／`last_error`，但没有轮次字段；轮次仍然只能从 `events.jsonl` 或 `health.json` 的 `last_loop_at` 读。
+`status` 打的是锁与健康快照（`last_loop_at`、`phase`、`code_commit`），`--state-dir` 是**全局选项**，要写在 `status` 前面：`python -m super_agent.launcher --state-dir <state_dir> status`（写在后面会被 argparse 拒掉）。第三个观测点是 readapi 的 `/healthz`（默认 `58732`，`--config` 里 `readapi.port` 可改）——**不是页面端口**：页面（`58733`）只服务 `/`、`/deployment`、`/projects`、`/config`、`/backups` 和 `/api/*.json`，没有 `/healthz`（不带 token 时任何路径都先回 401，带上才看得出 404）。它给各条腿的 `running`／`last_error`，但没有轮次字段；轮次仍然只能从 `events.jsonl` 或 `health.json` 的 `last_loop_at` 读。
 
 用 `launcher run` 而不是 `cli run` 的区别只有一处，但正是这一步要的：**launcher 把本地页面当作一条腿一起起**。地址不在标准输出里，而写在 `<state_dir>/workbench_ui.url`：
 
