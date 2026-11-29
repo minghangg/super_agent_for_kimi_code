@@ -85,6 +85,7 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
                  enable_at: bool | None = None,
                  enable_reporter: bool | None = None,
                  enable_readapi: bool | None = None,
+                 enable_workbench_ui: bool | None = None,
                  at_transport=None, supervisor: str | None = None
                  ) -> runner_mod.Runner:
     """Assemble the component set. Tests pass ``engine`` / ``wss_service``.
@@ -107,7 +108,9 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
     * ``at`` needs a port; a bind failure must be a visible row, not a traceback
       that takes the host down;
     * ``reporter`` writes a page into the state dir, which is always possible;
-    * ``readapi`` binds loopback, and a port already held is a refusal to report.
+    * ``readapi`` binds loopback, and a port already held is a refusal to report;
+    * ``workbench_ui`` is the resident page (#156): off only when configured
+      ``off``, and a held port is likewise a row naming the port.
 
     ``supervisor`` is the rescue override ``decide_watch`` takes (ISS-136 §三). It
     is threaded here rather than read from the config so ``launcher run
@@ -145,6 +148,7 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
         row.health.last_error = reason
 
     from .launcher_parts import host as host_parts
+    from .launcher_parts import workbench_leg
 
     host_parts.register_c2(cfg, store, rn, runner_mod=runner_mod, bus=bus,
                            interval=interval, budget=budget,
@@ -157,6 +161,9 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
     host_parts.register_readapi(cfg, store, rn, runner_mod=runner_mod,
                                 budget=budget, enable=enable_readapi,
                                 get_health=rn.health, keep=keep)
+    workbench_leg.register_workbench_ui(cfg, store, rn, runner_mod=runner_mod,
+                                        budget=budget, enable=enable_workbench_ui,
+                                        keep=keep)
     return rn
 
 

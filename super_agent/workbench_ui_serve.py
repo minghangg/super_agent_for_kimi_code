@@ -25,14 +25,18 @@ criterion from the裁决 rather than a preference:
   ``<name>`` against the packages the listing already found; a name that is not
   in that list is 404, so the path is never built from raw input.
 
-This module is not started by anything: ``python -m super_agent.workbench_ui``
-is the only entry, it is not in autostart, and it is not a launcher component
-(裁决: 默认不常驻).
+This module is not started by hand only: ``python -m super_agent.workbench_ui``
+is the manual entry, and the launcher registers :func:`make_server` as one of its
+legs (#156) on a fixed configurable port. Both paths bind through the same
+function; the manual one keeps ``PORT = 0`` and refuses a fixed port, because a
+person at the terminal reads the printed URL. See
+:mod:`super_agent.launcher_parts.workbench_leg` for the resident side.
 """
 from __future__ import annotations
 
 import json
 import secrets
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -98,13 +102,31 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
 
-    def __init__(self, address, *, token: str, inspect=None) -> None:
+    def __init__(self, address, *, token: str, inspect=None, log_error=None) -> None:
         self.token = str(token or "")
         self._inspect = inspect or view_mod.inspect
+        #: How a failed request is reported, or ``None`` for the stdlib default
+        #: (a traceback on stderr). The launcher passes a recorder so a page
+        #: failure lands in ``events.jsonl`` instead of vanishing with a thread.
+        self._log_error = log_error
         super().__init__(address, _Handler)
 
     def inspection(self) -> dict:
         return self._inspect()
+
+    def handle_error(self, request, client_address) -> None:
+        """A handler that raised is recorded, and **the server keeps serving**.
+
+        ``socketserver`` calls this from the request thread and then forgets the
+        request, so the serving loop survives either way. What changes here is
+        that the failure is no longer only a stderr traceback nobody reads: the
+        injected recorder writes it to the engine's own event stream (#156 判据 10).
+        """
+        if self._log_error is None:
+            return super().handle_error(request, client_address)
+        exc = sys.exc_info()[1]
+        self._log_error(type(exc).__name__ if exc else "HandlerError",
+                        str(exc) if exc else "no exception in flight")
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -294,23 +316,40 @@ def _verify_name(path: str) -> str | None:
 
 
 def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
-                inspect=None):
+                inspect=None, allow_fixed_port: bool = False, log_error=None):
     """Bind loopback now; return ``(server, token)``. The token is new unless given.
 
     ``host`` must be one of :data:`LOOPBACK_HOSTS` — the caller may name one
     loopback address, never a public one. The check is the same constant the Host
     guard uses, so "which addresses count as loopback" has one answer here too.
+
+    ``allow_fixed_port`` is the **opt-in** for the resident launcher leg (#156).
+    The manual path keeps the 裁决's rule — ``port`` is ``0`` and a fixed one is
+    refused — because a page started by hand has a human in front of the terminal
+    who can read the printed URL. Nobody reads the launcher's stdout, so a random
+    port there means the address is lost; that path asks for a fixed port
+    explicitly and gets one. A launcher that does not pass the flag cannot bind
+    anywhere but ``0``, which keeps one answer per entry point.
+
+    ``log_error`` is forwarded to :class:`_Server` so a handler failure is
+    recorded where the caller can see it instead of only on stderr.
     """
     if host not in LOOPBACK_HOSTS:
         raise ValueError(f"只允许 loopback 地址，实际 {host!r}")
-    if int(port) != PORT:
-        # 裁决 M3 判据 2: the port may not be fixed, so a scanner cannot learn
-        # where this service listens and probe it later. Enforced here as well
-        # as in the CLI because this is the function a caller reaches directly.
-        raise ValueError(
-            f"端口不可固定：只接受 {PORT}（由系统分配），实际 {port}")
+    port = int(port)
+    if not allow_fixed_port:
+        if port != PORT:
+            # 裁决 M3 判据 2, manual path only: the port may not be fixed, so a
+            # scanner cannot learn where this service listens and probe it later.
+            # Enforced here as well as in the CLI because this is the function a
+            # caller reaches directly.
+            raise ValueError(
+                f"端口不可固定：只接受 {PORT}（由系统分配），实际 {port}")
+    elif not 0 <= port < 65536:
+        raise ValueError(f"端口越界（0-65535）：{port}")
     chosen = secrets.token_urlsafe(18) if token is None else token
-    server = _Server((host, int(port)), token=chosen, inspect=inspect)
+    server = _Server((host, port), token=chosen, inspect=inspect,
+                     log_error=log_error)
     return server, chosen
 
 

@@ -692,10 +692,22 @@ class TestDependencies(unittest.TestCase):
                 root = target.split(".")[0]
                 self.assertNotIn(root, self.TEMPTING, f"{name}: {stripped}")
 
-    def test_the_page_is_not_started_by_autostart_or_the_launcher(self):
-        for name in ("autostart.py", "launcher.py"):
-            text = (ROOT / "super_agent" / name).read_text(encoding="utf-8")
-            self.assertNotIn("workbench_ui", text, f"{name} 不该启动这个页面")
+    def test_the_page_is_started_by_the_launcher_and_not_by_autostart(self):
+        """#156 replaced the M3 裁决 (cid 7248269554) on 2026-11-29.
+
+        The old criterion was "no autostart entry, no launcher component": the
+        page started by hand or not at all. The user's ruling is「工作台页面服务，
+        默认常驻，可以选择关闭」, so ``launcher.py`` must carry the leg. What
+        survives from the old rule is the other half — autostart stays out of it,
+        because a scheduled task is a second owner of the same port, and the
+        launcher is the one place this deployment starts things.
+        """
+        launcher = (ROOT / "super_agent" / "launcher.py").read_text(encoding="utf-8")
+        self.assertIn("register_workbench_ui", launcher,
+                      "launcher 必须注册工作台页面腿（#156 判据 9：默认常驻）")
+        autostart = (ROOT / "super_agent" / "autostart.py").read_text(encoding="utf-8")
+        self.assertNotIn("workbench_ui", autostart,
+                         "autostart 不该启动这个页面：端口只许一个主人")
 
 
 if __name__ == "__main__":

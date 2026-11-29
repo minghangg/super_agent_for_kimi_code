@@ -7,9 +7,12 @@ The service (:mod:`super_agent.workbench_ui_serve`) and the view
 that knows how the process starts. It exists separately because everything else
 must be importable and testable without binding a port.
 
-It is **not** a resident capability: no autostart entry, no launcher component, no
-scheduled task. The裁决 (cid 7248269554) says the page is started by hand, and a
-service that starts itself is a service nobody remembers is listening.
+It **is** a resident capability now (#156): the launcher starts it as one of its
+legs, on a fixed configurable port, and stops it with the engine. The old M3
+裁决 (cid 7248269554, "started by hand, never resident") was replaced by the user
+on 2026-11-29 —「工作台页面服务，默认常驻，可以选择关闭」. This module stays the
+manual entry point; both paths share ``make_server``, and this one still refuses
+a fixed port because a person at the terminal reads the URL it prints.
 
 Root resolution follows the one chain in :mod:`super_agent.workbench_root`: an
 explicit ``--root``, then ``$SAFKC_WORKBENCH``, then the evidence-only reverse

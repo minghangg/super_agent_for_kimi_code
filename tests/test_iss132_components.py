@@ -522,10 +522,12 @@ class TestLauncherWiring(Base):
                                      enable_readapi=False, keep={}, **kwargs)
 
     def test_every_leg_off_still_builds(self):
-        rn = self.build()
+        rn = self.build(enable_workbench_ui=False)
         self.assertEqual(rn.names(),
-                         ["engine", "wss", "decide_watch", "at", "reporter", "readapi"])
-        for name in ("wss", "decide_watch", "at", "reporter", "readapi"):
+                         ["engine", "wss", "decide_watch", "at", "reporter",
+                          "readapi", "workbench_ui"])
+        for name in ("wss", "decide_watch", "at", "reporter", "readapi",
+                     "workbench_ui"):
             self.assertFalse(rn.component(name).enabled, name)
             self.assertTrue(rn.component(name).health.last_error, name)
 
