@@ -26,18 +26,18 @@ module does not have.
 """
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import brief_contract as _contract
 from . import timefmt
 
-PRIORITY_SKELETON = -1
-PRIORITY_USER = 0
-PRIORITY_DECISION = 1
-PRIORITY_URGENT = 2
-PRIORITY_NORMAL = 3
+PRIORITY_SKELETON = _contract.PRIORITY_SKELETON
+PRIORITY_USER = _contract.PRIORITY_USER
+PRIORITY_DECISION = _contract.PRIORITY_DECISION
+PRIORITY_URGENT = _contract.PRIORITY_URGENT
+PRIORITY_NORMAL = _contract.PRIORITY_NORMAL
 
 SECTIONS = (
     ("role", "1. 角色/授权恢复入口"),
@@ -48,18 +48,9 @@ SECTIONS = (
     ("health", "6. 系统健康"),
 )
 
-USER_MARKERS = ("[user]", "等用户", "用户拍板")
-URGENT_MARKERS = ("[release]", "[urgent]", "发版", "紧急")
-
-
-def _markers(cfg: dict) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """``(user, urgent)`` marker sets; config may extend the defaults."""
-    engine_cfg = cfg.get("engine") or {}
-    user = tuple(str(m).lower() for m in
-                 (engine_cfg.get("user_markers") or USER_MARKERS))
-    urgent = tuple(str(m).lower() for m in
-                   (engine_cfg.get("urgent_markers") or URGENT_MARKERS))
-    return user, urgent
+USER_MARKERS = _contract.USER_MARKERS
+URGENT_MARKERS = _contract.URGENT_MARKERS
+_markers = _contract.markers
 
 
 @dataclass(frozen=True)
@@ -76,17 +67,12 @@ class Limits:
 UNLIMITED = Limits(lines=10 ** 7, bytes=10 ** 9)
 
 
-@dataclass
-class Item:
-    section: str
-    priority: int
-    text: str
-
-
-@dataclass
-class Problem:
-    source: str
-    detail: str
+# The two data classes and the priority table live in
+# :mod:`super_agent.brief_contract` (#147 QA round 2, P0-1): ``brief_sections``
+# needs them too, and taking them from here made the two modules import each
+# other. Re-exported because ``cli`` and the tests reach them by this path.
+Item = _contract.Item
+Problem = _contract.Problem
 
 
 def _now() -> str:
@@ -94,60 +80,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-_REDACT = (
-    ("github pat", "ghp_"), ("github pat", "gho_"), ("github pat", "ghs_"),
-    ("github pat", "ghu_"), ("github pat", "ghr_"),
-    ("fine-grained pat", "github_pat_"),
-    ("api key", "sk-"), ("aws key", "AKIA"),
-)
-
-
-def redact(text: str) -> str:
-    """Mask credential-shaped runs. A brief is pasted into transcripts and issues.
-
-    Short forms stay: the mask only fires on the prefix plus a long token body,
-    so prose mentioning a prefix and a hyphenated word survives untouched.
-    """
-    out = str(text or "")
-    for _label, prefix in _REDACT:
-        idx = 0
-        while True:
-            at = out.find(prefix, idx)
-            if at < 0:
-                break
-            end = at + len(prefix)
-            while end < len(out) and (out[end].isalnum() or out[end] in "_-"):
-                end += 1
-            if end - (at + len(prefix)) >= 8:
-                out = out[:at] + prefix + "<redacted>" + out[end:]
-                idx = at + len(prefix) + len("<redacted>")
-            else:
-                idx = end
-    return out
-
-
-def _clip(text, limit: int) -> str:
-    raw = " ".join(redact(str(text or "")).split())
-    if len(raw) <= limit:
-        return raw
-    return raw[: max(0, limit - 1)] + "…"
-
-
-def _strict_json(path: Path):
-    """``(data, error)``; a corrupt file is reported, never read as empty."""
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}, ""          # absent is a fresh state dir, not corruption
-    except OSError as exc:
-        return None, f"{path.name} 不可读: {exc.__class__.__name__}"
-    try:
-        data = json.loads(raw)
-    except ValueError as exc:
-        return None, f"{path.name} 不是合法 JSON: {str(exc)[:80]}"
-    if not isinstance(data, dict):
-        return None, f"{path.name} 根节点不是对象"
-    return data, ""
+redact = _contract.redact
+_clip = _contract._clip
+_strict_json = _contract.strict_json
+_classify = _contract._classify
 
 
 def _lwa_root(cfg: dict, override: str | None) -> Path | None:
@@ -189,22 +125,15 @@ def _lwa_root(cfg: dict, override: str | None) -> Path | None:
     return Path(declared).resolve() if declared else None
 
 
-def _classify(reason: str, markers=None) -> int:
-    user, urgent = markers or (USER_MARKERS, URGENT_MARKERS)
-    text = str(reason or "").lower()
-    if any(marker in text for marker in user):
-        return PRIORITY_USER
-    if any(marker in text for marker in urgent):
-        return PRIORITY_URGENT
-    return PRIORITY_DECISION
 
 
 # ------------------------------------------------------------------ sections
-# The five readers moved to :mod:`super_agent.brief_sections` (#147 QA P1-5):
+# The five readers live in :mod:`super_agent.brief_sections` (#147 QA P1-5):
 # "what is true now" changes when a source module changes; "how it fits in 60
-# lines" changes whenever a section is added. Imported after ``Item`` and
-# ``_classify`` exist, because ``brief_sections`` imports them from here — the
-# split must not turn one module into an import cycle.
+# lines" changes whenever a section is added. Both halves take the shared types
+# from :mod:`super_agent.brief_contract`, so this import goes one way — round 2
+# of the review found the two modules importing each other, which made
+# ``brief_sections`` unimportable on its own.
 from . import brief_sections as _sections_mod
 
 _role_items = _sections_mod._role_items

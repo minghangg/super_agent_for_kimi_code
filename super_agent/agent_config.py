@@ -227,18 +227,18 @@ def allowlist_file() -> str:
     return path_rules.declared(get("github.allowlist_file"))
 
 
-#: The two written keys, read in one place (QA 7276291136 P1-2). ``WORKBENCH_KEY``
-#: is the neutral spelling the documentation now names; ``_LEGACY_ROOT_KEY`` is
-#: what it used to be called and still answers. Introducing the neutral name
-#: without reading it here made "write this key" and "this key works" two facts.
-WORKBENCH_KEY = "engine.workbench_root"
+#: The neutral key name comes from :mod:`super_agent.workbench_root_declared`,
+#: where the whole declared-layer rule lives (#147 QA round 2 P0-2): keeping it
+#: here pushed this module past the 300 logic lines the gate refuses, and that
+#: module was already the home of "one ordering, one set of sentences".
+WORKBENCH_KEY = _workbench_root.WORKBENCH_KEY
 WORKBENCH_KEY_NAMES = (WORKBENCH_KEY, _LEGACY_ROOT_KEY)
 
-
-def _workbench_keys() -> tuple[str, str]:
-    """``(neutral, retired)`` as declared — the only reader of either name."""
-    return (path_rules.declared(get(WORKBENCH_KEY)),
-            path_rules.declared(get(_LEGACY_ROOT_KEY)))
+#: The pair as declared, through this module's own ``get`` — the private name
+#: stays here, the rule that orders the two lives next door. A public function
+#: because ``workbench_service`` needs the pair to pass to ``inspect``'s chain
+#: (QA 7276291136 P1).
+workbench_keys = _workbench_root.declared_keys_of(get, _LEGACY_ROOT_KEY)
 
 
 def root() -> tuple[Path, str]:
@@ -248,7 +248,7 @@ def root() -> tuple[Path, str]:
     has not migrated answers ``legacy`` (#147), which is how a caller printing the
     source can say why the environment is not the one being used.
     """
-    return _workbench_root.resolve_of(_workbench_keys, keys=WORKBENCH_KEY_NAMES)
+    return _workbench_root.resolve_of(get, _LEGACY_ROOT_KEY)
 
 
 def _shared_root() -> Path | None:
@@ -332,7 +332,7 @@ def lwa_root() -> str:
     :mod:`super_agent.workbench_root_declared`, so ``brief`` and ``autostart``
     cannot drift into three chains.
     """
-    return _workbench_root.text_of(_workbench_keys, keys=WORKBENCH_KEY_NAMES)
+    return _workbench_root.text_of(get, _LEGACY_ROOT_KEY)
 
 
 def legacy_state_dir() -> str:

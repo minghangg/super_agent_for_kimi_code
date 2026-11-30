@@ -44,6 +44,13 @@ from pathlib import Path
 #: ``$SAFKC_WORKBENCH`` exists so a new deployment never learns a historical name.
 WORKBENCH_ENV = "SAFKC_WORKBENCH"
 
+#: The neutral key name — what the documentation tells a deployment to write.
+#: The retired name is a *parameter* here (``keys[1]``), because spelling it is
+#: the loader's job: :mod:`super_agent.agent_config` is the only module allowed to
+#: name a private key. Both names travel together because every caller needs the
+#: pair to say which one answered (QA 7276291136 P1-2).
+WORKBENCH_KEY = "engine.workbench_root"
+
 #: The two key names as ``source`` words. ``named`` is the neutral spelling, so a
 #: caller can print which layer answered without reaching for the key itself.
 SOURCE_ENV = "env"
@@ -155,6 +162,23 @@ def _reset_said() -> None:
     _SAID.clear()
 
 
+def declared_keys_of(reader, retired_key: str):
+    """A zero-argument reader for the pair, for a caller that passes it on."""
+    return lambda: declared_keys(reader, retired_key)
+
+
+def declared_keys(reader, retired_key: str) -> tuple[str, str]:
+    """``(neutral, retired)`` as the loader's own reader answers them.
+
+    ``reader`` is ``agent_config.get`` and ``retired_key`` is the name it spells:
+    this module reads no file, so the private read stays in the only module
+    allowed to do it, while the *pair* — which both callers need — lives here
+    (#147 QA round 2 P1: ``workbench_service`` reached into a private function
+    for exactly this pair).
+    """
+    return normalize(reader(WORKBENCH_KEY)), normalize(reader(retired_key))
+
+
 def declared_or_warn(reader, *, keys: tuple[str, str], env=None) -> tuple[Path | None, str]:
     """``declared_root`` plus the WARN, printed where the caller's output is not.
 
@@ -168,14 +192,15 @@ def declared_or_warn(reader, *, keys: tuple[str, str], env=None) -> tuple[Path |
     return declared_root(env=env, named=named, legacy=legacy)
 
 
-def text_of(reader, *, keys: tuple[str, str], env=None) -> str:
+def text_of(reader, retired_key: str, *, env=None) -> str:
     """The declared root as text, WARN included; ``""`` when nothing is declared."""
-    named, legacy = reader()
-    say_once(declared_warning(named, legacy, keys=keys, env=env))
+    named, legacy = declared_keys(reader, retired_key)
+    say_once(declared_warning(named, legacy, keys=(WORKBENCH_KEY, retired_key),
+                              env=env))
     return declared_text(env=env, named=named, legacy=legacy)
 
 
-def resolve_of(reader, *, keys: tuple[str, str], env=None, inferred=None) -> tuple[Path, str]:
+def resolve_of(reader, retired_key: str, *, env=None, inferred=None) -> tuple[Path, str]:
     """``resolve_root`` with the layered key supplied by ``reader``.
 
     The dance — read both keys, say the sentence they owe, hand them to the chain
@@ -186,8 +211,9 @@ def resolve_of(reader, *, keys: tuple[str, str], env=None, inferred=None) -> tup
 
     :class:`WorkbenchRootMissing` propagates unchanged.
     """
-    named, legacy = reader()
-    say_once(declared_warning(named, legacy, keys=keys, env=env))
+    named, legacy = declared_keys(reader, retired_key)
+    say_once(declared_warning(named, legacy, keys=(WORKBENCH_KEY, retired_key),
+                              env=env))
     from . import workbench_root
 
     return workbench_root.resolve_root(named=named, legacy=legacy, env=env,
@@ -195,6 +221,8 @@ def resolve_of(reader, *, keys: tuple[str, str], env=None, inferred=None) -> tup
 
 
 __all__ = ["SOURCE_ENV", "SOURCE_LEGACY", "SOURCE_NAMED", "WORKBENCH_ENV",
-           "as_path", "declared_or_warn", "declared_root", "declared_text",
+           "WORKBENCH_KEY",
+           "as_path", "declared_keys", "declared_or_warn",
+           "declared_root", "declared_text",
            "declared_warning", "legacy_warning", "named_warning", "normalize",
            "resolve_of", "say_once", "text_of"]

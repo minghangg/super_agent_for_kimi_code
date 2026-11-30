@@ -24,7 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import health, issuekey, needs, session_events, sessionkeys, timefmt
-from .brief import (
+from .brief_contract import (
     PRIORITY_NORMAL,
     PRIORITY_SKELETON,
     PRIORITY_URGENT,
@@ -33,7 +33,9 @@ from .brief import (
     Problem,
     _classify,
     _clip,
-    _strict_json,
+)
+from .brief_contract import (
+    strict_json as _strict_json,
 )
 
 

@@ -185,6 +185,39 @@ def diff_summary(old: str, new: str) -> list[str]:
     return out
 
 
+#: ``source`` -> the phrase that names where a workbench root came from. A root
+#: printed without its source is how the retired key got reported as the
+#: environment variable (QA 7276291136 P2-2), so the note and the lookup live
+#: beside each other and not in the module that also renders reports.
+SOURCE_NOTES = {
+    "argument": "--root",
+    "env": "$SAFKC_WORKBENCH",
+    "named": "engine.workbench_root",
+    "legacy": "旧键名（建议改用 $SAFKC_WORKBENCH）",
+    "inferred": "反推",
+}
+
+
+def source_note() -> str:
+    """Where the ambient root came from, for the register report.
+
+    Asked again rather than threaded through every caller: it is one cheap
+    lookup, and a parameter would let a caller pass a stale one. ``--root`` is
+    not asked here, because this answers "what does the configuration say".
+
+    Moved here from ``autostart`` (#147 QA round 2, gate ``delivery_check``): a
+    new pure function may not land in a file already past the 300 logic lines,
+    and "which source answered" belongs with the report that prints it.
+    """
+    from . import agent_config, workbench_root
+
+    try:
+        _root, source = agent_config.root()
+    except (workbench_root.WorkbenchRootMissing, agent_config.AgentConfigError):
+        return SOURCE_NOTES["argument"]
+    return SOURCE_NOTES.get(source, source)
+
+
 __all__ = ["VBS_BOM", "VBS_ENCODING", "Spec", "diff_summary", "read_vbs",
-           "render_vbs", "startup_dir", "verify_vbs", "windowless_python",
-           "write_vbs"]
+           "render_vbs", "source_note", "startup_dir", "verify_vbs",
+           "windowless_python", "write_vbs"]

@@ -72,7 +72,9 @@ def inspect(root=None, *, env=None, inferred=None) -> dict:
         # ``inferred`` is the caller's *runtime* root (that is the thing it can
         # name); the workbench above it is derived here, so the evidence check
         # happens in one place -- ``infer_from_runtime`` -- rather than twice.
-        named, legacy = agent_config._workbench_keys()
+        # Public API (#147 QA round 2, P1): reaching for ``_workbench_keys()``
+        # made a private name part of another module's contract.
+        named, legacy = agent_config.workbench_keys()
         resolved, source = workbench_root.resolve_root(
             root, env=env, named=named, legacy=legacy,
             inferred=workbench_root.infer_from_runtime(

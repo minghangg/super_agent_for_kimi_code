@@ -203,16 +203,12 @@ def _ps_literal(text: str) -> str:
     return "'" + str(text).replace("'", "''") + "'"
 
 
-#: ``source`` -> the phrase that names where a root came from. A root printed
-#: without its source is how the retired key got reported as the environment
-#: variable (QA 7276291136 P2-2): the note was computed for the error path only.
-SOURCE_NOTES = {
-    "argument": "--root",
-    "env": "$SAFKC_WORKBENCH",
-    "named": "engine.workbench_root",
-    "legacy": "旧键名（建议改用 $SAFKC_WORKBENCH）",
-    "inferred": "反推",
-}
+#: "Which layer answered" and its wording moved to
+#: :mod:`super_agent.autostart_startup` (#147 QA round 2): a new pure function may
+#: not land in a file already past the 300 logic lines. Re-exported because the
+#: tests and the register report read them by this path.
+SOURCE_NOTES = startup_mod.SOURCE_NOTES
+source_note = startup_mod.source_note
 
 
 def resolve_root(override: str | None = None) -> Path:
@@ -245,22 +241,6 @@ def resolve_root(override: str | None = None) -> Path:
     if not root.is_dir():
         raise AutostartError(f"工作台根不存在：{root}（来自 {note}）")
     return root
-
-
-def source_note() -> str:
-    """Where the ambient root came from, for the register report.
-
-    Asked again rather than threaded through every caller: it is one cheap
-    lookup, and a parameter would let a caller pass a stale one. ``--root`` is
-    not asked here, because this answers "what does the configuration say".
-    """
-    from . import agent_config, workbench_root
-
-    try:
-        _root, source = agent_config.root()
-    except (workbench_root.WorkbenchRootMissing, agent_config.AgentConfigError):
-        return SOURCE_NOTES["argument"]
-    return SOURCE_NOTES.get(source, source)
 
 
 def script_path(root: Path) -> Path:

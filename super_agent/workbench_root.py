@@ -135,6 +135,9 @@ declared_warning = declared_mod.declared_warning
 declared_or_warn = declared_mod.declared_or_warn
 legacy_warning = declared_mod.legacy_warning
 named_warning = declared_mod.named_warning
+WORKBENCH_KEY = declared_mod.WORKBENCH_KEY
+declared_keys = declared_mod.declared_keys
+declared_keys_of = declared_mod.declared_keys_of
 resolve_of = declared_mod.resolve_of
 text_of = declared_mod.text_of
 
