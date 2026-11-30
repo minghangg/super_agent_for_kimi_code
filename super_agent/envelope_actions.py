@@ -94,11 +94,6 @@ _MATRIX = {
              "worker": "delivery"},
 }
 
-#: The types whose arrival must wake somebody. ``pm_dispatch``/``supervisor_
-#: dispatch`` are labels: the receipt sentinel already reads those comments.
-WAKE_TYPES = frozenset({"supervisor_reject", "supervisor_close", "pm_verdict",
-                        "escalation", "review", "delivery"})
-
 _KINDS = frozenset({NOT_NEEDED, FORBIDDEN, UNREGISTERED})
 
 
@@ -118,7 +113,7 @@ def role_family(who: str) -> str:
 
 
 def classify(who: str, action: str) -> dict:
-    """``{"kind", "type", "role", "action", "wake"}`` for one title.
+    """``{"kind", "type", "role", "action"}`` for one title.
 
     ``kind`` is a registered envelope type, or one of ``not_needed`` /
     ``forbidden`` / ``unregistered``. ``type`` is the type name only when
@@ -130,13 +125,11 @@ def classify(who: str, action: str) -> dict:
     family = role_family(who)
     if action not in _MATRIX:
         return {"kind": UNREGISTERED, "type": "", "role": family,
-                "action": action, "wake": False}
+                "action": action}
     cell = _MATRIX[action][family] if family else FORBIDDEN
     if cell in _KINDS:
-        return {"kind": cell, "type": "", "role": family, "action": action,
-                "wake": False}
-    return {"kind": "type", "type": cell, "role": family, "action": action,
-            "wake": cell in WAKE_TYPES}
+        return {"kind": cell, "type": "", "role": family, "action": action}
+    return {"kind": "type", "type": cell, "role": family, "action": action}
 
 
 def unknown_part(body: str, cid) -> dict:
@@ -176,16 +169,6 @@ def five_part(five: dict, *, body: str, cid) -> dict:
     if not info["type"] and info["kind"] != NOT_NEEDED:
         out["unknown_marker"] = unknown_part(body, cid)
     return out
-
-
-def legacy_type(who: str, action: str) -> str:
-    """The envelope type a five-part title carries, or ``""``.
-
-    Used by ``envelope.legacy_map`` **after** the delivery/review/PM/AT parsers
-    have each declined, so a cell that a stricter parser already owns keeps that
-    parser's answer and its guard (#165 §2: the QA check is not loosened).
-    """
-    return str(classify(who, action).get("type") or "")
 
 
 def cell(who_family: str, action: str) -> str:
@@ -268,8 +251,8 @@ def main(argv=None) -> int:
 
 
 __all__ = ["ACTIONS", "FORBIDDEN", "NOT_NEEDED", "ROLES", "UNREGISTERED",
-           "WAKE_TYPES", "cell", "classify", "coverage", "coverage_text",
-           "legacy_type", "main", "mismatch_key", "mismatch_reason",
+           "cell", "classify", "coverage", "coverage_text",
+           "main", "mismatch_key", "mismatch_reason",
            "role_family"]
 
 

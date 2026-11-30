@@ -192,69 +192,43 @@ def untrusted_value(state: dict):
 
 
 def tick(st: dict, now: float, *, paths, stats, date_of, log=None) -> str:
-    """One tick's share of the #165 counter: fold today's log into ``stats``.
+    """One tick's share of the #165 counter: fold today's log into ``st``.
 
-    Called from ``decide_watch.delivery_tick`` because the watcher owns the
-    state file. Everything it needs is injected (``paths``, ``stats``,
-    ``date_of``, ``log``), so this module never imports the watcher - the
-    watcher imports this.
+    **It must write into the caller's dictionary, not a second copy (round 2,
+    QA cid 7295283411 P0-2).** The first version called ``state_part.load()``
+    here, saved, and returned - then ``delivery_tick``'s own
+    ``save_delivery_state(st)`` wrote its older copy back over the file and
+    erased the key. One state file has exactly one loader per tick, and that
+    loader is the caller.
 
-    Returns ``""`` when the count landed, or the problem string. Every failure
-    is reported, never swallowed (fail_loud §2.3): a counter that silently
-    stops moving looks exactly like a deployment with no defects.
+    Everything else stays injected (``paths``, ``stats``, ``date_of``,
+    ``log``) so this module never imports the watcher - the watcher imports
+    this.
+
+    Returns ``""`` when the count landed, or the problem string. Every failure is
+    reported, never swallowed (fail_loud §2.3): a counter that silently stops
+    moving looks exactly like a deployment with no defects.
     """
     try:
         resolved = paths()
-        state_path = resolved["state"]
         log_path = resolved.get("envelope_unknown") or (
-            Path(state_path).parent / LOG_NAME)
+            Path(resolved["state"]).parent / LOG_NAME)
     except (RuntimeError, AttributeError, KeyError, TypeError) as exc:
         problem = f"delivery 路径未注入：{type(exc).__name__}: {exc}"
-    else:
-        problem = publish(state_path, log_path, date_of(now))
-    if problem:
-        if log is not None:
-            log(f"envelope_mismatch 未落盘：{problem}")
-        stats(stats, now)["envelope_mismatch"] = None
-        return problem
-    return ""
-
-
-def publish(stats_path, log_path, day: str) -> str:
-    """Write today's mismatch count into the watcher's state; ``""`` or a problem.
-
-    One writer per file: the engine appends to the log, this leg folds the
-    number into ``delivery_watch_state.json``, and the page reads it from there.
-    The count is computed from the log rather than kept in a second counter,
-    because a counter and a log drift the first time one save fails.
-
-    A log that cannot be read is ``None`` - 「读不出」 - never 0: the page must
-    show UNKNOWN, the same rule #163 gave ``breaker_dropped`` (fail_loud §2.3).
-    """
-    from .decide_watch_parts import state as state_part
-
-    try:
-        value = count_today(log_path, day)
-    except OSError:
         value = None
-    state_part.bind(state_path=lambda: Path(stats_path),
-                    log=lambda _m: None, set_write_failed=lambda _v: None)
-    st = state_part.load()
-    stats = st.get("stats") if isinstance(st.get("stats"), dict) else {}
-    if str(stats.get("date") or "") != day:
-        # ``decide_watch.stats_roll`` owns the day roll for every other counter;
-        # this key follows the same date so "today's count" never describes
-        # yesterday. The roll already ran this tick, so the date matches unless
-        # the state file predates the key.
-        stats = {"date": day, STATS_KEY: value}
     else:
-        stats[STATS_KEY] = value
-    st["stats"] = stats
-    if not state_part.save(st):
-        return "delivery_watch_state.json 写不进去（envelope_mismatch 未落盘）"
-    return ""
+        problem = ""
+        try:
+            value = count_today(log_path, date_of(now))
+        except OSError as exc:
+            problem = f"{type(exc).__name__}: {exc}"
+            value = None
+    stats(st, now)[STATS_KEY] = value
+    if problem and log is not None:
+        log(f"envelope_mismatch 未统计：{problem}")
+    return problem
 
 
 __all__ = ["LOG_NAME", "STATS_KEY", "append", "bump", "count", "count_today",
-           "expected_type", "is_loud", "publish", "row", "should_record",
-           "tick", "today_rows", "untrusted_value"]
+           "expected_type", "is_loud", "row", "should_record", "tick",
+           "today_rows", "untrusted_value"]

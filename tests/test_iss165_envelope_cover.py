@@ -21,29 +21,22 @@ dispatches, so a count-based rule fires on the healthy path.
 """
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from iss165_support import PM, QA, REPO, SUPERVISOR, WORKER, line
 
 from super_agent import envelope, envelope_actions, envelope_unknown, markers
-from super_agent.engine_parts import supervisor_signal
-
-REPO = "owner/lwa"
-KEY = f"{REPO}#155"
-SUPERVISOR = "supervisor-6186a44d"
-PM = "pm-lwa-20261201-35075c92"
-QA = "qa-lwa-ISS-155"
-WORKER = "wk-165-envelope-20261201-cd767c"
-
-
-def line(who: str, action: str, notify: str = "pm-lwa") -> str:
-    return f"[{who}]-[{action}]-[{notify}]-[lwa]-[7261051243] # x"
 
 
 class SupervisorVerdicts(unittest.TestCase):
@@ -127,9 +120,6 @@ class Coverage(unittest.TestCase):
         # ``python -m super_agent.envelope_actions --coverage`` is the command
         # #165 names. ``envelope.main`` was dropped: a new pure function may not
         # land in a file already over the target, even as a one-line forwarder.
-        import io
-        from contextlib import redirect_stdout
-
         buf = io.StringIO()
         with redirect_stdout(buf):
             self.assertEqual(envelope_actions.main(["--coverage"]), 0)
@@ -253,99 +243,6 @@ class FrontPage(unittest.TestCase):
             view = workbench_ui_delivery.alert(root, {}, root / "agent.json")
         self.assertEqual(view["envelope_mismatch_today"], 2)
         self.assertTrue(view["envelope_mismatch_red"])
-
-
-class StubEngine:
-    """The two facts ``supervisor_signal`` reads off a host, and nothing else."""
-
-    def __init__(self, root: Path):
-        self.events = []
-        self.frames = []
-        self.root = root
-        self.store = mock.Mock()
-        self.store.root = root
-        self.store.log_event = self.events.append
-
-    def _route_pm_frame(self, index, thread, issue, comment, verdict, *,
-                        exception, reason="", action_key="", body_text=""):
-        self.frames.append({"thread": thread, "cid": comment.get("id"),
-                            "kind": verdict.get("signal"), "reason": reason,
-                            "exception": exception, "text": body_text,
-                            "action_key": action_key})
-        return {"dispatched": True, "ok": True, "reason": ""}
-
-
-class TheReturnWakesThePM(unittest.TestCase):
-    """Criterion 5: the event stream carries a frame, not just ``comment.processed``."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="iss165w_")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.engine = StubEngine(self.root)
-        self.index = {}
-        self.comment = {"id": 7261087437, "body": line(SUPERVISOR, "退回")}
-
-    def test_the_supervisor_reject_sends_one_frame(self):
-        env = envelope.legacy_map(self.comment["body"], repo=REPO, issue=155,
-                                  cid=7261087437)
-        state = supervisor_signal.wake(self.engine, self.index, KEY, 155,
-                                       self.comment, env)
-        self.assertEqual(state, "tracked")
-        self.assertEqual(len(self.engine.frames), 1)
-        frame = self.engine.frames[0]
-        self.assertEqual(frame["kind"], "supervisor_reject")
-        self.assertTrue(frame["exception"])
-        self.assertIn("退回", frame["text"])
-        self.assertEqual([e["type"] for e in self.engine.events],
-                         ["route.supervisor_signal"])
-
-    def test_a_receipt_sends_nothing(self):
-        env = envelope.legacy_map(line(SUPERVISOR, "接单"), repo=REPO, issue=155,
-                                  cid=1)
-        self.assertEqual(supervisor_signal.wake(self.engine, self.index, KEY,
-                                                155, self.comment, env), "")
-        self.assertEqual(self.engine.frames, [])
-
-    def test_a_dispatch_sends_nothing(self):
-        # The message storm: a dispatch is carried by its comment and the
-        # receipt sentinel, so waking the PM for it is exactly the noise the
-        # user rejected.
-        for who, action in ((PM, "派单"), (SUPERVISOR, "派单")):
-            env = envelope.legacy_map(line(who, action), repo=REPO, issue=155,
-                                      cid=1)
-            supervisor_signal.wake(self.engine, self.index, KEY, 155,
-                                   self.comment, env)
-        self.assertEqual(self.engine.frames, [])
-
-    def test_a_delivery_and_a_review_are_not_woken_twice(self):
-        # Measured regression: including ``delivery``/``review`` here produced a
-        # second payload for one AT question (``test_engine_at_verdict``).
-        for who, action in ((WORKER, "完工"), (QA, "退回")):
-            env = envelope.legacy_map(line(who, action), repo=REPO, issue=155,
-                                      cid=1)
-            self.assertEqual(supervisor_signal.signal(env), "")
-
-    def test_a_mismatch_writes_one_log_line_and_one_event(self):
-        env = envelope.legacy_map(line(WORKER, "裁决"), repo=REPO, issue=155,
-                                  cid=2)
-        comment = {"id": 2, "body": line(WORKER, "裁决")}
-        supervisor_signal.record_mismatch(self.engine, env, KEY, comment, "logged")
-        supervisor_signal.record_mismatch(self.engine, env, KEY, comment, "logged")
-        rows = envelope_unknown.today_rows(
-            self.engine.store.root / envelope_unknown.LOG_NAME)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["who_role"], "worker")
-        self.assertEqual(rows[0]["do"], "裁决")
-
-    def test_a_receipt_writes_no_mismatch_row(self):
-        env = envelope.legacy_map(line(WORKER, "接单"), repo=REPO, issue=155,
-                                  cid=3)
-        supervisor_signal.record_mismatch(
-            self.engine, env, KEY, {"id": 3, "body": line(WORKER, "接单")},
-            "logged")
-        self.assertEqual(envelope_unknown.today_rows(
-            self.engine.store.root / envelope_unknown.LOG_NAME), [])
 
 
 if __name__ == "__main__":

@@ -3,18 +3,23 @@
 Before #165 the wake chain broke here: ``parse_review`` requires a QA session
 key, which is correct (``完工`` is also every worker's "I finished"), but
 ``envelope.legacy_map`` reused that parser, so a supervisor's ``退回`` became
-``envelope.unknown`` and no frame was built. The PM only found out by luck -
-a receipt sentinel or its own polling - which is what the user saw as "你退回
-#155，通知链就断了".
+``envelope.unknown`` and no frame was built.
+
+**Direction is the whole point (round 2, QA cid 7295283411 P0-1).** The first
+version called ``_route_pm_frame``, whose docstring says "send one PM frame on
+``event.agent.supervisor``" and which resolves ``_supervisor_sid`` - that is
+PM → SR. A supervisor's return is the opposite direction: **SR → PM**. Reusing
+the PM→SR sender made the frame ring the very session that wrote the message,
+which is the loop ``_escalation_from_supervisor`` exists to prevent. This module
+mirrors ``_route_review``'s shape instead: resolve the **PM**, dispatch on
+``event.agent.project_pm``, and record the attempt under its own key.
 
 Two responsibilities, both triggered from the one place that already sees every
 triaged comment (``triage_batch``) and both kept out of ``engine.py`` so the
 wake rule is readable on its own:
 
 * :func:`wake` - a ``supervisor_reject``/``supervisor_close`` envelope sends one
-  PM frame. It reuses ``_route_pm_frame`` (same ``pm_frames`` ledger, same
-  at-most-once attempt counter) rather than opening a second notification path:
-  two paths for one wake is how the same PM gets rung twice, or neither.
+  PM frame, with the same at-most-once attempt counter every other route uses;
 * :func:`record_mismatch` - the envelope was not built although the table says
   it should have been. One line in ``envelope_unknown.log``, deduped by
   ``do + role``, and a counter the front page reads (#165 §3).
@@ -24,15 +29,23 @@ module testable with a stand-in and keeps the dependency direction one way.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 from .. import envelope_actions as actions
 from .. import envelope_unknown as unknown_log
-from .. import issuekey
+from .. import issuekey, markers
+from ..store import action_id
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    """Local time, matching ``decide_watch._date_of`` (round 2, QA P1).
+
+    The log's ``at`` and the counter's day must agree, or a row written at 00:30
+    local (16:30 UTC the day before) never matches today's ``YYYY-MM-DD`` prefix.
+    ``decide_watch`` stamps every other counter in local time; writing UTC here
+    made this one counter the odd one out.
+    """
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def log_path(engine):
@@ -63,38 +76,124 @@ def signal(env: dict) -> str:
     return kind if kind in SIGNAL_TYPES else ""
 
 
+def named_recipient(engine, five: dict) -> str:
+    """The session id the title's ``notify`` segment names, or ``""``.
+
+    The supervisor **wrote down** who should hear the return, so that name is
+    tried first. A name that resolves to no session answers ``""`` - "the
+    title named somebody and they are gone" is a different fact from "nobody
+    was named", and the caller's log line keeps the two apart.
+    """
+    key = str((five or {}).get("notify") or "").strip()
+    if not key:
+        return ""
+    data, problem = engine._session_map()
+    if problem:
+        return ""
+    entry = data.get(key) or {}
+    if not isinstance(entry, dict):
+        return ""
+    return str(entry.get("id") or entry.get("session") or "")
+
+
+def is_supervisor_sid(engine, sid: str) -> bool:
+    """Is ``sid`` the supervisor itself?
+
+    Sending a supervisor's own return back to it is the loop #140 closed for
+    ``告警``: the request is already on the issue, written by the session the
+    wake would reach. Compared against the resolved supervisor id, never
+    against a name prefix - a renamed key must not slip past the check.
+    """
+    sid = str(sid or "").strip()
+    if not sid:
+        return False
+    return sid == str(engine._supervisor_sid() or "").strip()
+
+
 def wake(engine, index: dict, thread: str, issue: int, comment: dict,
          env: dict) -> str:
     """Send the PM one frame for a supervisor signal. Returns the triage state.
 
-    The frame is an **exception** frame: a supervisor's ``退回`` means the work
-    came back, which is neither a release nor "nothing to see". The wording is
-    built by ``frame_text.supervisor_signal_text`` so every frame's text stays
-    in one file.
-
-    A supervisor that is the only reader of its own message is a loop, and a
-    frame addressed to a session that wrote it is one nobody can act on - the
-    same rule ``_escalation_from_supervisor`` already applies to ``告警``.
+    The frame goes on ``event.agent.project_pm`` because that is the SR → PM
+    direction; the recipient is the title's ``notify`` key when it still
+    resolves, else the project's PM (``_pm_target``, the resolver
+    ``_route_review`` also uses). No PM and no named session is a **person's**
+    problem, so it writes a ``needs_person`` row instead of failing quietly.
     """
     kind = signal(env)
     if not kind:
         return ""
     cid = int(comment.get("id") or 0)
-    from . import frame_text as frame_text_mod
+    five = markers.parse_five(str(comment.get("body") or "")) or {}
+    key = f"sup_signal:{thread}:{cid}"
+    base = action_id(key, "bus_inject", str(cid))
+    if engine.store.action_attempted(base) > 0:
+        return "tracked"
 
-    verdict = {"state": "blocked", "signal": kind, "delivery": None}
-    text = frame_text_mod.supervisor_signal_text(issue, cid, kind)
-    record = engine._route_pm_frame(
-        index, thread, issue, comment, verdict, exception=True,
-        reason=f"supervisor {kind}", action_key=f"sup_signal:{thread}:{cid}",
-        body_text=text)
+    sid = named_recipient(engine, five)
+    target = engine._pm_target(thread, issue)
+    project = str(target.get("project") or "")
+    if not sid:
+        sid = str(target.get("pm_sid") or "")
+    if is_supervisor_sid(engine, sid):
+        # The only reader would be the author. One event, no frame - the same
+        # answer #140 gave a supervisor's own ``告警``.
+        engine.store.log_event({
+            "type": "route.supervisor_signal_self", "at": _now(),
+            "thread": thread, "comment_id": cid, "kind": kind,
+            "detail": "the resolved recipient is the supervisor itself"})
+        return "tracked"
+    text = _signal_text(issue, cid, kind, str(five.get("who") or ""))
+    if not sid:
+        _undeliverable(engine, index, thread, cid,
+                       "主管退回没有可投递的 PM：首行 notify 段解析不到会话，"
+                       "项目也没有 PM 绑定")
+        engine.store.log_event({
+            "type": "route.supervisor_signal", "at": _now(), "thread": thread,
+            "comment_id": cid, "kind": kind, "dispatched": False,
+            "reason": "no project pm session resolved"})
+        return "tracked"
+
+    payload = {"thread": thread, "issue": int(issue), "review_comment_id": cid,
+               "verdict": "退回" if kind == "supervisor_reject" else "收口",
+               "signal": kind, "project": project, "sid": sid, "pm_sid": sid,
+               "text": text, "exception": True, "at": _now()}
+    result = engine._dispatch(engine._route_action(
+        thread, issue, cid, payload, "event.agent.project_pm",
+        target_role=str(target.get("target_role") or "pm"),
+        origin_role="supervisor", assignment_id=key))
     engine.store.log_event({
         "type": "route.supervisor_signal", "at": _now(), "thread": thread,
-        "comment_id": cid, "kind": kind,
-        "dispatched": bool(record.get("dispatched")),
-        "reason": str(record.get("reason") or ""),
-    })
+        "comment_id": cid, "kind": kind, "sid": sid,
+        "dispatched": bool(result.get("dispatched")),
+        "refused": bool(result.get("refused")),
+        "reason": str(result.get("reason") or "")})
+    if not result.get("dispatched"):
+        _undeliverable(engine, index, thread, cid,
+                       f"主管{payload['verdict']}未能投递给 PM："
+                       f"{result.get('reason') or 'unknown'}")
     return "tracked"
+
+
+def _undeliverable(engine, index: dict, thread: str, cid: int,
+                   detail: str) -> None:
+    """One ``needs_person`` row, deduped per ``(thread, cid, reason)``.
+
+    Its own reason, not ``route.supervisor_undeliverable``: that row means
+    "nobody could tell the supervisor", and folding a **PM**-side miss into it
+    would make the two different silences read the same on the brief.
+    """
+    engine._append_needs_person(index, thread, {
+        "comment_id": int(cid), "at": _now(),
+        "reason": "route.supervisor_signal_undeliverable[user]",
+        "detail": detail})
+
+
+def _signal_text(issue, cid, kind: str, who: str) -> str:
+    """The one line a PM reads; wording lives in ``frame_text``."""
+    from . import frame_text as frame_text_mod
+
+    return frame_text_mod.supervisor_signal_text(issue, cid, kind, who=who)
 
 
 def record_mismatch(engine, env: dict, thread: str, comment: dict,
@@ -112,8 +211,6 @@ def record_mismatch(engine, env: dict, thread: str, comment: dict,
     five-part title's own segments, which is what the coverage table is keyed
     by.
     """
-    from .. import markers
-
     if str(env.get("type") or ""):
         return
     if str(env.get("declared_kind") or "") == actions.NOT_NEEDED:
@@ -138,4 +235,5 @@ def record_mismatch(engine, env: dict, thread: str, comment: dict,
     })
 
 
-__all__ = ["log_path", "record_mismatch", "signal", "wake"]
+__all__ = ["is_supervisor_sid", "log_path", "named_recipient",
+           "record_mismatch", "signal", "wake"]
