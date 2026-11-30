@@ -112,14 +112,34 @@ class TestConsumers(_Base):
         out = workbench_archive.archive_scan("artifacts", root=self.root)
         self.assertEqual(Path(out["evidence"]["source"]), (self.root / "trash").resolve())
 
-    def test_criterion_2_the_backup_excludes_the_configured_name(self):
+    def test_criterion_2_the_backup_excludes_the_configured_path(self):
         self.configure(trash_root="recycle")
         (self.root / "recycle").mkdir()
         (self.root / "recycle" / "scratch.txt").write_text("x", encoding="utf-8")
         included, _dirs, excluded = workbench_backup_plan.walk(
-            self.root, trash_name=workbench_backup_create.trash_name(self.root))
+            self.root, trash_path=workbench_backup_create.trash_rel(self.root))
         self.assertNotIn("recycle/scratch.txt", included)
         self.assertIn(("recycle/", "recycle_bin"), excluded)
+
+    def test_p0_4_a_same_named_business_directory_is_still_packed(self):
+        """QA P0-4: a bin called ``bin`` must not drop every other ``bin/``."""
+        (self.root / "data" / "projects" / "bin").mkdir(parents=True)
+        business = self.root / "data" / "projects" / "bin" / "REAL.txt"
+        business.write_text("real business data", encoding="utf-8")
+        (self.root / "bin").mkdir()
+        self.configure(trash_root="bin")
+        included, _dirs, excluded = workbench_backup_plan.walk(
+            self.root, trash_path=workbench_backup_create.trash_rel(self.root))
+        self.assertIn("data/projects/bin/REAL.txt", included,
+                      "同名业务目录被当成回收站排除了")
+        self.assertIn(("bin/", "recycle_bin"), excluded)
+
+    def test_p0_4_a_bin_over_a_packed_directory_is_refused(self):
+        """QA P0-4: pointing the bin at ``data/`` would drop the runtime state."""
+        status, out = self.preview("trash_root_update",
+                                   {"trash_root": str(self.root / "data")})
+        self.assertNotEqual(status, 200, out)
+        self.assertEqual(out["code"], "trash_over_packed")
 
     def test_criterion_2_the_doctor_line_names_the_path_and_source(self):
         from super_agent import cli_workbench

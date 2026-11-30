@@ -120,6 +120,40 @@ def inside(path, base) -> bool:
         return False
 
 
+def relative_to(path, base) -> str:
+    """``path`` below ``base`` as a ``/``-joined relative string; ``""`` otherwise.
+
+    The one spelling the backup's exclusion list needs: an **exact** relative
+    path, so ``walk`` can match one directory instead of a name at any depth
+    (QA P0-4).
+    """
+    try:
+        return Path(path).resolve().relative_to(Path(base).resolve()).as_posix()
+    except (ValueError, OSError):
+        return ""
+
+
+#: Top-level entries every backup walks (``workbench_backup_plan.FULL_TOP``).
+#: Duplicated as data rather than imported: this module must not depend on the
+#: backup writer, and the case that pins the two together is in the #151 suite.
+PACKED_TOPS = ("config", "engine.json", "allowlist.json", "allowlist.local.json",
+               "handoff", "data", "state")
+
+
+def shadows_packed(path, root) -> str:
+    """The packed top-level entry ``path`` covers, or ``""``.
+
+    A bin at ``<root>`` itself, or at a directory the backup walks, would take
+    that whole subtree out of every package — and the package would still verify
+    clean, because the manifest is built from the walk (QA P0-4).
+    """
+    rel = relative_to(path, root)
+    if not rel:
+        return ""
+    head = rel.split("/", 1)[0]
+    return head if head in PACKED_TOPS else ""
+
+
 def inside_cwd_warning(path, project_cwds) -> str:
     """A sentence when the bin sits inside a project's working tree, else ``""``.
 
@@ -137,5 +171,7 @@ def inside_cwd_warning(path, project_cwds) -> str:
     return ""
 
 
-__all__ = ["DEFAULT_NAME", "KEY", "SOURCE_CONFIG", "SOURCE_DEFAULT", "declared",
-           "for_document", "inside", "probe", "resolve"]
+__all__ = ["DEFAULT_NAME", "KEY", "PACKED_TOPS", "SOURCE_CONFIG",
+           "SOURCE_DEFAULT", "declared",
+           "for_document", "inside", "inside_cwd_warning", "probe", "relative_to",
+           "resolve", "shadows_packed"]

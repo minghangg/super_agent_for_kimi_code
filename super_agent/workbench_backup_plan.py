@@ -96,34 +96,35 @@ _SECRET_SHAPES = (
 )
 
 
-def is_excluded(rel: str, *, trash_name: str = "trash") -> str:
+def is_excluded(rel: str, *, trash_path: str = "") -> str:
     """The rule that excludes ``rel`` (a ``/``-joined relative path), or ``""``.
 
-    Checked for every path segment, so ``data/auth/x`` is caught by the same
-    rule as ``auth/x``: a credential directory anywhere is still a credential
-    directory.
+    Two different questions share this name, and the first version answered both
+    with a name table:
 
-    ``trash_name`` is the configured recycle bin's **top-level name** when it
-    sits inside the root (#151 P3). Two cases need no rule and are left alone: a
-    bin outside the root names nothing below it, and a bin whose name is already
-    excluded (the default ``trash``) is covered by the table. A name that would
-    shadow a packed directory (``data``, ``config``) is refused by the caller
-    rather than silently excluded here — dropping ``data/`` from a backup because
-    someone pointed the bin at it is a worse outcome than a loud refusal.
+    * **a credential directory anywhere** (``auth``, ``__pycache__``, …) is
+      excluded by *segment*, because ``data/auth/x`` is the same hazard as
+      ``auth/x``;
+    * **the recycle bin** is one configured **directory**, so it is excluded by
+      *exact relative path* (``trash_path``, ``""`` when the bin is outside the
+      root). Excluding it by name excluded every ``bin/`` at every depth and
+      silently dropped business data from a backup that then verified clean
+      (QA P0-4).
     """
-    dirs = EXCLUDED_DIRS
-    if trash_name and trash_name not in EXCLUDED_DIRS and trash_name not in FULL_TOP:
-        dirs = {**EXCLUDED_DIRS, trash_name: "recycle_bin"}
     parts = rel.replace("\\", "/").split("/")
     for part in parts[:-1]:
-        rule = dirs.get(part)
+        rule = EXCLUDED_DIRS.get(part)
         if rule:
             return rule
     name = parts[-1]
     if len(parts) == 1:
-        rule = dirs.get(name)
+        rule = EXCLUDED_DIRS.get(name)
         if rule:
             return rule
+    if trash_path and rel.replace("\\", "/").rstrip("/") == trash_path.rstrip("/"):
+        return "recycle_bin"
+    if trash_path and rel.replace("\\", "/").startswith(trash_path.rstrip("/") + "/"):
+        return "recycle_bin"
     if name.endswith(".env") or name.startswith(".env"):
         return "credentials"
     rule = EXCLUDED_NAMES.get(name)
@@ -169,8 +170,9 @@ def scan_file(path: Path) -> str:
     return scan_text(text)
 
 
-def walk(root, *, mode: str = "full", trash_name: str = "trash") -> tuple[list[str], list[str],
-                                               list[tuple[str, str]]]:
+def walk(root, *, mode: str = "full",
+         trash_path: str = "") -> tuple[list[str], list[str],
+                                        list[tuple[str, str]]]:
     """``(included, directories, excluded)`` relative ``/``-joined paths.
 
     ``excluded`` carries ``(path, rule)`` for every skipped file and directory so
@@ -189,9 +191,11 @@ def walk(root, *, mode: str = "full", trash_name: str = "trash") -> tuple[list[s
     produce the same manifest — that is what makes `verify` after a restore a
     meaningful comparison rather than a diff of traversal order.
 
-    ``trash_name`` is the configured recycle bin's top-level name when it sits
-    inside the root (#151 P3). A bin outside the root is not below ``base`` at
-    all, so it is never walked and needs no entry here.
+    ``trash_path`` is the configured recycle bin's **exact relative path** when it
+    sits inside the root (#151 P3), ``""`` when it does not. It matches one
+    directory, not a name at any depth: excluding by name dropped every ``bin/``
+    in the tree and produced a backup that was missing files and verified clean
+    (QA P0-4).
     """
     base = Path(root)
     tops = CONFIG_TOP if mode == "config_only" else FULL_TOP
@@ -199,8 +203,6 @@ def walk(root, *, mode: str = "full", trash_name: str = "trash") -> tuple[list[s
     included: list[str] = []
     directories: list[str] = []
     excluded: list[tuple[str, str]] = []
-    extra = (trash_name if trash_name and trash_name not in EXCLUDED_DIRS
-             and trash_name not in FULL_TOP else "")
     # Every top-level entry is considered, not just the ones in ``tops``: a
     # credential directory that was never a candidate still has to appear in the
     # manifest, or the operator cannot tell "we excluded it" from "we never
@@ -209,16 +211,17 @@ def walk(root, *, mode: str = "full", trash_name: str = "trash") -> tuple[list[s
         name = child.name
         if child.is_dir():
             rule = EXCLUDED_DIRS.get(name) or (
-                "recycle_bin" if extra and name == extra else "")
+                "recycle_bin" if trash_path and name == trash_path else "")
             if rule:
                 excluded.append((name + "/", rule))
                 continue
             if name in tops:
-                _walk_tree(base, child, included, directories, excluded, extra=extra)
+                _walk_tree(base, child, included, directories, excluded,
+                           trash_path=trash_path)
             else:
                 excluded.append((name + "/", "outside_scope"))
         elif name in tops or name in files:
-            _consider(base, child, included, excluded)
+            _consider(base, child, included, excluded, trash_path=trash_path)
     included.sort()
     directories.sort()
     excluded.sort()
@@ -227,26 +230,27 @@ def walk(root, *, mode: str = "full", trash_name: str = "trash") -> tuple[list[s
 
 def _walk_tree(base: Path, directory: Path, included: list[str],
                directories: list[str], excluded: list[tuple[str, str]],
-               *, extra: str = "") -> None:
+               *, trash_path: str = "") -> None:
     for child in sorted(directory.iterdir(), key=lambda p: p.name):
         rel = child.relative_to(base).as_posix()
         if child.is_dir():
             rule = EXCLUDED_DIRS.get(child.name) or (
-                "recycle_bin" if extra and child.name == extra else "")
+                "recycle_bin" if trash_path and rel == trash_path else "")
             if rule:
                 excluded.append((rel + "/", rule))
                 continue
-            _walk_tree(base, child, included, directories, excluded, extra=extra)
+            _walk_tree(base, child, included, directories, excluded,
+                       trash_path=trash_path)
         elif child.is_file():
-            _consider(base, child, included, excluded)
+            _consider(base, child, included, excluded, trash_path=trash_path)
     if not any(directory.iterdir()):
         directories.append(directory.relative_to(base).as_posix())
 
 
 def _consider(base: Path, path: Path, included: list[str],
-              excluded: list[tuple[str, str]]) -> None:
+              excluded: list[tuple[str, str]], *, trash_path: str = "") -> None:
     rel = path.relative_to(base).as_posix()
-    rule = is_excluded(rel)
+    rule = is_excluded(rel, trash_path=trash_path)
     if rule:
         excluded.append((rel, rule))
         return

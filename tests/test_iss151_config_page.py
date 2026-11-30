@@ -208,3 +208,58 @@ class TestForms(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestQaReturn(_Base):
+    """The QA round's page-level P1/P2 cases (cid 7279524697)."""
+
+    def test_p1_1_every_writable_field_carries_a_restart_marker(self):
+        """裁定 B: 每个可写字段**旁**必须有「改后需重启／立即生效」。
+
+        Counted against the inputs, not against the page's word count: a badge
+        elsewhere on the page satisfies a ``count`` and says nothing beside the
+        field the operator is about to change.
+        """
+        page = self.render()
+        inputs = [chunk for chunk in page.split("<input ")[1:]]
+        self.assertGreaterEqual(len(inputs), 9, "可写字段少于 9 个操作")
+        for chunk in inputs:
+            ident = chunk.split('id="', 1)[1].split('"', 1)[0]
+            label = page.split(f'for="{ident}"', 1)[1].split("</label>", 1)[0]
+            self.assertTrue(
+                any(word in label for word in ("重启", "立即生效", "生效")),
+                f"{ident} 的标签没有重启标记：{label[:80]}")
+
+    def test_p1_4_the_matrix_distinguishes_roles(self):
+        rows = self.data()["permissions"]["rows"]
+        self.assertGreaterEqual(len(rows), 10)
+        distinct = {tuple(row["actions"]) for row in rows}
+        self.assertGreater(len(distinct), 1,
+                           "十个角色的动作集完全一样：矩阵答不了谁能建单")
+        by_role = {row["role"]: set(row["actions"]) for row in rows}
+        self.assertIn("create", by_role["supervisor"])
+        self.assertNotIn("create", by_role["worker"])
+        self.assertIn("comment", by_role["worker"])
+
+    def test_p1_4_the_matrix_comes_from_the_cli_policy(self):
+        from super_agent import issue_cli, role_config
+
+        table = role_config.load()
+        policy = issue_cli._policy(table)
+        rows = {row["role"]: set(row["actions"])
+                for row in self.data()["permissions"]["rows"]}
+        for action, allowed in policy.items():
+            for symbol in table.symbols():
+                self.assertEqual(symbol in allowed, action in rows[symbol],
+                                 f"{symbol}/{action} 与 --do 的门不一致")
+
+    def test_p2_2_derived_from_root_is_measured(self):
+        agent = dict(AGENT)
+        agent["paths"] = {"state_dir": "data",
+                          "engine_state_dir": str(Path(self._tmp.name) / "elsewhere")}
+        (self.root / "config" / "agent.json").write_text(
+            json.dumps(agent), encoding="utf-8")
+        rows = {row["name"]: row for row in self.data()["paths"]}
+        self.assertTrue(rows["state_dir"]["derived_from_root"], "相对值应随根")
+        self.assertFalse(rows["engine_state_dir"]["derived_from_root"],
+                         "根外的绝对路径不该标成随根")

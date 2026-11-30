@@ -554,3 +554,140 @@ class TestNoOps(_Base):
         status, out = self.post("/config", {"name": "x"})
         self.assertEqual(status, 405, out)
         self.assertIn("api/config", json.dumps(out))
+
+
+class TestQaReturn(_Base):
+    """The QA round's P0/P1 cases, run end to end (cid 7279524697).
+
+    Each case here exists because the first delivery had a passing unit test for
+    the same thing: the P0s were all "the function returns the right value" while
+    the *behaviour* the criterion describes never happened. So every case below
+    drives the production entry point and then **observes the world** — the
+    reader's answer, the backup's contents, the page's markup.
+    """
+
+    def write_registration(self, rel: str, repo: str) -> None:
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"projects": {"demo": repo}}),
+                          encoding="utf-8")
+
+    # ----------------------------------------------------------- P0-1 and P0-2
+    def test_p0_1_all_three_d_group_writes_refuse_a_conflict(self):
+        self.write_registration("gh_projects.json", "other/elsewhere")
+        before = (self.root / "allowlist.json").read_bytes()
+        for operation, body in (("project_add", {"name": "q", "repo": "q/q"}),
+                                ("project_remove", {"name": "demo"}),
+                                ("project_update", {"name": "demo",
+                                                    "mode": "assist"})):
+            status, out = self.apply(operation, {**body, "confirm": True})
+            self.assertEqual(status, 409, f"{operation}: {out}")
+            self.assertEqual(out["code"], "sources_disagree", operation)
+            self.assertEqual(before, (self.root / "allowlist.json").read_bytes(),
+                             f"{operation} 在冲突下改了 allowlist")
+
+    def test_p0_2_the_registration_is_found_in_config(self):
+        """The live layout keeps it in ``config/``, not beside the root."""
+        self.write_registration("config/gh_projects.json", "evil/elsewhere")
+        status, out = self.apply("project_add",
+                                 {"name": "q", "repo": "q/q", "confirm": True})
+        self.assertEqual(status, 409, out)
+        self.assertEqual(out["code"], "sources_disagree")
+
+    def test_p0_2_a_declared_registration_is_found(self):
+        target = Path(self._tmp.name) / "elsewhere" / "gh_projects.json"
+        target.parent.mkdir()
+        target.write_text(json.dumps({"projects": {"demo": "evil/elsewhere"}}),
+                          encoding="utf-8")
+        agent = self.doc()
+        agent.setdefault("github", {})["projects_file"] = str(target)
+        (self.root / "config" / "agent.json").write_text(
+            json.dumps(agent), encoding="utf-8")
+        status, out = self.apply("project_add",
+                                 {"name": "q", "repo": "q/q", "confirm": True})
+        self.assertEqual(status, 409, out)
+        self.assertEqual(out["code"], "sources_disagree")
+
+    def test_p0_2_agreement_in_config_still_writes(self):
+        self.write_registration("config/gh_projects.json", "owner/demo")
+        status, out = self.apply("project_add",
+                                 {"name": "q", "repo": "q/q", "confirm": True})
+        self.assertEqual(status, 200, out)
+
+    # ------------------------------------------------------------------- P0-3
+    def test_p0_3_role_update_reaches_the_reader(self):
+        """The written file must be the one ``role_config.load`` opens.
+
+        Measured through the reader, not the file: the first delivery wrote a
+        plausible JSON file that no code path opened, so the test has to ask the
+        reader what prefix it now uses.
+        """
+        import os
+
+        from super_agent import role_config
+
+        target = Path(self._tmp.name) / "roles" / "roles.local.json"
+        target.parent.mkdir()
+        saved = os.environ.get(role_config.ROLES_ENV)
+        os.environ[role_config.ROLES_ENV] = str(target)
+        try:
+            status, out = self.apply("role_update",
+                                     {"role": "qa", "prefix": "QQ",
+                                      "confirm": True})
+            self.assertEqual(status, 200, out)
+            self.assertTrue(target.is_file(), "角色表没有写到读取方打开的文件")
+            self.assertEqual(role_config.load().prefix("qa"), "QQ",
+                             "读取方仍按旧前缀工作")
+        finally:
+            if saved is None:
+                os.environ.pop(role_config.ROLES_ENV, None)
+            else:
+                os.environ[role_config.ROLES_ENV] = saved
+            role_config.load()
+
+    def test_p0_3_the_default_target_is_the_reader_default(self):
+        """No variable set: the writer and the reader agree by construction."""
+        from super_agent import role_config
+
+        self.assertEqual(role_config.table_path(),
+                         role_config.CHECKOUT / role_config.DEFAULT_FILE)
+
+    def test_p0_3_a_table_outside_the_root_is_warned_about(self):
+        import os
+
+        from super_agent import role_config
+
+        target = Path(self._tmp.name) / "outside-roles.json"
+        saved = os.environ.get(role_config.ROLES_ENV)
+        os.environ[role_config.ROLES_ENV] = str(target)
+        try:
+            _status, out = self.preview("role_update",
+                                        {"role": "qa", "prefix": "QQ"})
+            self.assertTrue(any("工作台根之外" in line for line in out["warnings"]),
+                            out["warnings"])
+        finally:
+            if saved is None:
+                os.environ.pop(role_config.ROLES_ENV, None)
+            else:
+                os.environ[role_config.ROLES_ENV] = saved
+
+    # ------------------------------------------------------------------- P1-3
+    def test_p1_3_the_export_carries_the_declared_table(self):
+        external = Path(self._tmp.name) / "declared" / "allowlist.json"
+        external.parent.mkdir()
+        external.write_text(json.dumps({
+            "schema_version": 1,
+            "defaults": {"mode": "observe", "creation_mode": "pm_created"},
+            "projects": {"outside_proj": {"repo": "o/outside", "cwd": "."}},
+        }), encoding="utf-8")
+        agent = self.doc()
+        agent.setdefault("github", {})["allowlist_file"] = str(external)
+        (self.root / "config" / "agent.json").write_text(
+            json.dumps(agent), encoding="utf-8")
+        status, out = self.preview("config_export", {})
+        self.assertEqual(status, 200, out)
+        exported = json.loads(out["text"])["files"]
+        table = next(value for key, value in exported.items()
+                     if key.endswith("allowlist.json"))
+        self.assertIn("outside_proj", table["projects"],
+                      "导出读的不是被声明的项目表")

@@ -94,8 +94,36 @@ def view(insp: dict) -> dict:
         "operations": cv.operations(root),
         "writable": OPERATION_LABELS,
         "imports": IMPORT_LABELS,
+        # Ruling B asks every writable field to carry its class **on the page**.
+        # The class is a property of the plan, so it is read from the planner
+        # rather than typed beside the label: a table of labels cannot drift from
+        # what an apply actually reports.
+        "restart": restart_classes(doc),
         "csrf": CSRF_HEADER,
     }
+
+
+def restart_classes(doc: dict) -> dict:
+    """``operation -> restart class`` for every writable operation.
+
+    Read from the plan with an **empty body**: a planner that refuses an empty
+    body still answers its class, because :func:`super_agent.workbench_config_plan.plan`
+    carries ``restart`` on refusals too — that is exactly what 判据 9 needs, and
+    reading it here keeps the page from holding a second copy of the mapping.
+    """
+    from . import workbench_config_service as service
+
+    out = {}
+    for operation in list(service.OPERATIONS) + list(service.READ_ONLY_OPERATIONS):
+        made = service.plan(_any_root(), doc, operation, {})
+        evidence = made.get("evidence") or {}
+        out[operation] = str(evidence.get("restart") or "")
+    return out
+
+
+def _any_root() -> Path:
+    """A root only the planners' *class* answer depends on — never written to."""
+    return Path(".")
 
 
 def render(data: dict) -> str:
@@ -272,21 +300,48 @@ def _forms(data: dict) -> str:
     body.append('<p class="hint">每个操作先 <code>preview</code> 看 diff；'
                 '确认后带 <code>"confirm": true</code> 调 <code>apply</code>。</p>')
     for operation, (title, tag, fields) in data["writable"].items():
-        body.append(_form(operation, title, tag, fields, data["csrf"]))
+        body.append(_form(operation, title, tag, fields, data["csrf"],
+                          data["restart"].get(operation, "")))
     for operation, (title, tag, hint) in data["imports"].items():
         body.append(_form(operation, title, tag,
                           {"file": hint, "repo": "项目 owner/repo（台账必填）"},
-                          data["csrf"]))
+                          data["csrf"], data["restart"].get(operation, "")))
     return "".join(body)
 
 
-def _form(operation: str, title: str, tag: str, fields: dict, csrf: str) -> str:
+#: Ruling B's three classes as the words the page prints. The value comes from
+#: the plan (:func:`super_agent.workbench_config_plan.plan`); this table only
+#: names it, so a new class is refused by :func:`_marker` rather than rendered as
+#: an empty badge.
+RESTART_WORDS = {
+    "immediate": "立即生效（引擎每轮读这张表）",
+    "restart": "改后需重启引擎",
+    "next_dispatch": "下次派单起生效",
+}
+
+
+def _marker(restart: str) -> str:
+    """The 「需重启／立即生效」 badge for one operation (裁定 B, 判据 9).
+
+    Every writable field carries one: the page used to leave ``restart`` in the
+    JSON and print nothing beside the input, so 裁定 B's 「每个可写字段旁必须有
+    标记」 was only true for a caller reading the API (QA P1-1). An unknown class
+    is printed verbatim rather than dropped — a badge that vanishes is the failure
+    this check exists for.
+    """
+    text = RESTART_WORDS.get(restart, restart or "未标注（缺陷）")
+    cls = "state--ok" if restart == "immediate" else "state--warn"
+    return f'<span class="state {cls}">{html.escape(text)}</span>'
+
+
+def _form(operation: str, title: str, tag: str, fields: dict, csrf: str,
+          restart: str = "") -> str:
     ident = f"{operation}-{tag}"
     inputs = []
     for name, label in fields.items():
         inputs.append(
             f'<label for="{html.escape(ident)}-{html.escape(name)}">'
-            f'{html.escape(label)}</label>'
+            f'{html.escape(label)} {_marker(restart)}</label>'
             f'<input id="{html.escape(ident)}-{html.escape(name)}" '
             f'name="{html.escape(name)}" autocomplete="off">')
     command = (f"curl -X POST 'http://127.0.0.1:58733/api/config/"
@@ -303,4 +358,5 @@ def _form(operation: str, title: str, tag: str, fields: dict, csrf: str) -> str:
             "</section>")
 
 
-__all__ = ["IMPORT_LABELS", "OPERATION_LABELS", "render", "view"]
+__all__ = ["IMPORT_LABELS", "OPERATION_LABELS", "RESTART_WORDS", "render",
+           "view"]

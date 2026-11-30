@@ -167,7 +167,7 @@ def _pre_import_backup(dest: Path) -> dict:
     anyway" would remove the only evidence of what the root looked like before.
     """
     packable = (workbench_backup_plan.walk(dest, mode="full",
-                                           trash_name=workbench_backup_create.trash_name(dest))[0]
+                                           trash_path=workbench_backup_create.trash_rel(dest))[0]
                 if dest.is_dir() else [])
     if not packable:
         return {"ok": True, "path": "", "skipped": True}

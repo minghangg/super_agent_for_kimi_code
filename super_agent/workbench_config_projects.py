@@ -27,15 +27,13 @@ from pathlib import Path
 
 from . import allowlist
 from .workbench_config_plan import IMMEDIATE, plan, rel, rooted
+from .workbench_config_registry import project_problems
 
 #: Fields D3 may change. ``repo`` is absent on purpose: changing a repository is
 #: removing one project and adding another, and an edit that silently moves a
 #: project's identity is how #140's "no frames arrive" happens.
 EDITABLE_PROJECT_FIELDS = ("mode", "creation_mode", "cwd")
 
-#: The Issue-channel registration table, beside the allowlist. Read only to
-#: detect the inconsistency 判据 12 refuses to write through.
-GH_PROJECTS_NAME = "gh_projects.json"
 
 
 class TableShapeError(ValueError, TypeError):
@@ -77,42 +75,19 @@ def read_project_table(root, doc: dict) -> dict:
     return data
 
 
-def project_problems(root, table: dict, doc: dict) -> list[str]:
-    """Two project sources that disagree, spelled out (判据 12).
+def precheck(root, doc: dict, *, env=None) -> dict | None:
+    """The one gate every D-group write passes before it plans anything.
 
-    Ruling A（甲）: ``allowlist.json`` is the only project truth and
-    ``gh_projects.json`` is the **Issue channel** registration — a different
-    fact with a confusingly similar name. They are allowed to differ in
-    membership (not every Issue channel needs scheduling, and every scheduled
-    project needs a channel). They may not disagree about a repository: the same
-    short name pointing at two repositories means a write has two answers about
-    which repo it is editing.
+    Returns ``None`` when the write may proceed, else a finished refusal plan.
+    It exists because the first version called :func:`project_problems` from
+    ``project_add`` only: ``project_remove`` and ``project_update`` had no gate at
+    all, and an operation that forgets the gate looks exactly like one that
+    passes (QA P0-1). One entrance, three callers, so forgetting is not possible
+    without deleting the call.
+
+    The refusal is ``sources_disagree`` — the code 判据 12 names — and it is
+    returned **before** the table is edited, so the bytes never move.
     """
-    registration = rooted(root, GH_PROJECTS_NAME)
-    if not registration.is_file():
-        return []
-    try:
-        raw = json.loads(registration.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return [f"{GH_PROJECTS_NAME} 读不出：{type(exc).__name__}: {exc}"]
-    rows = raw.get("projects") if isinstance(raw, dict) else None
-    if not isinstance(rows, dict):
-        return [f"{GH_PROJECTS_NAME} 没有 projects 表（或不是对象）"]
-    problems = []
-    listed = (table.get("projects") or {}) if isinstance(table, dict) else {}
-    for name, repo in sorted(rows.items()):
-        entry = listed.get(name)
-        if not isinstance(entry, dict):
-            continue
-        mine = str(entry.get("repo") or "")
-        if str(repo) and mine and str(repo).lower() != mine.lower():
-            problems.append(
-                f"{name}：allowlist 写 {mine}，{GH_PROJECTS_NAME} 写 {repo}")
-    return problems
-
-
-def project_add(root, doc: dict, body: dict) -> dict:
-    """D2: append one project. Backing up and writing are the service's job."""
     target = rel(root, allowlist_path(root, doc))
     try:
         table = read_project_table(root, doc)
@@ -120,10 +95,20 @@ def project_add(root, doc: dict, body: dict) -> dict:
         return plan(target=target, document={}, restart=IMMEDIATE,
                     code="table_unreadable",
                     errors=[f"项目表读不出，未写入：{type(exc).__name__}: {exc}"])
-    problems = project_problems(root, table, doc)
+    problems = project_problems(root, table, doc, env=env)
     if problems:
         return plan(target=target, document={}, restart=IMMEDIATE,
                     code="sources_disagree", errors=problems)
+    return None
+
+
+def project_add(root, doc: dict, body: dict) -> dict:
+    """D2: append one project. Backing up and writing are the service's job."""
+    target = rel(root, allowlist_path(root, doc))
+    refused = precheck(root, doc)
+    if refused is not None:
+        return refused
+    table = read_project_table(root, doc)
     projects = table.setdefault("projects", {})
     name = str(body.get("name") or "").strip()
     if not name:
@@ -167,12 +152,10 @@ def project_remove(root, doc: dict, body: dict, *, ledger: dict | None = None) -
     the membership rule.
     """
     target = rel(root, allowlist_path(root, doc))
-    try:
-        table = read_project_table(root, doc)
-    except (OSError, ValueError) as exc:
-        return plan(target=target, document={}, restart=IMMEDIATE,
-                    code="table_unreadable",
-                    errors=[f"项目表读不出，未写入：{type(exc).__name__}: {exc}"])
+    refused = precheck(root, doc)
+    if refused is not None:
+        return refused
+    table = read_project_table(root, doc)
     name = str(body.get("name") or "").strip()
     projects = table.get("projects") or {}
     entry = projects.get(name)
@@ -215,12 +198,10 @@ def project_update(root, doc: dict, body: dict) -> dict:
     typed the wrong repository needs to know what to do next, not just "no".
     """
     target = rel(root, allowlist_path(root, doc))
-    try:
-        table = read_project_table(root, doc)
-    except (OSError, ValueError) as exc:
-        return plan(target=target, document={}, restart=IMMEDIATE,
-                    code="table_unreadable",
-                    errors=[f"项目表读不出，未写入：{type(exc).__name__}: {exc}"])
+    refused = precheck(root, doc)
+    if refused is not None:
+        return refused
+    table = read_project_table(root, doc)
     name = str(body.get("name") or "").strip()
     entry = (table.get("projects") or {}).get(name)
     if not isinstance(entry, dict):
@@ -293,6 +274,5 @@ def _impact(ledger: dict, repo: str) -> tuple[int, int]:
     return len(active), len(issues)
 
 
-__all__ = ["EDITABLE_PROJECT_FIELDS", "GH_PROJECTS_NAME", "TableShapeError",
-           "allowlist_path", "project_add", "project_problems", "project_remove",
-           "project_update", "read_project_table"]
+__all__ = ["EDITABLE_PROJECT_FIELDS", "TableShapeError", "allowlist_path", "precheck",
+           "project_add", "project_remove", "project_update", "read_project_table"]

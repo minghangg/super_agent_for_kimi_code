@@ -270,7 +270,7 @@ def export(root, doc: dict, operation: str, body: dict) -> dict:
     if operation == "config_export":
         from . import workbench_config_io as cfg_io
 
-        return cfg_io.export(root)
+        return cfg_io.export(root, doc)
     return result("config_export", ok=False, code="unknown_operation",
                   errors=[f"没有这个导出操作 {operation!r}"])
 

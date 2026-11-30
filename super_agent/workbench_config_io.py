@@ -48,13 +48,33 @@ REFUSED_PREFIXES = ("auth/", "auth\\")
 scan_text = plan_mod.scan_text
 
 
-def export(root) -> dict:
+def export_paths(root, doc: dict) -> list[tuple[str, Path]]:
+    """``(label, path)`` for every file an export carries.
+
+    The project table is resolved through ``github.allowlist_file`` — the same
+    rule the D-group write uses (:func:`super_agent.workbench_config_projects.allowlist_path`)
+    — because an export that reads ``<root>/allowlist.json`` while the write edits
+    the declared file exports a different table than the one being changed (QA
+    P1-3). The label is root-relative when the file is inside the root and the
+    file name alone when it is not: an export must not carry a deployment's
+    absolute path.
+    """
+    from . import workbench_config_projects as projects
+
+    table = projects.allowlist_path(root, doc)
+    label = projects.rel(root, table)
+    if not label or Path(label).is_absolute():
+        label = table.name
+    return [("config/agent.json", Path(root) / "config" / "agent.json"),
+            (label, table)]
+
+
+def export(root, doc: dict | None = None) -> dict:
     """``{"files": {rel: document}}`` — redacted, scanned, or a refusal."""
     base = Path(root)
     files: dict = {}
     warnings: list[str] = []
-    for rel in EXPORT_FILES:
-        path = base / rel
+    for rel, path in export_paths(base, doc or {}):
         if not path.is_file():
             warnings.append(f"{rel} 不存在，导出里没有它")
             continue
@@ -74,8 +94,8 @@ def export(root) -> dict:
     # being exported, before redaction drops anything, because a credential
     # pasted into some other key is a finding about the deployment and must not
     # be exported either.
-    for rel in sorted(files):
-        rule = scan_text(json.dumps(_original(root, rel), ensure_ascii=False))
+    for rel, path in export_paths(base, doc or {}):
+        rule = scan_text(json.dumps(_read_or_empty(path), ensure_ascii=False))
         if rule:
             return result("config_export", ok=False, code="credential_shape",
                           evidence={"rule": rule, "file": rel},
@@ -172,10 +192,10 @@ def conflicts(old: dict, new: dict) -> list[dict]:
     return out
 
 
-def _original(root, rel: str) -> dict:
+def _read_or_empty(path) -> dict:
     """The document before redaction: what the credential scan must look at."""
     try:
-        return json.loads((Path(root) / rel).read_text(encoding="utf-8"))
+        return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return {}
 
@@ -192,4 +212,4 @@ def merge(current: dict, incoming: dict) -> dict:
 
 
 __all__ = ["DROPPED_FIELDS", "EXPORT_FILES", "REFUSED_PREFIXES", "conflicts",
-           "export", "merge", "prepare_import"]
+           "export", "export_paths", "merge", "prepare_import"]

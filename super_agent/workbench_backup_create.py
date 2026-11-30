@@ -118,7 +118,7 @@ def create(root, *, out=None, mode: str = "auto",
                       errors=[f"mode 只能是 auto/full/config_only，实际 {mode!r}"])
 
     included, directories, excluded = walk(base, mode=mode,
-                                           trash_name=trash_name(base))
+                                           trash_path=trash_rel(base))
     if not included and mode == "full":
         return result("backup_create", ok=False, code="nothing_to_back_up",
                       evidence={"root": str(base), "excluded": _pairs(excluded)},
@@ -214,14 +214,17 @@ def _reason_counts(rows) -> dict:
     return counts
 
 
-def trash_name(base: Path) -> str:
-    """The configured recycle bin's top-level name, or ``"trash"`` (#151 P3).
+def trash_rel(base: Path) -> str:
+    """The configured recycle bin as an **exact relative path**, or ``""``.
 
-    Only a name matters to :func:`walk`, and only when the bin sits inside the
-    root: a bin elsewhere is not below ``base``, so nothing below it can collide.
-    An unreadable document answers the default — this is a backup, and refusing
-    to pack because the bin's address will not parse would be a worse failure
-    than excluding the default directory.
+    Exact, not a name: :func:`super_agent.workbench_backup_plan.walk` excludes one
+    directory, and matching a name at any depth dropped business data that
+    happened to share it (QA P0-4). A bin outside ``base`` answers ``""`` — it is
+    not below the root, so nothing there can be packed by accident.
+
+    An unreadable document answers the default: this is a backup, and refusing to
+    pack because the bin's address will not parse would be a worse failure than
+    excluding the default directory.
     """
     from . import agent_config, workbench_trash
 
@@ -233,7 +236,7 @@ def trash_name(base: Path) -> str:
         except agent_config.AgentConfigError:
             doc = {}
     path, _source = workbench_trash.for_document(doc, root=base)
-    return path.name if workbench_trash.inside(path, base) else ""
+    return workbench_trash.relative_to(path, base)
 
 
 def _schema_version(base: Path) -> int | None:
@@ -260,4 +263,4 @@ def _iso(now: float) -> str:
 
 
 __all__ = ["CHUNK", "FORMAT_VERSION", "MANIFEST_NAME", "PAYLOAD_DIR", "PKG_PREFIX",
-           "create", "live_engine", "sha256_file", "trash_name"]
+           "create", "live_engine", "sha256_file", "trash_rel"]

@@ -86,6 +86,42 @@ SESSION_PREFIX_HINTS = ("wk-", "pm-", "qa-", "scout-", "steward-", "auditor-",
 ENV_ALIASES = "SAFKC_SUPERVISOR_ALIASES"
 DEFAULT_FILE = Path("config") / "roles.local.json"
 
+#: The variable a deployment can use to move the table somewhere else (#151
+#: P0-3). It is read **first** so one name answers "which file is in force" for
+#: both the reader and the workbench's write path.
+ROLES_ENV = "SAFKC_ROLES_FILE"
+
+#: This package's checkout root — the anchor that was missing. ``role_config``
+#: used ``Path("config")/…`` (relative to the process CWD) while
+#: ``issue_cli.DEFAULT_ROLES`` used ``<checkout>/config/…``; the workbench writes
+#: ``<root>/config/…``. Three answers, one file (QA P0-3).
+CHECKOUT = Path(__file__).resolve().parents[1]
+
+
+def table_path(env=None) -> Path:
+    """The role table's path: ``$SAFKC_ROLES_FILE``, else ``<checkout>/config/…``.
+
+    One function, so the writer cannot write a file nobody reads. The CWD-relative
+    default is gone: a relative default means the same command run from two
+    directories reads two different tables, which is the class of bug #98 P0-1
+    exists for.
+    """
+    import os
+
+    raw = str((os.environ if env is None else env).get(ROLES_ENV) or "").strip()
+    if raw:
+        return Path(os.path.expanduser(raw)).resolve()
+    return CHECKOUT / DEFAULT_FILE
+
+
+def inside(path, root) -> bool:
+    """Whether ``path`` sits below ``root`` — the "does this write stay local" test."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
 
 def _split_aliases(raw) -> list[str]:
     if isinstance(raw, (list, tuple)):
@@ -178,7 +214,11 @@ class RoleConfig:
 
 
 def load(path: str | Path | None = None, env: str | None = None) -> RoleConfig:
-    """Build the effective table: built-in, then the private file, then env."""
+    """Build the effective table: built-in, then the private file, then env.
+
+    ``path`` defaults to :func:`table_path`, so an absent argument means the one
+    file a writer would also target (#151 P0-3).
+    """
     prefixes = dict(DEFAULT_PREFIX)
     delivery = dict(DEFAULT_DELIVERY)
     aliases: dict[str, str] = {}
@@ -188,7 +228,7 @@ def load(path: str | Path | None = None, env: str | None = None) -> RoleConfig:
     source = "builtin"
     error = ""
 
-    target = Path(path) if path else DEFAULT_FILE
+    target = Path(path) if path else table_path()
     if target.is_file():
         try:
             data = json.loads(target.read_text(encoding="utf-8"))

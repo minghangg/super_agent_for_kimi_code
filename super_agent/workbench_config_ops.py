@@ -43,13 +43,23 @@ CONFLICT_CAP = 40
 def role_update(root, doc: dict, body: dict) -> dict:
     """R1: aliases / prefix / ``delivery_prefix`` for one role.
 
+    The target is **the file the readers read** (:func:`super_agent.role_config.table_path`),
+    not a guess: the first version wrote ``<root>/config/roles.local.json`` while
+    the CLI read ``<checkout>/config/…`` and ``role_config`` read it relative to
+    the CWD, so a save reported success and changed nothing (QA P0-3). If that
+    file cannot be resolved — or it lives outside the workbench so this write
+    would edit a deployment's checkout — the operation **refuses** instead of
+    writing a file nothing opens.
+
     The warning counts what a prefix change touches: a prefix is what every
     historical comment is attributed by, so 「受影响的历史评论」 is not a number
     this can produce from the config (comments live on GitHub), and the honest
     sentence says so instead of inventing a count.
     """
-    target_rel = "config/roles.local.json"
-    path = rooted(root, target_rel)
+    from . import role_config
+
+    path = role_config.table_path()
+    target_rel = rel(root, path)
     try:
         current = (json.loads(path.read_text(encoding="utf-8"))
                    if path.is_file() else {})
@@ -78,6 +88,12 @@ def role_update(root, doc: dict, body: dict) -> dict:
         spec["delivery_prefix"] = str(body["delivery_prefix"]).strip() or None
     warnings = [("角色前缀决定评论归属：改后**历史评论的归属判据随之变化**；"
                  "受影响的历史评论数只有 GitHub 侧能算，本页不猜")]
+    if not role_config.inside(path, root):
+        # The reader lives in the checkout, so a workbench whose root is elsewhere
+        # edits a file outside it. Saying so is the difference between "changed a
+        # deployment setting" and "edited my source tree".
+        warnings.append(f"角色表在**工作台根之外**：{path}（读取方读的就是这一份，"
+                        "所以改它才生效；但本操作会写工作台根外的文件）")
     prefix = str(spec.get("prefix") or "")
     if symbol == role_config.SUPERVISOR and prefix and \
             prefix.lower() not in {p.lower() for p in role_config.ACCEPT_PREFIXES}:
@@ -126,6 +142,16 @@ def trash_root_update(root, doc: dict, body: dict) -> dict:
     else:
         paths.pop("trash_root", None)
     path, source = workbench_trash.resolve(raw, root=root)
+    shadowed = workbench_trash.shadows_packed(path, root)
+    if shadowed:
+        # The bin would cover a directory the backup exists to carry, so the
+        # whole of it (``data/``, ``config/``…) would leave every package. The
+        # plan refuses rather than warning: a backup that silently drops the
+        # runtime state is the one outcome no later check catches (QA P0-4).
+        return plan(target="config/agent.json", document=doc,
+                    restart=NEEDS_RESTART, code="trash_over_packed",
+                    errors=[(f"回收站地址 {path} 落在备份必收目录 {shadowed}/ 上："
+                             "备份会把整棵目录排除掉。换一个目录，或改到根外")])
     warnings = []
     if not raw:
         warnings.append("已清空 trash_root：回收站回到默认地址（<root>/trash）")

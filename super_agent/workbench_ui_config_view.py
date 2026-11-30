@@ -33,7 +33,8 @@ import json
 import socket
 from pathlib import Path
 
-from . import allowlist, config_defaults, role_config, workbench_trash
+from . import allowlist, config_defaults, workbench_trash
+from .workbench_ui_config_roles import permissions
 
 #: The four loopback ports this deployment binds, with the key each comes from.
 #: Order is the reading order: the bus first because everything else talks to it.
@@ -82,15 +83,39 @@ def paths(doc: dict, root) -> list[dict]:
     A relative value is shown as the declared text plus the resolved form, because
     "``data``" and "``D:/wb/data``" are the same fact written two ways and an
     operator debugging a path needs to see both.
+
+    ``derived_from_root`` is **measured, not declared** (QA P2-2): a relative
+    value follows the root, an absolute one is independent of it, and a row that
+    hard-coded ``True`` labelled an absolute ``D:/…/data`` as root-derived. The
+    last column of :data:`PATHS` is therefore a *kind* (``follows``), and the
+    answer per deployment is computed from the value the document actually holds.
     """
     out = []
-    for name, key, derived, role in PATHS:
+    for name, key, follows, role in PATHS:
         raw = _get(doc, key)
         effective = _anchor(raw, root) if raw else ""
+        derived = _follows_root(raw, root) if follows else False
         out.append({"name": name, "key": key, "declared": raw or "",
                     "effective": effective, "derived_from_root": derived,
                     "role": role})
     return out
+
+
+def _follows_root(raw, root) -> bool:
+    """Whether the declared value resolves *below* ``root``.
+
+    An absolute value inside the root is still root-derived in effect; one outside
+    it is not. An undeclared value answers ``False`` — "not configured" is not a
+    derivation, and the page prints the effective empty cell beside it.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    try:
+        Path(_anchor(text, root)).resolve().relative_to(Path(root).resolve())
+        return True
+    except (ValueError, OSError):
+        return False
 
 
 def trash(doc: dict, root) -> dict:
@@ -253,30 +278,6 @@ def auth(root) -> dict:
     configured = any(row["bytes"] > 0 and not row["is_dir"] for row in rows)
     return {"ok": True, "problem": "", "rows": rows, "configured": configured,
             "note": "只看文件名与字节数，不显示内容；本单不做权限修改"}
-
-
-def permissions() -> dict:
-    """A2: the role → action matrix, derived from the two tables that decide it.
-
-    A role's **comment prefix** comes from :data:`role_config.DEFAULT_PREFIX`;
-    the actions a comment can name come from :data:`super_agent.markers.NOTIFY_ACTIONS`.
-    Nothing is invented: the matrix says what the code accepts, and the page
-    labels it "只读" because changing a permission is its own ticket.
-    """
-    from . import markers
-
-    rows = []
-    for symbol in role_config.BUILTIN_ROLES:
-        rows.append({
-            "role": symbol,
-            "prefix": role_config.DEFAULT_PREFIX.get(
-                symbol, role_config.DEFAULT_SUPERVISOR_PREFIX),
-            "delivery_prefix": role_config.DEFAULT_DELIVERY.get(symbol),
-            "actions": sorted(markers.NOTIFY_ACTIONS),
-        })
-    return {"ok": True, "rows": rows,
-            "actions": sorted(markers.NOTIFY_ACTIONS),
-            "note": "只读矩阵：谁用哪个前缀、可用哪些动作；改权限另立单"}
 
 
 def ledger(root, doc: dict, *, config_path=None) -> dict:

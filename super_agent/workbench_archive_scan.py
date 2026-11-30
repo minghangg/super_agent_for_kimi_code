@@ -141,11 +141,6 @@ def scan(kind, *, root, source=None, sanctioned: bool = False) -> dict:
     if not src.is_dir():
         return result("archive_scan", code="empty", evidence=empty,
                       warnings=[f"来源目录不存在：{src}（没有可归档的 {kind}）"])
-    if refused:
-        code, why = refused
-        return result("archive_scan", ok=False, code=code,
-                      evidence={"source": str(src), "root": str(base)},
-                      errors=[why])
     try:
         active = workbench_archive_guard.active_ids(base)
     except workbench_archive_guard.ClaimIndexUnreadable as exc:
