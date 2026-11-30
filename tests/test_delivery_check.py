@@ -34,12 +34,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 #: ``AttributeError: 'NoneType' has no __dict__`` when the entry is missing.
 #: A plain import registers it, which is also what ``delivery_check`` itself
 #: does for its two halves.
-import delivery_check as dc  # noqa: E402
-import delivery_core  # noqa: E402
-import delivery_gates  # noqa: E402
-import delivery_text  # noqa: E402
-import module_size as ms  # noqa: E402
-import size_baseline as sb  # noqa: E402
+import delivery_check as dc
+import delivery_core
+import delivery_gates
+import delivery_text
+import module_size as ms
+import size_baseline as sb
 
 
 def _parse(text: str):
