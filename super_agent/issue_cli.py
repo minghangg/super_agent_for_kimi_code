@@ -641,6 +641,9 @@ def cmd_create(args, ctx) -> int:
     head = body if _already_prefixed(body, pfx) else f"{pfx} {body}"
     payload = {"title": args.title, "body": head.strip()}
     labels = [x.strip() for x in (args.labels or "").split(",") if x.strip()]
+    flow_label = f"flow:{getattr(args, 'flow', None) or 'standard'}"
+    if flow_label not in labels and not any(x.startswith("flow:") for x in labels):
+        labels.append(flow_label)
     if not getattr(args, "open", False) and HOLD_LABEL not in labels:
         labels.append(HOLD_LABEL)
     if labels:
@@ -1152,6 +1155,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--body", default="")
     p.add_argument("--body-file")
     p.add_argument("--labels", default="")
+    p.add_argument("--flow", default="standard", choices=["standard", "at"],
+                   help="分支标签 flow:<值>，默认 standard；建单即打，避免漏选分支")
     p.add_argument("--worker-name")
     p.add_argument("--open", action="store_true",
                    help="建单即开工（不挂 stage:on-hold）")
