@@ -215,10 +215,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         row = registry.find("path", path)
         if row is not None:
-            self._html(200, self._render(row.name), extra=self._cookie_header())
+            self._html(200, self._render(row.name, parts.query),
+                       extra=self._cookie_header())
             return
         if registry.find("api", path) is not None:
-            self._json(200, self._payload(path))
+            self._json(200, self._payload(path, parts.query))
             return
         name = _project_name(path)
         if name is not None:
@@ -248,12 +249,13 @@ class _Handler(BaseHTTPRequestHandler):
                          "detail": "只回答 loopback 的 Host"})
         return True
 
-    def _render(self, name: str) -> str:
-        # One lookup; the row says which view feeds which renderer (#150 批 1).
-        return registry.render_page(name, self.server.inspection())
+    def _render(self, name: str, query: str = "") -> str:
+        # One lookup; the row says which view feeds which renderer, and whether
+        # that view reads the query string (#150 批 1, #152).
+        return registry.render_page(name, self.server.inspection(), query)
 
-    def _payload(self, path: str) -> dict:
-        return registry.payload(path, self.server.inspection())
+    def _payload(self, path: str, query: str = "") -> dict:
+        return registry.payload(path, self.server.inspection(), query)
 
     def _read_only(self):
         """405 for every writing verb with no write route behind it.

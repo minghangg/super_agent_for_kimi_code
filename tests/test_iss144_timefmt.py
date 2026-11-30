@@ -59,6 +59,36 @@ class Conversion(unittest.TestCase):
         with self.assertRaises(timefmt.TimefmtError):
             timefmt.local("2026-11-28T00:00:00Z", tz="Mars/Olympus")
 
+
+class Instant(unittest.TestCase):
+    """#152 硬判据 2: comparisons need instants, because text order is wrong.
+
+    ``+08:00`` sorts *after* ``+00:00`` as a string while being eight hours
+    earlier, so any page that compared stored stamps as text would report a
+    timeline out of order — silently, and only for the rows written by a machine
+    in the other zone.
+    """
+
+    def test_east_eight_sorts_before_a_later_utc_instant(self):
+        early = timefmt.instant("2026-11-20T01:00:00+08:00")   # 17:00Z
+        late = timefmt.instant("2026-11-19T18:00:00+00:00")    # 18:00Z
+        self.assertGreater("2026-11-20T01:00:00+08:00",
+                           "2026-11-19T18:00:00+00:00", "字符串比较本身就是错的")
+        self.assertLess(early, late)
+
+    def test_a_naive_stamp_is_utc_like_local_does_it(self):
+        self.assertEqual(timefmt.instant("2026-11-28T00:00:00"),
+                         datetime(2026, 11, 28, tzinfo=timezone.utc))
+
+    def test_the_answer_is_always_utc_whatever_the_offset(self):
+        moment = timefmt.instant("2026-11-28T08:00:00+08:00")
+        self.assertEqual(moment.tzinfo, timezone.utc)
+        self.assertEqual(moment.hour, 0)
+
+    def test_an_unparsable_value_is_none_not_an_exception(self):
+        for bad in (None, "", "someday", "2026-11-31T00:00:00Z"):
+            self.assertIsNone(timefmt.instant(bad), bad)
+
     def test_utc_zone_round_trips_the_stored_form(self):
         self.assertEqual(timefmt.local("2026-11-28T18:18:35Z", tz="UTC"),
                          "11-28 18:18")

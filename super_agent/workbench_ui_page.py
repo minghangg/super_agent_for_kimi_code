@@ -119,6 +119,22 @@ def warnings(lines: list[str], *, level: str = "WARN") -> str:
             f'<ul>{items}</ul></section>')
 
 
+def query_form(name: str, label: str, value, button: str) -> str:
+    """A GET form that carries one question in the query string.
+
+    GET because the page writes nothing and the token lives in the cookie
+    (#151): a POST form could not send the CSRF header a write route requires,
+    and this control has no write behind it at all. Shared by the timeline and
+    the search page rather than written twice — the second copy is where the
+    ``autocomplete="off"`` would go missing.
+    """
+    return ('<form method="get" action="" class="token">'
+            f'<label for="{html.escape(name)}">{html.escape(label)}</label>'
+            f'<input id="{html.escape(name)}" name="{html.escape(name)}" type="text" '
+            f'autocomplete="off" value="{html.escape(str(value or ""))}">'
+            f'<button type="submit">{html.escape(button)}</button></form>')
+
+
 def _yes_no(value, yes: str = "是", no: str = "否") -> str:
     return html.escape(yes if value else no)
 
@@ -309,6 +325,6 @@ def _refusal(view: dict) -> str:
     return "".join(body)
 
 
-__all__ = ["VERDICTS", "kv", "page", "render_backups", "render_config",
-           "render_not_found", "render_overview", "render_token_form", "table",
-           "warnings"]
+__all__ = ["VERDICTS", "kv", "page", "query_form", "render_backups",
+           "render_config", "render_not_found", "render_overview",
+           "render_token_form", "table", "warnings"]

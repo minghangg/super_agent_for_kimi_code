@@ -63,6 +63,29 @@ def local(ts, tz: str | None = None, fmt: str = SHORT_FMT) -> str:
     return stamp.astimezone(zone(tz)).strftime(fmt)
 
 
+def instant(ts) -> datetime | None:
+    """Stored ISO -> aware UTC instant, or ``None`` when it will not parse.
+
+    Comparisons need instants, not text: the engine writes ``+00:00`` and older
+    rows carry ``+08:00``, and those two do not sort chronologically as strings
+    (#152 硬判据 2). This is the parsing half of :func:`local` with the display
+    half removed, so a caller that only compares never pays for a zone lookup.
+
+    A value with no offset is read as UTC for the same reason :func:`local`
+    does it: every writer in this engine stamps UTC.
+    """
+    text = str(ts or "")
+    if not text:
+        return None
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc)
+
+
 def epoch(ts, tz: str | None = None, fmt: str = SHORT_FMT) -> str:
     """Epoch seconds -> local short string; unusable values become ``""``.
 

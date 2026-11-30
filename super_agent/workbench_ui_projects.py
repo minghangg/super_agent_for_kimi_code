@@ -43,14 +43,14 @@ gate instead of ``allowlist.load`` (whose reload rewrites ``.last-good``).
 """
 from __future__ import annotations
 
-import json
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from . import assignments, issuekey, timefmt, workbench_ui_config
+from . import workbench_index as index_mod
 
 #: The assignment ledger's file name, inside the runtime root.
-INDEX_NAME = "index.json"
+INDEX_NAME = index_mod.INDEX_NAME
 
 #: Non-terminal = the engine's own active set (:data:`assignments.ACTIVE_STATES`),
 #: reused rather than re-listed: a second whitelist here would drift from the
@@ -73,39 +73,32 @@ ROW_FIELDS = ("id", "thread", "issue", "role", "status", "session_key", "updated
 def ledger_path(root, doc: dict, cfg) -> Path | None:
     """The first existing ``index.json`` among the runtime roots, else ``None``.
 
-    Same candidate order as the health snapshot
-    (:func:`workbench_ui_config.runtime_dirs`): a deployment on another disk
-    keeps its ledger there, and a page that only looked under ``data/`` would
-    report a running engine's assignments as missing.
+    Kept as a local name; where the file may live is
+    :func:`super_agent.workbench_index.path`, one implementation for every
+    reader of the same file (#152).
     """
-    return workbench_ui_config.runtime_file(root, doc, cfg, INDEX_NAME)
+    return index_mod.path(root, doc, cfg)
 
 
 def ledger(root, doc: dict, cfg) -> dict:
     """``{ok, code, path, problem, records}``; never raises.
 
-    ``path`` is root-relative, like every other path this page publishes.
+    ``path`` is root-relative, like every other path this page publishes. The
+    file half is :func:`super_agent.workbench_index.document`; this function
+    only projects one table of it onto the seven fields the table shows.
     """
-    path = ledger_path(root, doc, cfg)
-    if path is None:
-        return {"ok": False, "code": "index_missing", "path": "", "records": [],
-                "problem": f"找不到运行态 {INDEX_NAME}：查过声明目录与 data/、state/"}
-    rel = workbench_ui_config.relative_to_root(path, root)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return {"ok": False, "code": "index_unreadable", "path": rel, "records": [],
-                "problem": f"{rel} 读不出：{type(exc).__name__}: {exc}"}
-    if not isinstance(raw, dict):
-        return {"ok": False, "code": "index_shape", "path": rel, "records": [],
-                "problem": f"{rel} 顶层不是对象"}
-    table = raw.get("assignments")
-    if not isinstance(table, dict):
+    doc_ = index_mod.document(root, doc, cfg)
+    if not doc_["ok"]:
+        return {"ok": doc_["ok"], "code": doc_["code"], "path": doc_["path"],
+                "problem": doc_["problem"], "records": []}
+    table, _problem = index_mod.table(doc_["raw"], "assignments")
+    if table is None:
         # A missing key is not "no assignments": it is a document this page does
         # not understand, and reading it as empty would report every project as
         # idle.
-        return {"ok": False, "code": "index_shape", "path": rel, "records": [],
-                "problem": f"{rel} 没有 assignments 表（或不是对象）"}
+        return {"ok": False, "code": "index_shape", "path": doc_["path"],
+                "problem": f"{doc_['path']} 没有 assignments 表（或不是对象）",
+                "records": []}
     records = []
     for aid, rec in sorted(table.items()):
         if not isinstance(rec, dict):
@@ -115,7 +108,8 @@ def ledger(root, doc: dict, cfg) -> dict:
         for key in ("thread", "role", "status", "session_key", "updated_at"):
             row[key] = str(row.get(key) or "")
         records.append(row)
-    return {"ok": True, "code": "", "path": rel, "problem": "", "records": records}
+    return {"ok": True, "code": "", "path": doc_["path"], "problem": "",
+            "records": records}
 
 
 def context(insp: dict) -> dict:
@@ -266,16 +260,12 @@ def _newest(records: list[dict]) -> datetime | None:
 
 
 def _parse(raw) -> datetime | None:
-    text = str(raw or "")
-    if not text:
-        return None
-    try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment
+    """Forwarder: parsing one stored stamp lives in :mod:`super_agent.timefmt`.
+
+    One implementation, because the timeline (#152) compares the same strings
+    and a second parser is how two pages start disagreeing about a ``Z``.
+    """
+    return timefmt.instant(raw)
 
 
 def _sorted(records: list[dict]) -> list[dict]:

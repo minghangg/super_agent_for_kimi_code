@@ -26,7 +26,14 @@ from typing import NamedTuple
 class Entry(NamedTuple):
     """One row: ``path`` is ``None`` for an API with no page; an empty ``title``
     keeps it out of the nav. ``view`` is ``(insp) -> dict``, ``render`` is
-    ``(view) -> str``, both ``"module:function"`` specs."""
+    ``(view) -> str``, both ``"module:function"`` specs.
+
+    ``query`` says the view takes the request's query string as a **second**
+    argument (``(insp, query) -> dict``). It is a row property rather than a
+    per-page branch in ``serve``: the handler passes the query to every row and
+    each row decides, so a page that reads ``?issue=81`` does not need a
+    special case added to the dispatcher (#152).
+    """
 
     path: str | None
     name: str
@@ -34,6 +41,7 @@ class Entry(NamedTuple):
     api: str | None
     view: str
     render: str | None
+    query: bool = False
 
 
 #: Every page and endpoint. **Adding a page is adding one row here.**
@@ -57,6 +65,15 @@ ENTRIES = (
     Entry("/health", "health", "健康", "/api/health.json",
           "workbench_ui_health:health_view",
           "workbench_ui_health_page:render_health"),
+    Entry("/timeline", "timeline", "时间线", "/api/timeline.json",
+          "workbench_ui_timeline:timeline_view",
+          "workbench_ui_timeline_page:render_timeline", True),
+    Entry("/backlog", "backlog", "积压", "/api/backlog.json",
+          "workbench_ui_timeline:backlog",
+          "workbench_ui_backlog_page:render_backlog"),
+    Entry("/search", "search", "搜索", "/api/search.json",
+          "workbench_ui_search:search_view",
+          "workbench_ui_search_page:render_search", True),
 )
 
 
@@ -120,20 +137,28 @@ def resolve(spec: str):
     return _CACHE[spec]
 
 
-def render_page(name: str, insp: dict) -> str:
-    """Compose one page: ``render(view(insp))``, both resolved lazily."""
+def render_page(name: str, insp: dict, query: str = "") -> str:
+    """Compose one page: ``render(view(insp[, query]))``, both resolved lazily.
+
+    ``query`` is the raw query string. A row that declares ``query=True`` gets
+    it as the second argument; every other row keeps the one-argument form, so
+    adding a page that reads ``?issue=81`` is still one row and no branch in the
+    handler (#152).
+    """
     row = find("name", name)
     if row is None or row.render is None:
         raise KeyError(f"没有注册这个页面（或它只有 API）：{name!r}")
-    return resolve(row.render)(resolve(row.view)(insp))
+    view = resolve(row.view)
+    return resolve(row.render)(view(insp, query) if row.query else view(insp))
 
 
-def payload(path: str, insp: dict) -> dict:
+def payload(path: str, insp: dict, query: str = "") -> dict:
     """One JSON body: the row's view function applied to the inspection."""
     row = find("api", path)
     if row is None:
         raise KeyError(f"没有注册的 API：{path!r}")
-    return resolve(row.view)(insp)
+    view = resolve(row.view)
+    return view(insp, query) if row.query else view(insp)
 
 
 __all__ = ["ENTRIES", "Entry", "find", "jsons", "nav", "pages", "payload",
