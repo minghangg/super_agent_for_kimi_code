@@ -28,6 +28,10 @@
 6. **先用系统已有工具**：`git`、`python`、`pytest`、`node`、`curl`、`rg`，以及项目 `.kimi/tools/` 里的现成脚本。先查 `which <tool>`，确认缺了才谈替代。
 7. **禁止擅自安装或下载**：`pip install`／`npm i`／`bun add`／`apt`／`docker pull`／`git clone` 新仓库／下载模型或二进制／新建 venv，一律先问 supervisor。问法：工具名＋用途＋体积＋不装的替代方案＋影响。
 8. **不新增项目依赖**：不改 `requirements.txt`／`package.json`／锁文件，不升级版本；任务书明确要求时才动。
+9. **环境先核后用，用后还原（用户 2026-11-30 令，worker 与 QA 同守）**：
+   - **动手前核环境**：任务书涉及的环境变量（如 `SAFKC_WORKBENCH`、代理 `HTTP(S)_PROXY`）、Python 环境、凭据来源，先核再跑；缺或错先报，不硬跑——在错环境里跑出的红绿都不算数。
+   - **用后还原**：临时 `export` 的变量只留在当前 shell，不写用户级／系统级；临时改的配置文件（如 `roles.local.json`）用完还原；临时 worktree 用完 `git worktree remove`；临时安装验完即卸（第 7 条已禁擅自安装）。
+   - **判据**：交付前 `git status` 除交付物外干净；无新增全局状态（环境变量无残留、无临时包、无未还原的配置改动）。后续会话踩到你留的环境＝你的交付缺陷。
 
 ## 三、规模与停手线（防止小任务扩大化）
 
