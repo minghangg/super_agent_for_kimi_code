@@ -42,10 +42,12 @@ from super_agent import (
     workbench_ui,
     workbench_ui_audit,
     workbench_ui_audit_page,
+    workbench_ui_cell,
     workbench_ui_events,
     workbench_ui_events_page,
     workbench_ui_health,
     workbench_ui_serve,
+    workbench_ui_states,
     workbench_ui_view,
 )
 from super_agent import (
@@ -432,7 +434,7 @@ class TestSecondRound(Bench):
         self.assertEqual(view["code"], "")
         self.assertEqual(view["count"], 0)
         page = workbench_ui_events_page.render_events(view)
-        self.assertIn('class="empty">文件存在但没有任何事件', page)
+        self.assertIn('class="empty">事件流是空文件（0 字节）', page)
         self.assertNotIn('id="events-missing"', page)
         self.assertNotIn('id="events-unreadable"', page)
 
@@ -496,6 +498,131 @@ class TestSecondRound(Bench):
         self.assertEqual(view["bad_lines"], 2)
         page = workbench_ui_audit_page.render_audit(view)
         self.assertIn("全部不是可解析的 JSON 对象", page)
+
+
+class TestThirdRound(Bench):
+    """The three findings of cid 7292403991, plus the SR's anti-repeat rule."""
+
+    events = Bench.events
+    ledger = Bench.ledger
+    view = Bench.view
+    audit_view = Bench.audit_view
+
+    # --------------------------------------------------- P1: 共享模块，无副本
+    def test_the_shared_helpers_exist_only_once(self):
+        """P1: any helper two pages share lives in one module, name as a parameter.
+
+        The AST comparison is the supervisor's own check (cid 7292460296): strip
+        docstrings, unparse, and look for a second definition with the same body.
+        Round 2's ``_read_failure`` differed by exactly one constant, which is why
+        the rule was made standing.
+        """
+        import ast
+
+        def bodies(path: Path) -> dict[str, str]:
+            found = {}
+            for node in ast.parse(path.read_text(encoding="utf-8")).body:
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                body = node.body
+                if body and isinstance(body[0], ast.Expr):
+                    value = getattr(body[0], "value", None)
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        body = body[1:]
+                found[node.name] = "\n".join(ast.unparse(stmt) for stmt in body)
+            return found
+
+        modules = [workbench_ui_events, workbench_ui_events_page,
+                   workbench_ui_audit, workbench_ui_audit_page,
+                   workbench_ui_states, tail_mod, workbench_ui_cell]
+        seen: dict[str, list[str]] = {}
+        for module in modules:
+            for name, src in bodies(Path(module.__file__)).items():
+                if src.strip():
+                    seen.setdefault(src.strip(), []).append(
+                        f"{Path(module.__file__).name}:{name}")
+        shared = {where[0]: where for where in seen.values()
+                  if len({item.split(":")[0] for item in where}) > 1}
+        self.assertEqual(shared, {}, f"跨模块同形函数仍在：{shared}")
+
+    def test_the_failure_wording_is_parameterised_not_duplicated(self):
+        self.assertFalse(hasattr(workbench_ui_events, "_read_failure"))
+        self.assertFalse(hasattr(workbench_ui_audit, "_read_failure"))
+        self.assertIn("读不出 events.jsonl", tail_mod.failure_text(
+            {"errors": [{"segment": "/x/events.jsonl", "reason": "boom"}],
+             "segments_read": 0}, "events.jsonl"))
+        self.assertEqual(tail_mod.failure_text(
+            {"errors": [{"segment": "/x/e.1", "reason": "boom"}],
+             "segments_read": 1}, "events.jsonl"), "")
+
+    # ----------------------------------------------------- P2-1: 空态措辞一致
+    def test_a_stream_of_unparsable_lines_does_not_claim_it_was_never_written(self):
+        """P2-1: 「2 行不可解析」 proves it was written; saying otherwise is a lie."""
+        (self.root / "data" / "events.jsonl").write_text("not json\n{broken:\n",
+                                                         encoding="utf-8")
+        view = self.view()
+        self.assertEqual(view["bad_lines"], 2)
+        page = workbench_ui_events_page.render_events(view)
+        self.assertIn("文件被写过，但本页一行也认不出来", page)
+        self.assertNotIn("还没往这个文件写过东西", page)
+
+    def test_both_pages_read_their_empty_state_from_the_same_helper(self):
+        for module in (workbench_ui_events_page, workbench_ui_audit_page):
+            source = Path(module.__file__).read_text(encoding="utf-8")
+            self.assertIn("states.empty_note", source,
+                          f"{module.__name__} 应在共享 helper 上生成空态")
+            self.assertIn("states.unreadable", source)
+
+    # --------------------------------------------- P2-2: 坏轮转只遮自己
+    def test_one_unreadable_rotation_does_not_hide_the_live_file(self):
+        """P2-2: the readable live file must still be shown, with a note."""
+        import builtins
+        self.events([{"at": f"2026-12-01T00:00:0{index}+00:00",
+                      "type": "route.decided"} for index in range(5)])
+        self.events([{"at": "2026-11-30T00:00:00+00:00", "type": "run.started"}],
+                    name="events.jsonl.1")
+        real_open = builtins.open
+
+        def blocked(path, *args, **kwargs):
+            if str(path).endswith("events.jsonl.1"):
+                raise PermissionError(13, "denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        builtins.open = blocked
+        try:
+            view = self.view()
+        finally:
+            builtins.open = real_open
+        self.assertEqual(view["code"], "", "现行文件可读，不能整页判失败")
+        self.assertEqual(view["count"], 5)
+        page = workbench_ui_events_page.render_events(view)
+        self.assertIn("route.decided", page)
+        self.assertTrue(any("events.jsonl.1" in note
+                            for note in view["segment_notes"]),
+                        f"坏段必须出现在说明里：{view['segment_notes']}")
+        self.assertIn("本次没有显示的", page)
+
+    def test_nothing_readable_at_all_is_still_a_failure(self):
+        """The P0 of round 1 must not regress into a quiet empty page."""
+        import builtins
+        self.events([{"at": "2026-12-01T00:00:00+00:00", "type": "run.started"}])
+        real_open = builtins.open
+
+        def blocked(path, *args, **kwargs):
+            if str(path).endswith("events.jsonl"):
+                raise PermissionError(13, "denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        builtins.open = blocked
+        try:
+            view = self.view()
+        finally:
+            builtins.open = real_open
+        self.assertEqual(view["code"], "events_unreadable")
+        self.assertEqual(view["read_bytes"], 0)
+        page = workbench_ui_events_page.render_events(view)
+        self.assertIn('id="events-unreadable"', page)
+        self.assertNotIn("<table>", page)
 
 
 if __name__ == "__main__":

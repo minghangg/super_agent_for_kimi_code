@@ -84,7 +84,7 @@ def events(insp: dict, wanted: str = "", *, limit: int = LIMIT) -> dict:
            "path": "", "segments": [], "found": False, "count": 0, "matched": 0,
            "rows": [], "truncated": 0, "scanned": 0, "read_bytes": 0,
            "bad_lines": 0, "capped": False, "head_partial": 0, "problem": "",
-           "code": ""}
+           "segment_notes": [], "total_bytes": 0, "code": ""}
     prefix, code, message = _filter(wanted)
     out["filter"], out["code"], out["problem"] = wanted, code, message
     if code:
@@ -103,17 +103,16 @@ def events(insp: dict, wanted: str = "", *, limit: int = LIMIT) -> dict:
 
 
 def _fill_rows(out: dict, found: list, prefix: str, limit: int) -> dict:
-    """Read the tail and fill ``out``: failure code, or rows plus their counts."""
+    """Read the tail and fill ``out``: rows plus their counts, and what was lost.
+
+    A part that could not be read is a **note beside the rows**, not a reason to
+    drop them: the live file is usually readable when an old rotation is not, and
+    calling the whole stream unreadable would hide exactly what the page is for
+    (QA 7292403991 P2-2). Only "nothing at all could be read" is a failure code.
+    """
     read = tail_mod.read_tail(found, limit=tail_mod.MAX_SCAN_ROWS)
-    for key in ("scanned", "read_bytes", "bad_lines", "capped", "head_partial",
-                "total_bytes"):
-        out[key] = read[key]
-    reason = _read_failure(read)
-    if reason:
-        out["code"] = "events_unreadable"
-        out["problem"] = reason
-        out["rows"] = []
-        out["count"] = out["matched"] = 0
+    if tail_mod.take(read, out, name=EVENTS_NAME, code="events_unreadable"):
+        out["matched"] = 0
         return out
     rows = [row for row in read["rows"] if _matches(row, prefix)]
     # ``matched`` is what the scan window held; ``count`` is what this page
@@ -124,23 +123,6 @@ def _fill_rows(out: dict, found: list, prefix: str, limit: int) -> dict:
     out["count"] = len(out["rows"])
     out["truncated"] = max(0, len(rows) - limit)
     return out
-
-
-def _read_failure(read: dict) -> str:
-    """Why this stream could not be read, or ``""`` when it could.
-
-    A failure is a **value the caller must see** (QA 7292045188 P0): the first
-    version let an unreadable file arrive as an empty one, so 「读不出来」 and
-    「一条都没有」 rendered the same. The reason names each segment, because one
-    unreadable rotation beside a readable live file is a different fault from a
-    stream nothing can open.
-    """
-    problems = list(read.get("errors") or [])
-    if not problems:
-        return ""
-    detail = "；".join(f"{Path(item.get('segment') or '?').name}：{item.get('reason')}"
-                      for item in problems)
-    return f"读不出 {EVENTS_NAME}（存在但读取失败）：{detail}"
 
 
 def _filter(wanted: str) -> tuple[str, str, str]:

@@ -85,7 +85,8 @@ def audit(insp: dict, *, limit: int = LIMIT) -> dict:
            "root": str(root), "limit": int(limit), "path": "", "found": False,
            "count": 0, "total": 0, "rows": [], "oldest": "", "newest": "",
            "shapes": {}, "scanned": 0, "read_bytes": 0, "bad_lines": 0,
-           "capped": False, "head_partial": 0, "problem": "", "code": ""}
+           "capped": False, "head_partial": 0, "problem": "", "segment_notes": [],
+           "total_bytes": 0, "code": ""}
     base, found = tail_mod.locate(root, doc, cfg, LEDGER_NAME)
     if not found:
         out["code"] = "ledger_missing"
@@ -104,15 +105,8 @@ def _fill_rows(out: dict, found: list, limit: int) -> dict:
     make ``total`` a number about the reader rather than about the ledger.
     """
     read = tail_mod.read_tail(found, limit=limit)
-    for key in ("scanned", "read_bytes", "bad_lines", "capped", "head_partial",
-                "total_bytes"):
-        out[key] = read[key]
-    reason = _read_failure(read)
-    if reason:
-        out["code"] = "ledger_unreadable"
-        out["problem"] = reason
-        out["rows"] = []
-        out["count"] = out["total"] = 0
+    if tail_mod.take(read, out, name=LEDGER_NAME, code="ledger_unreadable"):
+        out["total"] = 0
         return out
     rows = [audit_row(row) for row in read["rows"]]
     rows.sort(key=order, reverse=True)
@@ -123,21 +117,6 @@ def _fill_rows(out: dict, found: list, limit: int) -> dict:
     out["oldest"] = rows[-1]["t_local"] if rows else ""
     out["shapes"] = shape_counts(rows)
     return out
-
-
-def _read_failure(read: dict) -> str:
-    """Why this ledger could not be read, or ``""`` when it could.
-
-    Same rule as the events side (QA 7292045188 P0): the reader reports failed
-    segments, and this turns them into a code the page can render as a red box.
-    An unreadable ledger must never reach the table as zero rows.
-    """
-    problems = list(read.get("errors") or [])
-    if not problems:
-        return ""
-    detail = "；".join(f"{Path(item.get('segment') or '?').name}：{item.get('reason')}"
-                      for item in problems)
-    return f"读不出 {LEDGER_NAME}（存在但读取失败）：{detail}"
 
 
 def audit_row(row: dict) -> dict:

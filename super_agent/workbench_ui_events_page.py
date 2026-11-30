@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import html
 
+from . import workbench_ui_states as states
 from .workbench_ui_events import FILTERS, NO_DETAIL
 from .workbench_ui_page import human_bytes, page, table, warnings
 from .workbench_ui_projects_page import refusal
@@ -79,26 +80,19 @@ def render_events(view: dict) -> str:
 
 
 def _unreadable(view: dict) -> str:
-    """A file that exists and cannot be read: red, with the reason and no count.
-
-    ``role="alert"`` and no number on purpose — this is the state the first
-    version rendered as 「没有记录」, which is the one answer it must never give
-    (QA 7292045188 P0).
-    """
-    return (f'<section class="error" role="alert" aria-labelledby="events-unreadable">'
-            f'<h2 id="events-unreadable">读取失败，不显示任何计数</h2>'
-            f'<p>{html.escape(str(view.get("problem") or ""))}</p>'
-            "<p>文件存在但读不出来（权限、占用或磁盘故障）。这与「文件不存在」"
-            "和「文件为空」是三种不同状态，本页分开报。</p></section>")
+    """A file that exists and cannot be read: red, with the reason and no count."""
+    return states.unreadable(view.get("problem"), kind="events", name="events")
 
 
 def _empty(view: dict) -> str:
-    """An existing stream with no rows at all — a fact, not a fault."""
-    return (f'<p class="empty">文件存在但没有任何事件：'
-            f'<code>{html.escape(view.get("path") or "events.jsonl")}</code> '
-            f"共 {html.escape(str(view.get('total_bytes') or 0))} 字节、"
-            f"{html.escape(str(view.get('bad_lines') or 0))} 行不可解析。"
-            "这不是「未找到」，也不是读取失败——引擎还没往这个文件写过东西。</p>")
+    """Zero rows: empty file, all-unparsable, and blank-only are told apart.
+
+    The round-1 copy printed 「共 N 字节、M 行不可解析…引擎还没往这个文件写过
+    东西」 — the two numbers prove the file *was* written, so the sentence
+    contradicted itself (QA 7292403991 P2-1). ``empty_note`` branches on them.
+    """
+    return states.empty_note("事件流", size=view.get("total_bytes"),
+                             bad_lines=view.get("bad_lines"), kind="events")
 
 
 def _filters(view: dict) -> str:
@@ -117,9 +111,7 @@ def _filters(view: dict) -> str:
 
 def _missing(view: dict) -> str:
     """判据 3: absent data prints as 「未找到」, never as an empty table."""
-    return (f'<section class="error" role="alert" aria-labelledby="events-missing">'
-            f'<h2 id="events-missing">未找到事件流</h2>'
-            f'<p>{html.escape(str(view.get("problem") or ""))}</p></section>')
+    return states.missing(view.get("problem"), noun="事件流", name="events")
 
 
 def _source(view: dict) -> str:
@@ -143,8 +135,13 @@ def _table(rows: list[dict]) -> str:
 
 
 def _counts(view: dict) -> str:
-    """What was skipped or cut, in words rather than a silent shorter table."""
-    lines = []
+    """What was skipped or cut, in words rather than a silent shorter table.
+
+    ``segment_notes`` comes first: an unreadable rotation is the most important
+    thing on the page, because the rows below it are then known to be incomplete
+    (QA 7292403991 P2-2 — the rows stay, and this block says what is missing).
+    """
+    lines = list(view.get("segment_notes") or [])
     if view.get("truncated"):
         lines.append(f"扫描窗口里还有 {view['truncated']} 条匹配项未显示"
                      f"（本页显示上限 {view.get('limit')} 条）。")
@@ -157,11 +154,7 @@ def _counts(view: dict) -> str:
         lines.append("读到文件中间，首行是半行，已丢弃。")
     if view.get("capped"):
         lines.append("只读了文件末尾字节预算内的部分：更早的事件没有扫。")
-    if not lines:
-        return ""
-    items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
-    return (f'<section class="notices" aria-labelledby="events-skipped">'
-            f'<h2 id="events-skipped">本次没有显示的</h2><ul>{items}</ul></section>')
+    return states.skipped(lines)
 
 
 __all__ = ["PAGE_PATH", "READ_ONLY_NOTE", "render_events"]

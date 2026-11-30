@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import html
 
+from . import workbench_ui_states as states
 from .workbench_ui_audit import FIELDS, SHAPES
 from .workbench_ui_page import human_bytes, kv, page, table, warnings
 from .workbench_ui_projects_page import UNKNOWN, refusal
@@ -59,42 +60,26 @@ def render_audit(view: dict) -> str:
 
 
 def _unreadable(view: dict) -> str:
-    """An existing ledger that cannot be read — never rendered as zero rows."""
-    return (f'<section class="error" role="alert" aria-labelledby="ledger-unreadable">'
-            f'<h2 id="ledger-unreadable">读取失败，不显示任何计数</h2>'
-            f'<p>{html.escape(str(view.get("problem") or ""))}</p>'
-            "<p>台账存在但读不出来。这与「没有这个文件」和「台账为空」是三种"
-            "不同状态，本页分开报。</p></section>")
+    """A file that exists and cannot be read: red, with the reason and no count."""
+    return states.unreadable(view.get("problem"), kind="audit", name="ledger")
 
 
 def _empty(view: dict) -> str:
-    """Zero rows: an empty file and an all-unparsable one are different facts.
-
-    The first version printed 「台账存在，但末尾没有可解析的记录行」 for both
-    (QA 7292045188 P2-2). An empty file has no line to fail on, so saying its
-    lines did not parse describes something that never happened.
-    """
-    size = view.get("total_bytes") or 0
-    bad = view.get("bad_lines") or 0
-    if size and bad:
-        text = (f"台账 {human_bytes(size)}，读到的 {bad} 行全部不是可解析的 "
-                "JSON 对象：文件被写过，但本页一行也认不出来。")
-    elif size:
-        text = (f"台账 {human_bytes(size)}，末尾没有可显示的行"
-                "（剩下的都是空行）。")
-    else:
-        text = ("台账是空文件（0 字节）：这个工作台还没有记录过任何写操作。"
-                "这不是「未找到」，也不是读取失败。")
-    return f'<p class="empty">{html.escape(text)}</p>'
+    """Zero rows: empty file, all-unparsable, and blank-only are told apart."""
+    return states.empty_note("台账", size=view.get("total_bytes"),
+                             bad_lines=view.get("bad_lines"), kind="audit")
 
 
 def _missing(view: dict) -> str:
-    """判据 3: an absent ledger says 「未找到」 and shows no zero."""
-    return (f'<section class="error" role="alert" aria-labelledby="ledger-missing">'
-            f'<h2 id="ledger-missing">未找到台账</h2>'
-            f'<p>{html.escape(str(view.get("problem") or ""))}</p>'
-            "<p>「没有这个文件」与「台账里没有记录」是两件事：前者可能是路径不对，"
-            "后者说明这个工作台还没人写过。</p></section>")
+    """判据 3: an absent ledger says 「未找到」 and shows no zero.
+
+    The extra sentence stays here rather than in :func:`states.missing`: it
+    names the ledger's own ambiguity (wrong path vs. nobody wrote yet), which the
+    events stream does not have. The block itself is shared.
+    """
+    return states.missing(view.get("problem"), noun="台账", name="ledger") + (
+        '<p class="hint">「没有这个文件」与「台账里没有记录」是两件事：'
+        "前者可能是路径不对，后者说明这个工作台还没人写过。</p>")
 
 
 def _source(view: dict) -> str:
@@ -162,18 +147,14 @@ def _details(rows: list[dict]) -> str:
 
 
 def _counts(view: dict) -> str:
-    lines = []
+    lines = list(view.get("segment_notes") or [])
     if view.get("bad_lines"):
         lines.append(f"跳过 {view['bad_lines']} 行：不是可解析的 JSON 对象。")
     if view.get("head_partial"):
         lines.append("读到文件中间，首行是半行，已丢弃。")
     if view.get("capped"):
         lines.append("只读了文件末尾字节预算内的部分：更早的记录没有扫。")
-    if not lines:
-        return ""
-    items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
-    return (f'<section class="notices" aria-labelledby="audit-skipped">'
-            f'<h2 id="audit-skipped">本次没有显示的</h2><ul>{items}</ul></section>')
+    return states.skipped(lines)
 
 
 __all__ = ["READ_ONLY_NOTE", "render_audit"]
