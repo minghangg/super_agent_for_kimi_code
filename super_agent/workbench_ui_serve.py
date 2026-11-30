@@ -38,14 +38,14 @@ import json
 import secrets
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import workbench_ui_drain as drain_mod
-from . import workbench_ui_home as home_mod
-from . import workbench_ui_home_page as home_page
 from . import workbench_ui_page as page_mod
+from . import workbench_ui_paths as paths_mod
 from . import workbench_ui_projects as projects_mod
 from . import workbench_ui_projects_page as projects_page
+from . import workbench_ui_registry as registry
 from . import workbench_ui_view as view_mod
 from .launcher_parts.readapi import LOOPBACK_HOSTS, host_allowed
 
@@ -58,22 +58,21 @@ PORT = 0
 #: The cookie that carries the token after the first visit.
 COOKIE = "safkc_wb_ui"
 
-#: JSON routes, page routes, and the one pattern-shaped route. ``/`` is the
-#: #149 home page ("what needs me"); ``/projects`` and ``/projects/<name>`` are
-#: the #148 project view; the detail name is resolved against the allowlist's
-#: projects, never joined into a path.
-PAGES = {"/": "home", "/deployment": "deployment", "/projects": "projects",
-         "/config": "config", "/backups": "backups"}
-JSONS = {"/api/inspect.json", "/api/overview.json", "/api/home.json",
-         "/api/config.json", "/api/backups.json", "/api/projects.json"}
+#: The two pattern routes this module owns, and the shape checks that feed them,
+#: both live in :mod:`super_agent.workbench_ui_paths`: each route needs a name
+#: check and a lookup, which is dispatch rather than a table row. They are handed
+#: to the registry as *where* they belong, not as what exists.
+PATTERNS = paths_mod.PATTERNS
+TAIL = paths_mod.TAIL
 
-#: Route names published by the 404 body, so a wrong URL is self-explanatory.
-ROUTES = ("/", "/deployment", "/projects", "/projects/<项目短名>", "/config",
-          "/backups",
-          "/api/inspect.json", "/api/overview.json", "/api/home.json",
-          "/api/config.json",
-          "/api/backups.json", "/api/projects.json",
-          "/api/backups/<包名>/verify.json")
+
+#: Derived once from the one table: the 404 body's list and the names a caller
+#: may want without importing the registry. **The registry is the truth**; the
+#: handler asks it per request rather than consulting these, so a later row
+#: cannot make the gate and the 404 page disagree.
+ROUTES = registry.routes(patterns=PATTERNS, tail=TAIL)
+PAGES = registry.pages()
+JSONS = registry.jsons()
 
 #: Largest request body a refused verb will drain before answering 405. A cap
 #: rather than "read whatever it claims": a client can declare any length, and
@@ -197,10 +196,11 @@ class _Handler(BaseHTTPRequestHandler):
                 self._html(401, page_mod.render_token_form(
                     "这个页面需要本进程的访问令牌。"))
             return
-        if path in PAGES:
-            self._html(200, self._render(PAGES[path]), extra=self._cookie_header())
+        row = registry.find("path", path)
+        if row is not None:
+            self._html(200, self._render(row.name), extra=self._cookie_header())
             return
-        if path in JSONS:
+        if registry.find("api", path) is not None:
             self._json(200, self._payload(path))
             return
         name = _project_name(path)
@@ -231,30 +231,11 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     def _render(self, name: str) -> str:
-        insp = self.server.inspection()
-        if name == "home":
-            return home_page.render_home(home_mod.home(insp))
-        if name == "deployment":
-            return page_mod.render_overview(view_mod.overview(insp))
-        if name == "projects":
-            return projects_page.render_projects(projects_mod.projects(insp))
-        if name == "config":
-            return page_mod.render_config(view_mod.config_table(insp))
-        return page_mod.render_backups(view_mod.backups(insp))
+        # One lookup; the row says which view feeds which renderer (#150 批 1).
+        return registry.render_page(name, self.server.inspection())
 
     def _payload(self, path: str) -> dict:
-        insp = self.server.inspection()
-        if path == "/api/inspect.json":
-            return view_mod.inspect_json(insp)
-        if path == "/api/home.json":
-            return home_mod.home(insp)
-        if path == "/api/overview.json":
-            return view_mod.overview(insp)
-        if path == "/api/projects.json":
-            return projects_mod.projects(insp)
-        if path == "/api/config.json":
-            return view_mod.config_table(insp)
-        return view_mod.backups(insp)
+        return registry.payload(path, self.server.inspection())
 
     def _read_only(self):
         """405 for every writing verb, **after** discarding the declared body.
@@ -277,42 +258,17 @@ class _Handler(BaseHTTPRequestHandler):
 def _project_name(path: str) -> str | None:
     """``/projects/<name>`` -> ``<name>``; ``None`` for anything else.
 
-    The name is a **lookup key**, not a path: the caller resolves it against the
-    allowlist's project table and answers 404 when it is absent, so a crafted
-    segment never becomes a filename. The shape check here only rejects the
-    forms that cannot be a project key at all.
+    Kept as a re-export: ``tests/test_workbench_ui_projects.py`` pins the shape
+    check through this name, and the check itself moved to
+    :mod:`super_agent.workbench_ui_paths` (#150 批 1) where both pattern routes
+    share one implementation.
     """
-    parts = [part for part in path.split("/") if part]
-    if len(parts) != 2 or parts[0] != "projects":
-        return None
-    name = unquote(parts[1])
-    if not name or name in (".", "..") or name.startswith("."):
-        return None
-    if "/" in name or "\\" in name or ":" in name:
-        return None
-    return name
+    return paths_mod.project_name(path)
 
 
 def _verify_name(path: str) -> str | None:
-    """``/api/backups/<name>/verify.json`` -> ``<name>``; ``None`` for anything else.
-
-    The segment arrives URL-encoded, so it is decoded **here** and then checked
-    by shape: an empty, dotted or separator-bearing name is not a package name.
-    Refusing it at this boundary means :func:`verify_package` never sees a
-    path-shaped argument, and the answer is a plain 404 rather than a lookup that
-    happens to miss.
-    """
-    parts = [part for part in path.split("/") if part]
-    if len(parts) != 4 or parts[0] != "api" or parts[1] != "backups":
-        return None
-    if parts[3] != "verify.json":
-        return None
-    name = unquote(parts[2])
-    if not name or name in (".", "..") or name.startswith("."):
-        return None
-    if "/" in name or "\\" in name or ":" in name:
-        return None
-    return name
+    """``/api/backups/<name>/verify.json`` -> ``<name>``; ``None`` otherwise."""
+    return paths_mod.verify_name(path)
 
 
 def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
@@ -374,6 +330,4 @@ def serve(server, token: str) -> int:
 
 
 __all__ = ["COOKIE", "DRAIN_TIMEOUT", "HOST", "JSONS", "MAX_DRAIN", "PAGES", "PORT",
-           "ROUTES",
-           "make_server",
-           "serve", "url_of"]
+           "ROUTES", "make_server", "serve", "url_of"]

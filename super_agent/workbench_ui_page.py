@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import html
 
+from . import workbench_ui_registry as registry
 from .workbench_ui_style import STYLE
 
 #: Verdict * label * the one-line reading a person needs.
@@ -61,22 +62,18 @@ _SHELL = """<!doctype html>
 </html>
 """
 
-_NAV = """<nav aria-label="页面">
-<a href="/"{cur_home}>需要我</a>
-<a href="/deployment"{cur_deployment}>部署</a>
-<a href="/projects"{cur_projects}>项目</a>
-<a href="/config"{cur_config}>配置（脱敏）</a>
-<a href="/backups"{cur_backups}>备份／归档</a>
-</nav>"""
-
 
 def _nav(here: str) -> str:
-    return _NAV.format(
-        cur_home=' aria-current="page"' if here == "home" else "",
-        cur_deployment=' aria-current="page"' if here == "deployment" else "",
-        cur_projects=' aria-current="page"' if here == "projects" else "",
-        cur_config=' aria-current="page"' if here == "config" else "",
-        cur_backups=' aria-current="page"' if here == "backups" else "")
+    """Nav bar from the registry; ``aria-current`` on the row named ``here``.
+
+    The old form was one hand-written anchor per page whose placeholder was
+    filled by a five-argument ``str.format`` call, so a page missing from that
+    argument list raised ``KeyError`` at render time (#159 事实 1).
+    """
+    current = ' aria-current="page"'
+    items = [f'<a href="{html.escape(path)}"{current if name == here else ""}>'
+             f"{html.escape(title)}</a>" for path, title, name in registry.nav()]
+    return '<nav aria-label="页面">\n' + "\n".join(items) + "\n</nav>"
 
 
 def page(title: str, body: str, *, here: str = "") -> str:
@@ -143,8 +140,8 @@ def render_overview(view: dict) -> str:
         ("最近一轮", str(engine.get("last_loop_at") or "-")),
         ("活动 Assignment", str(engine.get("active_assignments"))),
         ("代码提交", str(engine.get("code_commit") or "-")),
-        ("凭据来源", f'{view["credential"]["env"]} / {view["credential"]["file"]}'
-                   f'（{"已配置" if view["credential"]["configured"] else "未配置"}）'),
+        ("凭据来源", (f'{view["credential"]["env"]} / {view["credential"]["file"]}'
+                      f'（{"已配置" if view["credential"]["configured"] else "未配置"}）')),
     ]
     body = [warnings(view.get("warnings") or [])]
     if view.get("missing_dirs"):
