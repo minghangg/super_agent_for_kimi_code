@@ -151,16 +151,23 @@ python -m super_agent.dispatch_cli --session <sid> --detach --no-activate \
 | 角色 | `--cwd` | 理由 |
 |---|---|---|
 | **worker** | **项目仓** | 它要改代码，`git`／`pytest`／`ruff` 都必须在被改的仓里跑 |
-| **QA** | **工作台根**（`$SAFKC_WORKBENCH`，或 `safkc inspect` 报的 `root`） | 它要读运行态（`inspect` 报的 `state_dir`／`dirs` 下那些文件）和 issue 通道配置；工作台根也可能装了比项目仓更全的检查工具 |
+| **QA** | **会话创建目录**（配置项 `agent.session_root`；未落地前用下面的现取法） | 它要读运行态和 issue 通道配置；会话创建目录也可能装了比项目仓更全的检查工具 |
 
 **QA 的测试仍在被验项目执行**：cwd 是工作台根，但要验的是项目仓，**用绝对路径 `cd` 过去**再跑。两件事不冲突——cwd 决定「运行态与工具从哪找」，`cd` 决定「代码在哪验」。
 
 **PM 自己不跑测试。**
 
-> 判据：`--name qa-*` 的会话，其 workspace 应是工作台根，不是被验项目仓。建完会话后核一次。
-> 工作台根在哪：`python -m super_agent.cli inspect --json` 的 `evidence.root` 字段（`root_source` 会说明它来自参数、环境变量还是反推）。**不要把它写成某个固定路径**——每个部署不一样。
+> 判据：`--name qa-*` 的会话，其 workspace 应是**会话创建目录**，不是被验项目仓、也不是工作台根。建完会话后核一次。
 >
-> **「工作台根」的定义（2026-11-30 补，PM 踩过）**：工作台根＝**引擎配置解析出的 root**，唯一取值是上面那条 inspect 命令的 `evidence.root`。**不假设任何目录结构**：它可能是某仓的根（下面有 `new_workbench/`），也可能是独立目录（如 `D:/my_safkc_work`，下面直接是 `data/`、`config/`）——两种布局都合法。禁止凭目录名猜、禁止用「`new_workbench` 的父目录」这类结构反推。判据：QA 会话的 `workspace_root` ≠ inspect 的 `evidence.root` ⇒ 建错，归档重建。
+> **三个目录不许混（用户 2026-11-30 定）**：
+>
+> | 目录 | 是什么 | 取值 |
+> |---|---|---|
+> | 工作台根 | config/data 所在 | `python -m super_agent.cli inspect --json` 的 `evidence.root` |
+> | **会话创建目录** | SR/scout/QA 等长命会话的 cwd | 配置项 `agent.session_root`（#166 落地）；落地前现取法：`new_workbench/data/sessions.json` 里 SR 或 scout 会话的 `workspace_root` |
+> | worker 目录 | 被改项目的仓根 | `allowlist.json` 项目条目的 `cwd` |
+>
+> 三者可能互为父子也可能毫无关系，**禁止互相派生、禁止凭目录名猜**。`agent.session_root` 未配置 ⇒ 停下来问 SR，不自己造一个。
 
 **派给 safkc 的活**：失败策略（容忍轮次上限／超限动作）若 Issue 里没有，**先写进 Issue 评论**，再在短令里指 cid——不要直接塞进短令转述。条文见 `rules/shared/rules/fail_loud.md` §五。
 
