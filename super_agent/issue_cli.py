@@ -246,6 +246,7 @@ def _policy(table: roles_mod.RoleConfig) -> dict:
         "bind": {sup, "pm"},
         "comment": every,
         "show": every,
+        "comments": every,
         "list": every,
         "verify": every,
         "projects": every,
@@ -1070,6 +1071,32 @@ def cmd_show(args, ctx) -> int:
     return 0
 
 
+def cmd_comments(args, ctx) -> int:
+    """List an issue's comments as one line each: time, cid, first line.
+
+    Exists because hunting a cid with repeated full-body fetches is the
+    slowest possible read (2026-12-01: a worker burned 20+ turns on it).
+    ``--grep`` filters on the body, ``--last`` caps the count, ``--full``
+    prints matching bodies instead of one-liners.
+    """
+    repo = _repo(args.project, ctx.projects)
+    rows = _call("GET", f"/repos/{repo}/issues/{args.issue}/comments?per_page=100",
+                 **ctx.call) or []
+    if args.grep:
+        rows = [r for r in rows if args.grep in (r.get("body") or "")]
+    if args.last:
+        rows = rows[-args.last:]
+    for r in rows:
+        first = (r.get("body") or "").strip().splitlines()
+        head = (first[0] if first else "")[:100]
+        print(f"{(r.get('created_at') or '')[:16]} {r.get('id')} {head}")
+        if args.full:
+            print((r.get("body") or "")[: args.chars])
+            print("---")
+    print(f"({len(rows)} comments)")
+    return 0
+
+
 def cmd_list(args, ctx) -> int:
     repo = _repo(args.project, ctx.projects)
     rows = _call("GET", f"/repos/{repo}/issues?state={args.state}&per_page={args.limit}",
@@ -1247,6 +1274,15 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-short-sid", action="store_true", dest="allow_short_sid",
                    help="逃生门：明知是残号也照登记（会打 WARN）")
     p.set_defaults(func=cmd_bind)
+
+    p = sub.add_parser("comments", help="列评论：时间 cid 首行（找 cid 用这条，别翻全文）")
+    common(p)
+    p.add_argument("--issue", type=int, required=True)
+    p.add_argument("--grep", default="", help="只留正文含此串的评论")
+    p.add_argument("--last", type=int, default=0, help="只留最后 K 条")
+    p.add_argument("--full", action="store_true", help="打印正文（截 --chars）")
+    p.add_argument("--chars", type=int, default=2000)
+    p.set_defaults(func=cmd_comments)
 
     p = sub.add_parser("show", help="看单")
     common(p)

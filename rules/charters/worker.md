@@ -212,6 +212,15 @@ def wait_until(predicate, *, timeout: float, interval: float = 0.01):
 
 ## 4. 交付评论
 
+**找 cid 用 `comments` 子命令，别翻全文**（2026-12-01，有 worker 找了 3 分钟 20+ 轮）：
+
+```bash
+python -m super_agent.issue_cli comments --role <自己> --project <项目> --issue <n> \
+  [--grep 关键词] [--last K] [--full]
+```
+
+一行一条：`时间 cid 首行`。自己的交付 cid 也在里面（`--grep 完工 --last 3`）。
+
 **顺序固定，评论永远是最后一步（用户 2026-11-30 令）**：
 
 ```text
