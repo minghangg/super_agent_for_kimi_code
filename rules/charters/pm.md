@@ -122,14 +122,15 @@ python -m super_agent.dispatch_cli --session <sid> --detach --no-activate \
 
 | 角色 | `--cwd` | 理由 |
 |---|---|---|
-| **worker** | **项目仓** | 它要改代码，`git status`／`pytest`／`ruff` 都必须在被改的仓里跑 |
-| **QA** | **工作台仓** | 工作台仓的测试工具更完善（`tools/delivery_check.py`／`tools/module_size.py`／`tools/privacy_gate.py`），且 QA 要读运行态（`new_workbench/data/` 下的 `health.json`／`sessions.json`／`heartbeat/`）与 issue 通道配置（`config/gh_projects.json`／`auth/github.env`） |
+| **worker** | **项目仓** | 它要改代码，`git`／`pytest`／`ruff` 都必须在被改的仓里跑 |
+| **QA** | **工作台根**（`$SAFKC_WORKBENCH`，或 `safkc inspect` 报的 `root`） | 它要读运行态（`inspect` 报的 `state_dir`／`dirs` 下那些文件）和 issue 通道配置；工作台根也可能装了比项目仓更全的检查工具 |
 
-**QA 的测试仍在被验项目执行**：cwd 是工作台仓，但要验的是项目仓，**用绝对路径 `cd` 过去**再跑。两件事不冲突——cwd 决定「工具与运行态从哪找」，`cd` 决定「代码在哪验」。
+**QA 的测试仍在被验项目执行**：cwd 是工作台根，但要验的是项目仓，**用绝对路径 `cd` 过去**再跑。两件事不冲突——cwd 决定「运行态与工具从哪找」，`cd` 决定「代码在哪验」。
 
 **PM 自己不跑测试。**
 
-> 判据：`--name qa-*` 的会话，其 workspace 目录应是 `wd_<工作台仓>` 而非 `wd_<项目仓>`。建完会话后核一次 workspace 路径。
+> 判据：`--name qa-*` 的会话，其 workspace 应是工作台根，不是被验项目仓。建完会话后核一次。
+> 工作台根在哪：`python -m super_agent.cli inspect` 的 `root` 字段（`source` 会说明它来自参数、环境变量还是反推）。**不要把它写成某个固定路径**——每个部署不一样。
 
 **派给 safkc 的活**：失败策略（容忍轮次上限／超限动作）若 Issue 里没有，**先写进 Issue 评论**，再在短令里指 cid——不要直接塞进短令转述。条文见 `rules/shared/rules/fail_loud.md` §五。
 
