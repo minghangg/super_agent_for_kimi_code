@@ -24,13 +24,18 @@ python -m super_agent.requirements sync --project <项目> --issue <n>
 ## 2. 下一跳由路由器给出
 
 ```bash
+# 1) 先取索引的真实路径（state_dir 是相对 workbench 根的，拼起来才对）
+IDX=$(python -m super_agent.cli inspect --json | python -c "import json,sys,pathlib; d=json.load(sys.stdin)['evidence']; s=pathlib.Path((d.get('redacted') or {}).get('state_dir') or 'data'); p=(s if s.is_absolute() else pathlib.Path(d['root'])/s)/'index.json'; print(p)")
+# 2) 再路由
 python -m super_agent.pm_router --packet <packet.json> --event <事件> \
-  --verdict <QA 结论> --index <运行时目录>/index.json \
+  --verdict <QA 结论> --index "$IDX" \
   --task-output D:/temp_safkc/<assignment>.txt
 # 其他事件同样使用 --task-output，PM 不改写生成文本。
 ```
 
-**`--index` 就是停手闸门的来源**：路由器从 `index.assignments[<packet.assignment>].review_readings` 自己算「尾部连续 reject 几条」，你不用手数 `index.json`。运行时目录由 `python -m super_agent.cli inspect --json` 的 `evidence.root` 给出（#147：不按目录名猜）。
+**`--index` 就是停手闸门的来源**：路由器从 `index.assignments[<packet.assignment>].review_readings` 自己算「尾部连续 reject 几条」，你不用手数 `index.json`。
+
+**路径必须拼，不能只取 `evidence.root`**：索引在 `<evidence.root>/<redacted.state_dir>/index.json`，`state_dir` 默认就是 `data`（`config_defaults.py`）。只拼到 `evidence.root` 会得到一个不存在的 `index.json`，路由器按 streak=0 放行——闸门等于没有。上面的命令现取两个值再拼，不写死目录名（#147）。
 
 - 索引路径给错或读不了时，路由器在 stderr 打 `[警告]`／`[提示]` 并按 streak=0 继续。**看到那行就得停下修路径**——按 0 路由等于放弃停手闸门。
 - 已知确切数字时可改用 `--qa-reject-streak <n>` 直接给；两者都省略＝按 0 处理。
