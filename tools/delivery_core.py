@@ -104,6 +104,17 @@ def _rel(path: Path) -> str:
         return path.as_posix()
 
 
+def _baseline_key(path: Path) -> str:
+    """The name :mod:`module_size` records a file under.
+
+    A bare ``path.name`` was right while the scan was non-recursive. Since #164
+    subpackage modules are measured too, and two ``components.py`` plus seven
+    ``__init__.py`` share a filename -- so the bare name would look up the wrong
+    entry, or find none and skip the file without saying so.
+    """
+    return ms.relative_name(path, ms.SOURCE_DIR)
+
+
 @dataclass
 class Issue:
     """One finding. ``level`` is ``block`` or ``warn``."""
@@ -263,7 +274,7 @@ def check_big_file_growth(changed: list[Path], base: str, report: Report) -> Non
     for path in changed:
         if path.suffix != ".py" or not path.is_file():
             continue
-        base_lines = ms.BASELINE.get(path.name)
+        base_lines = ms.BASELINE.get(_baseline_key(path))
         if base_lines is None:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")

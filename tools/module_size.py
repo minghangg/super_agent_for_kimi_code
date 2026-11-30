@@ -56,7 +56,7 @@ SOURCE_DIR = ROOT / "super_agent"
 #: which is how a 357-line file stayed invisible while the report printed "判据
 #: 失败：无".
 EXCLUDED = {
-    # The measurement tool itself. Over the target it enforces (357 logic
+    # The measurement tool itself. Over the target it enforces (380 logic
     # lines), kept as historical debt for the same reason the super_agent
     # baselines are: a file nobody may touch can never shrink.
     "module_size.py",
@@ -78,52 +78,18 @@ LOGIC_TARGET = 300
 #: still gets noticed.
 GROWTH_ALLOWANCE = 30
 
-#: Files that were already over ``FILE_ALARM`` when this tool was written, with
-#: the size measured then. **Historical debt, not a gate.** See
-#: :func:`over_budget` for why these never fail on size alone.
-BASELINE = {
-    "engine.py": 5787,
-    "wss_bus.py": 4289,
-    "decide_watch.py": 4237,
-    "dispatch_cli.py": 1537,
-    "console.py": 1436,
-    "cli.py": 1385,
-    "reporter.py": 1350,
-    "markers.py": 1324,
-    "issue_cli.py": 1284,
-    "direct.py": 1141,
-    "autostart.py": 933,
-    "assignments.py": 932,
-    "store.py": 821,
-}
-
-#: Code lines (blank and comment-only lines excluded) at the moment this metric
-#: was introduced (user ruling 2026-11-28). Physical line count alone rewarded
-#: the wrong behaviour: an agent could delete logic and keep the number flat by
-#: writing prose in its place, or compress twenty explanatory lines into one
-#: unreadable line. Neither is a smaller file.
+#: The two baseline tables live in :mod:`size_baseline` -- data, not logic, and
+#: a split of this file (``worker.md`` §3.1). Re-exported so every consumer keeps
+#: importing one module.
 #:
-#: Both numbers are now reported, and **both** must not grow. Comments stay free
-#: to write - this repository's comments explain *why*, and deleting them to hit
-#: a number would be the loss the rule is trying to prevent. What the code-line
-#: count stops is using prose to hide that the logic did not shrink.
-#:
-#: These are **current** values, not historical peaks: the metric starts now.
-CODE_BASELINE = {
-    "engine.py": 3485,
-    "wss_bus.py": 2526,
-    "decide_watch.py": 2638,
-    "dispatch_cli.py": 1214,
-    "console.py": 1170,
-    "cli.py": 896,
-    "reporter.py": 1011,
-    "markers.py": 870,
-    "issue_cli.py": 1065,
-    "direct.py": 908,
-    "autostart.py": 752,
-    "assignments.py": 777,
-    "store.py": 675,
-}
+#: The sibling directory is put on ``sys.path`` here rather than relying on the
+#: caller: ``delivery_core`` imports this module with ``tools/`` already there,
+#: but the tests load it by file path (``importlib.util.spec_from_file_location``),
+#: where the script's own directory is **not** on the path -- measured: the plain
+#: import raised ``ModuleNotFoundError: size_baseline``.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from size_baseline import BASELINE, CODE_BASELINE, relative_name
 
 
 def code_lines(text: str) -> int:
@@ -231,15 +197,21 @@ def _parse(path: Path):
         return None
 
 
-def scan_file(path: Path) -> dict:
-    """Size facts for one module. ``error`` is set when it could not be read."""
+def scan_file(path: Path, root: Path | None = None) -> dict:
+    """Size facts for one module. ``error`` is set when it could not be read.
+
+    ``path`` on the row is :func:`relative_name` below ``root``, so a module in
+    ``decide_watch_parts/`` is keyed as such rather than by a filename that may
+    belong to another directory (#164).
+    """
+    key = relative_name(path, root or SOURCE_DIR)
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        return {"path": path.name, "error": str(exc)}
+        return {"path": key, "error": str(exc)}
     tree = _parse(path)
     if tree is None:
-        return {"path": path.name, "error": "does not parse"}
+        return {"path": key, "error": "does not parse"}
     funcs = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -247,7 +219,7 @@ def scan_file(path: Path) -> dict:
             funcs.append({"name": node.name, "line": node.lineno, "lines": length})
     funcs.sort(key=lambda f: f["lines"], reverse=True)
     return {
-        "path": path.name,
+        "path": key,
         "lines": len(text.splitlines()),
         "code_lines": code_lines(text),
         "logic_lines": logic_lines(text, tree),
@@ -258,7 +230,14 @@ def scan_file(path: Path) -> dict:
 
 
 def scan(root: Path = SOURCE_DIR) -> list[dict]:
-    """Every module under ``root``, minus :data:`EXCLUDED`.
+    """Every module under ``root`` recursively, minus :data:`EXCLUDED`.
+
+    **Recursive since #164.** The scan used ``root.glob("*.py")`` and so measured
+    only the top level: 62 modules under ``super_agent/*_parts/``, ``github/`` were
+    never counted, and ``--target`` printed "no oversize file" while
+    ``decide_watch_parts/liveness.py`` sat at 609 logic lines. Splitting a big
+    file into a subpackage made it invisible -- "refactor" as an exemption. A
+    blind spot is not a smaller repository.
 
     The exclusion is a **declared decision, not a silence** (user 2026-11-30):
     ``tools/`` was never scanned, and the report said "扫描 132 个模块" without
@@ -267,15 +246,14 @@ def scan(root: Path = SOURCE_DIR) -> list[dict]:
     exclusion here makes the next reader check the same thing instead of
     rediscovering it: pass ``root=Path("tools")`` to measure the other side.
 
-    ``module_size.py`` itself is on the list: it is 357 logic lines, over the
-    target it enforces. That is the same "historical debt, not a gate" position
-    the ``super_agent/`` baseline takes -- refusing to touch it would make the
-    debt permanent -- and putting it here says so once instead of leaving the
-    next person to find it.
+    ``module_size.py`` itself is on the list: it is over the target it enforces.
+    That is the same "historical debt, not a gate" position the ``super_agent/``
+    baseline takes -- refusing to touch it would make the debt permanent -- and
+    putting it here says so once instead of leaving the next person to find it.
     """
     if not root.is_dir():
         return []
-    return [scan_file(p) for p in sorted(root.glob("*.py"))
+    return [scan_file(p, root) for p in sorted(root.rglob("*.py"))
             if p.name not in EXCLUDED]
 
 
@@ -311,7 +289,10 @@ def over_budget(rows: list[dict]) -> list[dict]:
     So only two things fail:
 
     * **a file that was under the line and went over it** -- a new problem,
-      introduced by this change;
+      introduced by this change. Since #164 the line a new file must stay under
+      is the 300 **logic** lines every other judgement uses, not the 750 alarm:
+      keying new files on the alarm alone left a 400-logic-line module in a
+      subpackage passing, which is the same blind spot the recursion removed;
     * **an existing large file that grew by more than ``GROWTH_ALLOWANCE``** --
       a tolerance, not a ban: ordinary edits add a few lines, and a rule that
       forbids that forbids the cleanup it is asking for. The target is
@@ -326,10 +307,15 @@ def over_budget(rows: list[dict]) -> list[dict]:
             continue
         name, lines = row["path"], row["lines"]
         code = row.get("code_lines", 0)
+        logic = row.get("logic_lines", 0)
         base = BASELINE.get(name)
         code_base = CODE_BASELINE.get(name)
         if base is None:
-            if lines > FILE_ALARM:
+            if logic > LOGIC_TARGET:
+                out.append({**row, "baseline": None,
+                            "reason": f"new file over {LOGIC_TARGET} logic lines"
+                                      f" ({logic})"})
+            elif lines > FILE_ALARM:
                 out.append({**row, "baseline": None,
                             "reason": f"new file over {FILE_ALARM}"})
         elif lines > base + GROWTH_ALLOWANCE:

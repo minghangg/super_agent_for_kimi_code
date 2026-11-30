@@ -19,10 +19,10 @@ Run: ``python -m pytest tests/test_module_size.py -q``
 """
 from __future__ import annotations
 
-import importlib.util
 import ast
-import io
 import contextlib
+import importlib.util
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -144,6 +144,37 @@ class Scanning(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("扫不到", buf.getvalue())
 
+    def test_subdirectory_modules_are_scanned(self):
+        """#164: splitting a big file into a subpackage must not hide it."""
+        sub = self.root / "parts"
+        sub.mkdir()
+        (sub / "deep.py").write_text('"""doc."""\nx = 1\n', encoding="utf-8")
+        rows = ms.scan(self.root)
+        self.assertEqual([r["path"] for r in rows], ["parts/deep.py"])
+
+    def test_two_files_sharing_a_basename_stay_distinct(self):
+        """Seven ``__init__.py`` and two ``components.py`` exist: names collide.
+
+        A key of ``path.name`` would collapse them into one row and attach one
+        file's baseline to the other, which is a silent wrong answer rather than
+        an error. The key is the path below the root.
+        """
+        for where in ("a", "b"):
+            (self.root / where).mkdir()
+            (self.root / where / "components.py").write_text(
+                f'"""doc {where}."""\nx = "{where}"\n', encoding="utf-8")
+        rows = ms.scan(self.root)
+        self.assertEqual([r["path"] for r in rows],
+                         ["a/components.py", "b/components.py"])
+
+    def test_an_excluded_name_is_excluded_wherever_it_lives(self):
+        sub = self.root / "parts"
+        sub.mkdir()
+        excluded = next(iter(ms.EXCLUDED))
+        (sub / excluded).write_text('"""doc."""\nx = 1\n', encoding="utf-8")
+        (sub / "kept.py").write_text('"""doc."""\nx = 1\n', encoding="utf-8")
+        self.assertEqual([r["path"] for r in ms.scan(self.root)], ["parts/kept.py"])
+
 
 class RealRepository(unittest.TestCase):
     """The shipped tree must not be over its own recorded baselines."""
@@ -253,10 +284,32 @@ class LogicLines(unittest.TestCase):
         self.assertGreater(row["code_lines"], 100)
         self.assertLess(row["logic_lines"], 20, row)
 
-    def test_over_target_is_reported_but_never_fails(self):
-        row = {"path": "x.py", "lines": 400, "code_lines": 400, "logic_lines": 400}
-        self.assertEqual([r["path"] for r in ms.over_target([row])], ["x.py"])
-        # The gate is over_budget; a target-only violation must not appear there.
+    def test_over_target_is_reported_but_never_fails_for_recorded_debt(self):
+        """300 is a target for files already on the books (worker.md §3.1.1)."""
+        ms.BASELINE["x.py"] = 400
+        try:
+            row = {"path": "x.py", "lines": 400, "code_lines": 400, "logic_lines": 400}
+            self.assertEqual([r["path"] for r in ms.over_target([row])], ["x.py"])
+            # The gate is over_budget; a target-only violation must not appear there.
+            self.assertEqual(ms.over_budget([row]), [])
+        finally:
+            ms.BASELINE.pop("x.py", None)
+
+    def test_a_new_file_over_the_target_fails(self):
+        """#164 hard criterion 3: a 400-logic-line new module must be refused.
+
+        Before #164 only physical size at the 750 alarm line failed a new file,
+        so a 400-logic-line module added inside a subpackage passed both the
+        scan and the gate -- the same blind spot, one layer down.
+        """
+        row = {"path": "sub/new.py", "lines": 400, "code_lines": 400,
+               "logic_lines": 400}
+        reasons = [r["reason"] for r in ms.over_budget([row])]
+        self.assertTrue(any("300 logic" in r for r in reasons), reasons)
+
+    def test_a_new_file_under_the_target_passes(self):
+        row = {"path": "sub/small.py", "lines": 200, "code_lines": 200,
+               "logic_lines": 200}
         self.assertEqual(ms.over_budget([row]), [])
 
     def test_page_modules_are_under_the_target_after_the_exemption(self):
