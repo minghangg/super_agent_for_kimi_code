@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import delivery_counters, timefmt, workbench_ui_config
+from . import delivery_counters, envelope_unknown, timefmt, workbench_ui_config
 
 #: The two files ``decide_watch`` owns. Names, not paths: the directory comes
 #: from :func:`workbench_ui_config.runtime_dirs`, which is also how the health
@@ -131,6 +131,11 @@ def alert(root, doc, cfg) -> dict:
     out["breaker_dropped_today"] = delivery_counters.breaker_dropped(raw) \
         if "breaker_dropped" in stats else None
     out["breaker_dropped_red"] = bool(out["breaker_dropped_today"])
+    # #165: the same rule for the envelope counter. A missing key means the file
+    # predates this counter, and the page says UNKNOWN rather than 0.
+    out["envelope_mismatch_today"], out["envelope_mismatch_problem"] = \
+        envelope_unknown.untrusted_value(raw)
+    out["envelope_mismatch_red"] = bool(out["envelope_mismatch_today"])
     if out["breaker_dropped_today"] is None:
         out["reasons"].append(
             "state 的 stats 里没有 breaker_dropped（该文件早于 #163）："

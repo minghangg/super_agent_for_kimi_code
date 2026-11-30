@@ -20,6 +20,18 @@ def release_text(issue, cid) -> str:
     return f"【可关单】#{int(issue)}，QA cid {cid}（P0=0，无必修项）"
 
 
+def supervisor_signal_text(issue, cid, kind: str) -> str:
+    """The line a PM reads when the supervisor's own action comes back (#165).
+
+    A ``退回`` means the work returned and the PM must re-dispatch; a ``收口``
+    means the thread is closed. Both used to reach nobody: the envelope judged
+    the title "unknown", so no frame was ever built.
+    """
+    word = {"supervisor_reject": "退回", "supervisor_close": "收口"}.get(
+        str(kind or ""), str(kind or ""))
+    return f"【主管{word}】#{int(issue)}，cid {cid}，请 PM 处理"
+
+
 def qa_notice_text(project, issue, cid, verdict, round_no: int = 0) -> str:
     """One QA verdict, addressed to the project PM.
 

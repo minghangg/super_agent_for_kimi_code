@@ -1160,6 +1160,7 @@ DELIVERY_SINK = None                # 自检用：非 None 时只记录不发送
 # 三道夹具闸（issue #15 第一笔退修 U1）住在 :mod:`decide_watch_parts.gates`。
 # 2026-11-07 14:17 的事故与「默认通、显式断」的语义见该模块 docstring；名字在这里
 # 保持可调，因为 `main()` 与自检都按名寻址，workbench 也一样。
+from . import envelope_unknown
 from .decide_watch_parts import breaker_ledger as _breaker_ledger
 from .decide_watch_parts import gates as _gates
 from .decide_watch_parts import state as _state_part
@@ -1252,7 +1253,10 @@ def _stats(st: dict, now: float) -> dict:
              "merged": 0, "escalations": 0, "undelivered": 0, "false_pos": 0, "missed": 0,
              "no_evidence": 0, "parse_errors": 0,
              # #163：熔断丢弃与 `undelivered`（重试耗尽）是两个事实，分开计。
-             "breaker_dropped": 0}
+             "breaker_dropped": 0,
+             # #165：本该识别却没识别的 envelope 条数（今日），由本腿从
+             # envelope_unknown.log 现算后写入；缺失时页面写 UNKNOWN，不写 0。
+             "envelope_mismatch": 0}
         st["stats"] = s
     return s
 
@@ -2152,6 +2156,8 @@ def delivery_tick(*, dry: bool, now: float | None = None) -> dict:
         st["last_pending_check"] = now
         pend = check_pending(st, dry=dry, now=now)
     retried = retry_undelivered(st, dry=dry, now=now)
+    envelope_unknown.tick(st, now, paths=_delivery_paths, stats=_stats,
+                          date_of=_date_of, log=delivery_log)
     if now - float(st.get("last_heartbeat") or 0) >= DELIVERY_HEARTBEAT_S:
         st["last_heartbeat"] = now
         delivery_log(f"scan ok offset={st.get('offset')} pending={len(st.get('pending') or {})}")

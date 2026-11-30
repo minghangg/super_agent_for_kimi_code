@@ -32,8 +32,11 @@ SCHEMA_VERSION = 1
 
 #: The closed type set. Matches ``engine._triage``'s returns plus ``pm_task``
 #: and ``escalation``; ``""`` is what an unrecognised marker maps to (§C.3).
+#: The four #165 names label messages this engine already routes: a five-part
+#: title whose action no stricter parser owned used to read as "unknown marker".
 TYPES = ("delivery", "review", "pm_verdict", "pm_task", "at_verdict",
-         "escalation", "note")
+         "escalation", "note", "supervisor_reject", "supervisor_close",
+         "supervisor_dispatch", "pm_dispatch")
 
 #: The roles a message may claim. `worker` covers the ``wk-`` prefix; `analyst`
 #: covers both ``analyst-`` and the renamed ``at-`` (#92 §P0-2 归一表).
@@ -312,7 +315,6 @@ def _looks_like_marker(line: str) -> bool:
     """Backwards-compatible private alias of :func:`looks_like_marker`."""
     return looks_like_marker(line)
 
-
 def legacy_map(body: str, *, repo: str, issue, cid, from_role: str = "",
                project: str = "", created_at: str = "", thread: str = "",
                thread_scope: str = "issue") -> dict:
@@ -379,16 +381,29 @@ def legacy_map(body: str, *, repo: str, issue, cid, from_role: str = "",
         env["coords_ok"] = bool(at.get("coords_ok"))
         env["source"] = at.get("source") or ""
         return env
+    five = markers.parse_five(body)
+    if five is not None:
+        # #165: a title the stricter parsers each declined. ``parse_review``
+        # keeps refusing a non-QA ``退回``, so the supervisor's own one used to
+        # read as "unknown marker" and no wake frame was built. The fork lives
+        # in ``envelope_actions``; this call is all the envelope layer knows.
+        from . import envelope_actions as actions
+
+        parts = actions.five_part(five, body=body, cid=cid)
+        env = build(**base, type=parts["type"])
+        env.update({key: parts[key] for key in
+                    ("declared_kind", "declared_action", "declared_role")})
+        if parts.get("unknown_marker"):
+            env["unknown_marker"] = parts["unknown_marker"]
+        return env
     if _looks_like_marker(line):
+        from . import envelope_actions as actions
+
+        # The count-and-reference record belongs here so the caller does not
+        # re-open the body to build it (#92 P2-1).
         env = build(**base, type="")
         env["result_ref"] = {}
-        # The count-and-reference record belongs to the envelope it describes,
-        # so the caller does not have to re-open the body to build it (#92 P2-1).
-        env["unknown_marker"] = {
-            "kind": "unknown_marker",
-            "first_line_sha1": first_line_sha1(body),
-            "comment_id": int(cid),
-        }
+        env["unknown_marker"] = actions.unknown_part(body, cid)
         return env
     return build(**base, type="note")
 

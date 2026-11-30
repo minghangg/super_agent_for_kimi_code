@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import html
 
+from . import workbench_ui_envelope as envelope_strip
 from .workbench_ui_home import BUCKETS
 from .workbench_ui_page import kv, page, table, warnings
 
@@ -248,24 +249,23 @@ def _delivery(view: dict) -> str:
         # #163: 「熔断丢弃」与「重试耗尽」是两个事实。缺这个数时写 UNKNOWN，
         # 不写 0——「读不到」与「没丢」必须长得不一样。
         ("熔断丢弃 N 条（今日）", _num(dropped)),
+        # #165: 「本该识别却没识别」的条数（块本身在 workbench_ui_envelope）。
+        (envelope_strip.label(), envelope_strip.value(view)),
         ("今天的提醒发出次数", _num(view.get("nudges_today"))),
         ("今天的升级次数", _num(view.get("escalations_today"))),
         ("其中已升级", str(int(view.get("escalated") or 0))),
         ("统计日期", html.escape(view.get("stats_date") or "无")),
         ("状态文件", html.escape(view.get("path") or "")),
     ]
-    newest = view.get("newest")
-    if isinstance(newest, dict):
-        rows.append(("最近一条提醒",
-                     html.escape(" ".join(part for part in (
-                         str(newest.get("at") or ""),
-                         f'#{newest["issue"]}' if newest.get("issue") is not None else "",
-                         str(newest.get("evidence") or "")) if part))))
-    red = bool(view.get("pending_red")) or bool(view.get("breaker_dropped_red"))
+    if isinstance(view.get("newest"), dict):
+        rows.append(("最近一条提醒", html.escape(envelope_strip.newest_text(view["newest"]))))
+    red = any(view.get(k) for k in ("pending_red", "breaker_dropped_red",
+                                    "envelope_mismatch_red"))
     note = (f'<p class="notices" role="alert">pending 已达 '
             f'{int(view.get("pending_red_at") or 0)} 条（队列裁剪上限，'
             "已升级的条目只保留最近这么多）：队列接近溢出，"
             "更旧的提醒即将被裁掉而不再可见。</p>" if bool(view.get("pending_red")) else "")
+    note += envelope_strip.note(view)
     if view.get("breaker_dropped_red"):
         note += ('<p class="notices" role="alert">今天有 '
                  f'{int(dropped)} 条交付提醒被熔断丢弃：它们没有发给 PM，'

@@ -21,6 +21,7 @@ The host supplies the routers, the allowlist and the event log.
 from __future__ import annotations
 
 from .. import markers
+from . import supervisor_signal
 
 
 def now() -> str:
@@ -81,7 +82,19 @@ def _triage_one(host, index: dict, issue: int, key: str, rec: dict,
     # The envelope is built here, on the production path, from the whitelist
     # result - never from the body (#92 §A.4／§D.3). A refusal or an unknown
     # marker logs its own event; either way this runs once per triaged comment.
-    host._record_envelope(key, comment, state)
+    env = host._record_envelope(key, comment, state)
+    # #165: the envelope layer now names what a five-part title means even when
+    # the stricter parsers decline it, so two things become possible here -
+    # waking the PM for the supervisor's own ``退回``/``收口`` (the wake chain
+    # that used to break), and recording the mismatches that are real defects
+    # while staying quiet about the ones that never needed an envelope.
+    signal_state = supervisor_signal.wake(host, index, key, issue, comment, env)
+    supervisor_signal.record_mismatch(host, env, key, comment, state)
+    if signal_state and state not in ("delivery", "review", "pm_verdict",
+                                      "at_verdict"):
+        summary["supervisor_signals"] = int(
+            summary.get("supervisor_signals") or 0) + 1
+        return
     if state == "delivery":
         state, reason = host._on_delivery(index, key, issue, comment,
                                           delivery, summary)
