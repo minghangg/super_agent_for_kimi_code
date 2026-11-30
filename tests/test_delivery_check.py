@@ -17,9 +17,11 @@ Run: ``python -m pytest tests/test_delivery_check.py -q``
 from __future__ import annotations
 
 import ast
+import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,6 +38,8 @@ import delivery_check as dc  # noqa: E402
 import delivery_core  # noqa: E402
 import delivery_gates  # noqa: E402
 import delivery_text  # noqa: E402
+import module_size as ms  # noqa: E402
+import size_baseline as sb  # noqa: E402
 
 
 def _parse(text: str):
@@ -257,6 +261,81 @@ class ScopeReporting(unittest.TestCase):
         names = {r["path"] for r in ms.scan(ROOT / "tools")}
         self.assertNotIn("module_size.py", names)
         self.assertIn("delivery_core.py", names)
+
+
+class BaselineKey(unittest.TestCase):
+    """The baseline key must not depend on the caller's working directory.
+
+    QA #164 P1: ``relative_name`` resolved a relative path against the cwd only,
+    so ``super_agent/x.py`` read from outside the checkout came back as
+    ``super_agent/super_agent/x.py`` -- a key that looks valid and matches no
+    baseline. ``check_big_file_growth`` then found no entry and ``continue``d:
+    no finding, no message, rc unchanged. Same shape as the blind spot #164
+    removed, one input form further in.
+    """
+
+    def setUp(self) -> None:
+        self._cwd = Path.cwd()
+
+    def tearDown(self) -> None:
+        os.chdir(self._cwd)
+
+    def test_a_relative_path_gives_the_same_key_from_any_directory(self):
+        """The P1 reproduction: the answer must not move with the cwd."""
+        relative = Path("super_agent") / "decide_watch_parts" / "liveness.py"
+        expected = "decide_watch_parts/liveness.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                self.assertEqual(ms.relative_name(relative, ms.SOURCE_DIR), expected)
+            finally:
+                os.chdir(self._cwd)     # leave before the temp dir is removed
+        self.assertEqual(ms.BASELINE.get(expected), 790)
+
+    def test_no_key_is_ever_fabricated(self):
+        """Outside the package, or ambiguous on disk: raise, do not guess."""
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "elsewhere.py"
+            outside.write_text('"""x."""\nx = 1\n', encoding="utf-8")
+            with self.assertRaises(sb.NotInPackage):
+                ms.relative_name(outside, ms.SOURCE_DIR)
+        os.chdir(ms.ROOT)
+        self.addCleanup(os.chdir, self._cwd)     # restore before tearDown runs
+        with self.assertRaises(sb.AmbiguousName):
+            ms.relative_name(Path("super_agent/ghost_xyz.py"), ms.SOURCE_DIR)
+
+    def test_an_unresolvable_key_blocks_instead_of_skipping(self):
+        """A key that cannot be computed is not "no baseline" -- say so."""
+        def boom(_path):
+            raise sb.AmbiguousName("two plausible keys, none on disk")
+        with unittest.mock.patch.object(delivery_core, "_baseline_key", boom):
+            report = delivery_core.Report()
+            delivery_core.check_big_file_growth(
+                [ms.SOURCE_DIR / "engine.py"], "HEAD", report)
+        self.assertIn("baseline_key_unresolved", [f.code for f in report.findings])
+
+    def test_a_file_outside_the_package_is_skipped_without_a_finding(self):
+        """Not in the package is a determinate answer, not an unresolved key."""
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.py"
+            probe.write_text('"""x."""\nx = 1\n', encoding="utf-8")
+            report = delivery_core.Report()
+            delivery_core.check_big_file_growth([probe], "HEAD", report)
+        self.assertEqual(report.findings, [])
+
+    def test_a_subpackage_file_is_checked_with_a_relative_path(self):
+        """End to end: relative input, real file, growth reported."""
+        saved = dict(ms.BASELINE)
+        try:
+            ms.BASELINE["decide_watch_parts/liveness.py"] = 400
+            report = delivery_core.Report()
+            delivery_core.check_big_file_growth(
+                [Path("super_agent") / "decide_watch_parts" / "liveness.py"],
+                "HEAD", report)
+            self.assertIn("big_file_grew", [f.code for f in report.findings])
+        finally:
+            ms.BASELINE.clear()
+            ms.BASELINE.update(saved)
 
 
 if __name__ == "__main__":

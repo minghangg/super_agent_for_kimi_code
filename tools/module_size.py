@@ -13,21 +13,17 @@ can see whether a change made the debt bigger.
 
 Thresholds and their sources
 ----------------------------
-* **750 lines per file** -- SonarQube S104's default ("refactor the file into
-  smaller files whose code focuses on well-defined tasks"). The repository's own
-  hard line is 300, set in ``rules/shared/skills/engine_incremental_architecture.md``;
-  750 is the industry alarm level, so a file over it is a fact nobody can argue
-  with.
-* **40 lines per function** -- Google Python Style Guide §3.18: "If a function
-  exceeds about 40 lines, think about whether it can be broken up."
+* **300 logic lines per file** -- this repository's target
+  (``engine_incremental_architecture.md``), judged on :func:`logic_lines` so
+  markup does not count. A **target, not a wall**: over it is reported and the
+  delivery owes a written reason.
+* **750 lines per file** -- SonarQube S104's default; the industry alarm level.
+* **40 lines per function** -- Google Python Style Guide §3.18.
 * **module docstring required** -- Google Python Style Guide §3.8.2.
 
-Why the report separates "already over" from "over and growing"
---------------------------------------------------------------
-The rule is not "no file may exceed 750 lines" -- that would demand a rewrite
-nobody asked for and would freeze every large file. The rule is "do not make it
-worse". So the exit code tracks **growth**, and the baseline is recorded in
-``BASELINE`` below, which a change must lower, never raise.
+:func:`over_budget` decides which the exit code enforces: recorded debt
+(``size_baseline.BASELINE``) never fails for being big; a **new** file over the
+300 target does, as does a recorded file growing past the allowance.
 
 Exit codes: ``0`` = nothing over budget and growing; ``1`` = at least one file
 grew past its baseline or a new violation appeared; ``2`` = could not read the
@@ -36,7 +32,8 @@ input (a check that did not run must never look clean).
 Usage::
 
     python tools/module_size.py                # full report
-    python tools/module_size.py --files        # only files over 750 lines
+    python tools/module_size.py --files        # only files over budget (fails)
+    python tools/module_size.py --target       # only files over 300 logic lines
     python tools/module_size.py --docstrings   # only missing module docstrings
     python tools/module_size.py --json         # machine-readable
 """
@@ -56,7 +53,7 @@ SOURCE_DIR = ROOT / "super_agent"
 #: which is how a 357-line file stayed invisible while the report printed "判据
 #: 失败：无".
 EXCLUDED = {
-    # The measurement tool itself. Over the target it enforces (380 logic
+    # The measurement tool itself. Over the target it enforces (368 logic
     # lines), kept as historical debt for the same reason the super_agent
     # baselines are: a file nobody may touch can never shrink.
     "module_size.py",
@@ -78,15 +75,10 @@ LOGIC_TARGET = 300
 #: still gets noticed.
 GROWTH_ALLOWANCE = 30
 
-#: The two baseline tables live in :mod:`size_baseline` -- data, not logic, and
-#: a split of this file (``worker.md`` §3.1). Re-exported so every consumer keeps
-#: importing one module.
-#:
-#: The sibling directory is put on ``sys.path`` here rather than relying on the
-#: caller: ``delivery_core`` imports this module with ``tools/`` already there,
-#: but the tests load it by file path (``importlib.util.spec_from_file_location``),
-#: where the script's own directory is **not** on the path -- measured: the plain
-#: import raised ``ModuleNotFoundError: size_baseline``.
+#: The baseline tables live in :mod:`size_baseline` -- data, not logic, and a
+#: split of this file (``worker.md`` §3.1). The sibling directory goes on the
+#: path here because the tests load this module by file path, where the script's
+#: own directory is not on it (measured: ``ModuleNotFoundError``).
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from size_baseline import BASELINE, CODE_BASELINE, relative_name

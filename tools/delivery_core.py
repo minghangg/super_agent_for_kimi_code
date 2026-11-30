@@ -64,6 +64,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 import module_size as ms
+import size_baseline as sb
 
 #: A new file this large is not "slightly over": the rule is about not adding a
 #: second big file beside the first.
@@ -111,6 +112,12 @@ def _baseline_key(path: Path) -> str:
     subpackage modules are measured too, and two ``components.py`` plus seven
     ``__init__.py`` share a filename -- so the bare name would look up the wrong
     entry, or find none and skip the file without saying so.
+
+    Raises :class:`size_baseline.NotInPackage` when the file is not in the
+    package (determinate: nothing to check) and
+    :class:`size_baseline.AmbiguousName` when two keys are plausible and no file
+    on disk settles it. The caller reports the second rather than skipping
+    (QA #164 P1).
     """
     return ms.relative_name(path, ms.SOURCE_DIR)
 
@@ -274,7 +281,18 @@ def check_big_file_growth(changed: list[Path], base: str, report: Report) -> Non
     for path in changed:
         if path.suffix != ".py" or not path.is_file():
             continue
-        base_lines = ms.BASELINE.get(_baseline_key(path))
+        try:
+            key = _baseline_key(path)
+        except sb.NotInPackage:
+            continue          # determinate: this file is not in the measured package
+        except ValueError as exc:
+            # Ambiguous rather than absent. Skipping it silently is the blind
+            # spot this check exists to remove (QA #164 P1): say it out loud.
+            report.add("block", "baseline_key_unresolved",
+                       f"算不出基线键：{exc}", path=_rel(path),
+                       fix="用绝对路径或仓内相对路径传入；确属新文件则补进 BASELINE")
+            continue
+        base_lines = ms.BASELINE.get(key)
         if base_lines is None:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")

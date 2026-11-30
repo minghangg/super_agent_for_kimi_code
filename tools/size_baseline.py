@@ -106,19 +106,61 @@ CODE_BASELINE = {
 }
 
 
+class NotInPackage(ValueError):
+    """The path resolves outside ``root``, so no baseline key exists for it.
+
+    Named, because the caller has to tell two outcomes apart: "this file is not
+    measured by these tables" and "the key could not be computed". Returning the
+    path itself, as this function first did, made a **wrong key look valid** --
+    the caller looked it up, found nothing and skipped the file without a word
+    (QA #164 P1).
+    """
+
+
+class AmbiguousName(ValueError):
+    """More than one candidate base yields a key, and none of them exists.
+
+    Only reachable for a path that names a file not on disk; it is a bug in the
+    caller, not a property of the repository, so it must not be papered over.
+    """
+
+
 def relative_name(path: Path, root: Path) -> str:
-    """``path`` as a forward-slash string below ``root``; the full path otherwise.
+    """``path`` as a forward-slash string below ``root``; raises when outside.
 
     The key every baseline table is indexed by (#164). A bare filename collides
     once the scan is recursive -- seven ``__init__.py`` and two
     ``components.py`` already share a name -- and a colliding key does not
     raise: it silently attaches one file's baseline to another.
 
+    A **relative** path is ambiguous by itself: ``super_agent/x.py`` means the
+    same file whether the caller is at the repo root or anywhere else, so
+    resolving against the current directory alone answered
+    ``super_agent/decide_watch_parts/liveness.py`` from outside the repo -- a
+    key that looks right and matches no baseline (QA #164 P1). Each plausible
+    base is therefore tried, and existence breaks the tie: a real file can only
+    be in one of the candidate places. Nothing is fabricated -- a path that
+    lands under no candidate raises :class:`NotInPackage` instead of returning
+    a plausible-looking string.
+
     Lives here rather than in :mod:`module_size` because that file is over the
     target it enforces, and a new pure helper is exactly what ``worker.md``
     §3.1 says must not be added to an over-limit file.
     """
-    try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return path.as_posix()
+    root = root.resolve()
+    bases = [path] if path.is_absolute() else [path, root.parent / path, root / path]
+    keys: dict[str, Path] = {}
+    for base in bases:
+        landed = base.resolve()
+        try:
+            keys[landed.relative_to(root).as_posix()] = landed
+        except ValueError:
+            continue          # this base is not under root; try the next one
+    if not keys:
+        raise NotInPackage(f"{path} 不在 {root} 之下，算不出基线键")
+    if len(keys) == 1:
+        return next(iter(keys))
+    existing = {key: landed for key, landed in keys.items() if landed.exists()}
+    if len(existing) == 1:
+        return next(iter(existing))
+    raise AmbiguousName(f"{path} 可解析成多个键 {sorted(keys)}，且磁盘上无法判定")
