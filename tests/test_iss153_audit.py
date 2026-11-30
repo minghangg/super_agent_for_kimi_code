@@ -378,5 +378,125 @@ class TestRegistry(unittest.TestCase):
             self.assertNotIn('"/audit"', text, module.__name__)
 
 
+class TestSecondRound(Bench):
+    """The seven findings QA returned in 7292045188, each pinned by a case."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.events(EVENT_ROWS)
+        self.ledger([LEGACY_ROW])
+
+    # ------------------------------------------------------------ P0 (熔断)
+    def test_an_unreadable_file_is_not_rendered_as_no_records(self):
+        """P0-1: 文件存在但不可读 must be its own state, not an empty log.
+
+        The first version returned ``0``/``""`` from two ``except OSError`` arms,
+        so ``found=True``, ``code=""`` and ``read_bytes=60`` reached the page
+        while nothing had been read (``fail_loud.md`` §2.3).
+        """
+        import builtins
+        real_open = builtins.open
+
+        def blocked(path, *args, **kwargs):
+            if str(path).endswith(("events.jsonl", "ledger.jsonl")):
+                raise PermissionError(13, "denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        builtins.open = blocked
+        try:
+            insp = workbench_ui_view.inspect(self.root)
+            events_view = workbench_ui_events.events(insp)
+            audit_view = workbench_ui_audit.audit(insp)
+        finally:
+            builtins.open = real_open
+
+        self.assertEqual(events_view["code"], "events_unreadable")
+        self.assertEqual(audit_view["code"], "ledger_unreadable")
+        self.assertTrue(events_view["problem"])
+        self.assertEqual(events_view["read_bytes"], 0,
+                         "没读到一个字节就不能记 read_bytes")
+        self.assertEqual(audit_view["read_bytes"], 0)
+        events_page = workbench_ui_events_page.render_events(events_view)
+        audit_page = workbench_ui_audit_page.render_audit(audit_view)
+        self.assertIn('id="events-unreadable"', events_page)
+        self.assertIn('id="ledger-unreadable"', audit_page)
+        self.assertNotIn("<table>", events_page)
+        self.assertNotIn("<table>", audit_page)
+
+    # ------------------------------------------------------------ P1 · 4 条
+    def test_an_empty_stream_says_so_without_claiming_not_found(self):
+        """P1-1: 空文件是第三种状态，既不是「未找到」也不是「读取失败」."""
+        self.events([])
+        view = self.view()
+        self.assertTrue(view["found"])
+        self.assertEqual(view["code"], "")
+        self.assertEqual(view["count"], 0)
+        page = workbench_ui_events_page.render_events(view)
+        self.assertIn('class="empty">文件存在但没有任何事件', page)
+        self.assertNotIn('id="events-missing"', page)
+        self.assertNotIn('id="events-unreadable"', page)
+
+    def test_the_two_byte_formatters_are_one_function(self):
+        """P1-2: ``_bytes`` was byte-identical in both page modules."""
+        from super_agent import workbench_ui_page
+        self.assertEqual(workbench_ui_page.human_bytes(1024), "1.0 KB")
+        self.assertEqual(workbench_ui_page.human_bytes(0), "0 字节")
+        self.assertEqual(workbench_ui_page.human_bytes(None), "—")
+        for module in (workbench_ui_events_page, workbench_ui_audit_page):
+            self.assertFalse(hasattr(module, "_bytes"),
+                             f"{module.__name__} 仍自带一份 _bytes")
+
+    def test_the_value_flattener_is_one_function(self):
+        """P1-3: ``_text`` existed twice, already drifted by a ``None`` guard."""
+        from super_agent.workbench_ui_cell import flatten
+        self.assertEqual(flatten(None), "")
+        self.assertEqual(flatten([1, {"a": None}]), "[1, {a: }]")
+        for module in (workbench_ui_events, workbench_ui_audit):
+            self.assertFalse(hasattr(module, "_text"),
+                             f"{module.__name__} 仍自带一份 _text")
+
+    def test_a_read_starting_on_a_line_boundary_drops_nothing(self):
+        """P1-4: 起读点落在行首时，首行是完整记录，不能当半行丢掉."""
+        line = json.dumps({"at": "a", "type": "b"}) + "\n"
+        path = self.root / "data" / "boundary.jsonl"
+        path.write_text(line * 800, encoding="utf-8", newline="")
+        per = len(line.encode())
+        size = path.stat().st_size
+        read = tail_mod.read_tail([path], limit=1000, max_bytes=size - 10 * per)
+        self.assertTrue((size - (size - 10 * per)) % per == 0, "起读点必须正好在行首")
+        self.assertEqual(len(read["rows"]), 790)
+        self.assertEqual(read["head_partial"], 0)
+        self.assertEqual(read["bad_lines"], 0)
+
+    def test_a_read_starting_mid_line_drops_only_the_fragment(self):
+        """The companion case: mid-line really is a fragment, and says so."""
+        line = json.dumps({"at": "a", "type": "b"}) + "\n"
+        path = self.root / "data" / "mid.jsonl"
+        path.write_text(line * 800, encoding="utf-8", newline="")
+        per = len(line.encode())
+        size = path.stat().st_size
+        read = tail_mod.read_tail([path], limit=1000,
+                                  max_bytes=size - 10 * per - per // 2)
+        self.assertEqual(len(read["rows"]), 789)
+        self.assertEqual(read["head_partial"], 1)
+
+    # ------------------------------------------------------------- P2 · 2 条
+    def test_an_empty_ledger_is_not_described_as_unparsable(self):
+        """P2-2: 0 字节的台账没有「行解析失败」这回事."""
+        self.ledger([])
+        view = self.audit_view()
+        page = workbench_ui_audit_page.render_audit(view)
+        self.assertIn("空文件（0 字节）", page)
+        self.assertNotIn("没有可解析的记录行", page)
+
+    def test_a_ledger_with_only_unparsable_lines_says_that_instead(self):
+        path = self.root / "data" / "ledger.jsonl"
+        path.write_text("not json\nstill not json\n", encoding="utf-8")
+        view = self.audit_view()
+        self.assertEqual(view["bad_lines"], 2)
+        page = workbench_ui_audit_page.render_audit(view)
+        self.assertIn("全部不是可解析的 JSON 对象", page)
+
+
 if __name__ == "__main__":
     unittest.main()

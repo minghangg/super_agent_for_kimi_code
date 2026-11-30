@@ -8,19 +8,25 @@ of 1.8 MB and 2.4 MB behind it, and ``ledger.jsonl`` is 1.4 MB. 硬判据 2 of #
 forbids loading them whole, so the read is bounded twice — at most ``limit`` rows
 and at most ``max_bytes`` read **from the end** of each segment.
 
-**Why not :func:`super_agent.engine_parts.probes.tail_events`.** That helper is
-the engine's hot path: it returns rows and nothing else, it reads one file, and
-it cannot walk to ``.1``/``.2``. 判据 2 and 判据 3 together need the opposite
-report — how many bytes were read, how many lines did not parse, whether the byte
-cap (rather than the live data) ended the scan — because a page that silently
-drops a torn line looks complete while disagreeing with the file. So the reader
-here is the one that carries counts, and both pages share it instead of each
-opening its own file handle.
+**Failure is a value, not a silence** (QA 7292045188 P0). The first version had
+two ``except OSError`` arms that returned ``0`` and ``""``, so an unreadable file
+arrived at the page as 「文件是空的」 — ``found=True``, ``code=""``,
+``read_bytes=60`` — while nothing had been read at all. ``fail_loud.md`` §2.3 is
+exactly this shape: an ``except`` that returns an empty collection makes "nothing
+there" and "could not look" indistinguishable. So:
 
-**A mid-file read starts with a fragment.** Seeking into the middle of a file
-lands inside a line almost every time; that fragment is not a corrupt row and must
-not be counted as one, so it is dropped before parsing, and the fact that it was
-dropped is reported as ``head_partial``.
+* ``_size`` and ``_read_end`` **raise**; no arm swallows a read failure;
+* :func:`read_tail` collects each segment's failure into ``errors`` and counts
+  only bytes that ``read()`` actually returned;
+* a segment that **vanished** between listing and reading is not an error — the
+  writer rotates files underneath this reader, and that race is expected — so
+  ``FileNotFoundError`` is reported separately as ``vanished``.
+
+**A mid-file read may or may not start mid-line** (QA 7292045188 P1-4). The
+first version dropped ``lines[0]`` whenever ``start > 0``, which lost a whole
+record when the budget happened to land exactly on a line start — and told the
+reader 「首行是半行」, a reason that was false. The byte *before* ``start``
+decides it, and that byte is one ``seek`` away.
 
 Nothing here writes, and nothing here resolves a path on its own: the candidate
 directories come from :func:`super_agent.workbench_ui_config.runtime_dirs`, the
@@ -64,22 +70,26 @@ def read_tail(segments: list[Path], *, limit: int,
               max_bytes: int = MAX_BYTES) -> dict:
     """The newest ``limit`` rows, reading at most ``max_bytes`` from the ends.
 
-    Returns ``{rows, read_bytes, scanned, bad_lines, head_partial, capped}``:
+    Returns ``{rows, read_bytes, scanned, bad_lines, head_partial, capped,
+    errors, vanished, total_bytes}``:
 
-    * ``rows`` — parsed objects, **newest first** within each segment's own file
+    * ``rows`` — parsed objects, newest first within each segment's own file
       order reversed, segments walked from the live file to the oldest rotation;
-    * ``read_bytes`` — what was actually read; a page that prints this can show
-      that a 2.4 MB rotation was not loaded whole;
+    * ``read_bytes`` — bytes ``read()`` actually returned, never a size estimate;
+    * ``total_bytes`` — the sum of the segments' sizes, so a reader can compare;
     * ``bad_lines`` — lines that did not parse, counted rather than hidden;
-    * ``head_partial`` — the fragment dropped at the start of a mid-file read;
-    * ``capped`` — the byte budget, not the data, ended the scan.
+    * ``head_partial`` — fragments dropped because the read began mid-line;
+    * ``capped`` — the byte budget, not the data, ended the scan;
+    * ``errors`` — ``[{segment, reason}]`` for segments that could not be read;
+    * ``vanished`` — segments removed by the writer between listing and reading.
 
-    A row that is not a JSON object is counted in ``bad_lines``: this file holds
-    objects only, and letting an array through would put a shape the page cannot
-    render into its table.
+    **A caller must check ``errors``.** An empty ``rows`` beside a non-empty
+    ``errors`` means "could not read", not "no records" — that distinction is the
+    whole point of returning them separately (QA 7292045188 P0).
     """
     state = {"rows": [], "read_bytes": 0, "scanned": 0, "bad_lines": 0,
-             "head_partial": 0, "capped": False}
+             "head_partial": 0, "capped": False, "errors": [], "vanished": 0,
+             "total_bytes": 0}
     for segment in segments:
         if not _room(state, len(state["rows"]), limit, max_bytes):
             break
@@ -99,21 +109,45 @@ def _room(state: dict, have: int, limit: int, max_bytes: int) -> bool:
 
 
 def _scan(segment: Path, state: dict, limit: int, max_bytes: int) -> None:
-    """Append one segment's newest rows to ``state``, up to both bounds."""
+    """Append one segment's newest rows to ``state``, up to both bounds.
+
+    A read failure is recorded in ``state["errors"]`` and the scan continues with
+    the next (older) segment: one unreadable rotation must not hide the live file
+    beside it, and it must not be reported as "no rows" either.
+    """
     budget = int(max_bytes) - state["read_bytes"]
     if budget <= 0:
         state["capped"] = True
         return
-    size = _size(segment)
-    if size <= 0:
+    try:
+        size = _size(segment)
+        start = max(0, size - budget)
+        chunk, read = _read_end(segment, start)
+        ends_line = _ends_line(segment, start)
+    except FileNotFoundError:
+        # The writer rotated this segment away while it was being listed. The
+        # stream simply has less history this second; the next refresh sees it.
+        state["vanished"] += 1
         return
-    start = max(0, size - budget)
-    chunk = _read_end(segment, start)
-    state["read_bytes"] += size - start
+    except OSError as exc:
+        state["errors"].append({"segment": str(segment),
+                                "reason": f"{type(exc).__name__}: {exc}"})
+        return
+    state["total_bytes"] += size
+    state["read_bytes"] += read
     lines = chunk.split("\n")
-    if start > 0:
+    if start > 0 and not ends_line:
+        # Only a fragment is dropped, and only when the previous byte proves the
+        # slice began inside a line (QA 7292045188 P1-4).
         lines = lines[1:]
         state["head_partial"] += 1
+    _take_rows(lines, state, limit)
+    if state["read_bytes"] >= int(max_bytes):
+        state["capped"] = True
+
+
+def _take_rows(lines: list[str], state: dict, limit: int) -> None:
+    """Append the newest parsable rows from ``lines``, newest first."""
     for raw in reversed(lines):
         if len(state["rows"]) >= limit:
             break
@@ -126,8 +160,6 @@ def _scan(segment: Path, state: dict, limit: int, max_bytes: int) -> None:
             state["bad_lines"] += 1
             continue
         state["rows"].append(row)
-    if state["read_bytes"] >= int(max_bytes):
-        state["capped"] = True
 
 
 def _parse(text: str) -> dict | None:
@@ -140,32 +172,44 @@ def _parse(text: str) -> dict | None:
 
 
 def _size(path: Path) -> int:
-    """Bytes in ``path``, or ``0`` when it vanished between listing and reading.
+    """Bytes in ``path``. Raises rather than answering ``0`` for a failed stat.
 
-    A rotation removed by the writer is not a page fault: the stream simply has
-    less history this second, and the same answer arrives on the next refresh.
+    ``0`` was the first version's answer, and it is the same number a genuinely
+    empty file has — which made an unreadable file render as an empty log
+    (QA 7292045188 P0). A caller that cannot size a file has to say so.
     """
-    try:
-        return path.stat().st_size
-    except OSError:
-        return 0
+    return path.stat().st_size
 
 
-def _read_end(path: Path, start: int) -> str:
-    """Everything from byte ``start`` to the end, decoded leniently.
+def _read_end(path: Path, start: int) -> tuple[str, int]:
+    """``(text, bytes_read)`` from byte ``start``; ``bytes_read`` is measured.
 
     ``errors="replace"`` matches :mod:`probes` and :mod:`workbench_ledger_io`:
     the live ledger holds one undecodable byte run (measured), and failing the
     whole tail on it would hide every newer row behind the bad one. The damaged
     line then fails ``json.loads`` and is counted in ``bad_lines``.
+
+    The byte count comes from ``len(raw)`` rather than ``size - start``: a short
+    read is possible, and reporting the *intended* span as read was how the P0
+    tuple came back with ``read_bytes=60`` while nothing had been read.
     """
-    try:
-        with open(path, "rb") as handle:
-            handle.seek(start)
-            raw = handle.read()
-    except OSError:
-        return ""
-    return raw.decode("utf-8", "replace")
+    with open(path, "rb") as handle:
+        handle.seek(start)
+        raw = handle.read()
+    return raw.decode("utf-8", "replace"), len(raw)
+
+
+def _ends_line(path: Path, start: int) -> bool:
+    """True when byte ``start`` begins a line, i.e. the byte before it is ``\\n``.
+
+    Returns ``True`` for ``start == 0`` (the whole file is a line sequence) and
+    for a file that cannot be probed — the caller only asks this when ``start > 0``.
+    """
+    if start == 0:
+        return True
+    with open(path, "rb") as handle:
+        handle.seek(start - 1)
+        return handle.read(1) == b"\n"
 
 
 __all__ = ["MAX_BYTES", "MAX_SCAN_ROWS", "locate", "read_tail"]

@@ -139,6 +139,25 @@ def _yes_no(value, yes: str = "是", no: str = "否") -> str:
     return html.escape(yes if value else no)
 
 
+def human_bytes(value) -> str:
+    """A byte count as ``1.2 MB`` / ``12.3 KB`` / ``60 字节``, or ``—`` when unknown.
+
+    One implementation for every page that reports how much it read
+    (``/events`` and ``/audit`` both print it, and the second copy is where the
+    units would drift — QA 7292045188 P1-2). ``None`` and a non-number print
+    ``—``: an unreadable size must not look like zero bytes.
+    """
+    try:
+        size = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    if size >= 1 << 20:
+        return f"{size / (1 << 20):.1f} MB"
+    if size >= 1 << 10:
+        return f"{size / (1 << 10):.1f} KB"
+    return f"{size:.0f} 字节"
+
+
 # ------------------------------------------------------------------- overview
 def render_overview(view: dict) -> str:
     if not view.get("ok"):
@@ -325,6 +344,6 @@ def _refusal(view: dict) -> str:
     return "".join(body)
 
 
-__all__ = ["VERDICTS", "kv", "page", "query_form", "render_backups",
-           "render_config", "render_not_found", "render_overview",
-           "render_token_form", "table", "warnings"]
+__all__ = ["VERDICTS", "human_bytes", "kv", "page", "query_form",
+           "render_backups", "render_config", "render_not_found",
+           "render_overview", "render_token_form", "table", "warnings"]

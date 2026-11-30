@@ -24,7 +24,7 @@ from __future__ import annotations
 import html
 
 from .workbench_ui_audit import FIELDS, SHAPES
-from .workbench_ui_page import kv, page, table, warnings
+from .workbench_ui_page import human_bytes, kv, page, table, warnings
 from .workbench_ui_projects_page import UNKNOWN, refusal
 
 #: The sentence F3's read-only requirement turns into. 判据「只读」 is about
@@ -44,15 +44,48 @@ def render_audit(view: dict) -> str:
     if not view.get("found"):
         body.append(_missing(view))
         return page(title, "".join(body), here="audit")
+    if view.get("code") == "ledger_unreadable":
+        body.append(_unreadable(view))
+        return page(title, "".join(body), here="audit")
     body.append(_source(view))
     rows = view.get("rows") or []
     if not rows:
-        body.append('<p class="empty">台账存在，但末尾没有可解析的记录行。</p>')
+        body.append(_empty(view))
         return page(title, "".join(body), here="audit")
     body.append(_table(rows))
     body.append(_details(rows))
     body.append(_counts(view))
     return page(title, "".join(body), here="audit")
+
+
+def _unreadable(view: dict) -> str:
+    """An existing ledger that cannot be read — never rendered as zero rows."""
+    return (f'<section class="error" role="alert" aria-labelledby="ledger-unreadable">'
+            f'<h2 id="ledger-unreadable">读取失败，不显示任何计数</h2>'
+            f'<p>{html.escape(str(view.get("problem") or ""))}</p>'
+            "<p>台账存在但读不出来。这与「没有这个文件」和「台账为空」是三种"
+            "不同状态，本页分开报。</p></section>")
+
+
+def _empty(view: dict) -> str:
+    """Zero rows: an empty file and an all-unparsable one are different facts.
+
+    The first version printed 「台账存在，但末尾没有可解析的记录行」 for both
+    (QA 7292045188 P2-2). An empty file has no line to fail on, so saying its
+    lines did not parse describes something that never happened.
+    """
+    size = view.get("total_bytes") or 0
+    bad = view.get("bad_lines") or 0
+    if size and bad:
+        text = (f"台账 {human_bytes(size)}，读到的 {bad} 行全部不是可解析的 "
+                "JSON 对象：文件被写过，但本页一行也认不出来。")
+    elif size:
+        text = (f"台账 {human_bytes(size)}，末尾没有可显示的行"
+                "（剩下的都是空行）。")
+    else:
+        text = ("台账是空文件（0 字节）：这个工作台还没有记录过任何写操作。"
+                "这不是「未找到」，也不是读取失败。")
+    return f'<p class="empty">{html.escape(text)}</p>'
 
 
 def _missing(view: dict) -> str:
@@ -73,7 +106,7 @@ def _source(view: dict) -> str:
     kinds = "，".join(f"{html.escape(SHAPES[name][0])} {count} 条"
                      for name, count in sorted(shapes.items()) if name in SHAPES)
     return (f'<p class="hint">台账：<code>{html.escape(view.get("path") or UNKNOWN)}'
-            f"</code>；本次从文件末尾读了 {_bytes(view.get('read_bytes'))}"
+            f"</code>；本次从文件末尾读了 {human_bytes(view.get('read_bytes'))}"
             f"（解析 {html.escape(str(view.get('scanned') or 0))} 行）{span}。</p>"
             f'<p class="hint">行形状：{kinds or "无"}。'
             "旧式行用 who／task／out，引擎式行用 role／repo＋issue／note；"
@@ -141,18 +174,6 @@ def _counts(view: dict) -> str:
     items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
     return (f'<section class="notices" aria-labelledby="audit-skipped">'
             f'<h2 id="audit-skipped">本次没有显示的</h2><ul>{items}</ul></section>')
-
-
-def _bytes(value) -> str:
-    try:
-        size = float(value or 0)
-    except (TypeError, ValueError):
-        return "—"
-    if size >= 1 << 20:
-        return f"{size / (1 << 20):.1f} MB"
-    if size >= 1 << 10:
-        return f"{size / (1 << 10):.1f} KB"
-    return f"{size:.0f} 字节"
 
 
 __all__ = ["READ_ONLY_NOTE", "render_audit"]

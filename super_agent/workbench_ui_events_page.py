@@ -28,7 +28,7 @@ from __future__ import annotations
 import html
 
 from .workbench_ui_events import FILTERS, NO_DETAIL
-from .workbench_ui_page import page, table, warnings
+from .workbench_ui_page import human_bytes, page, table, warnings
 from .workbench_ui_projects_page import refusal
 
 #: The URL of this page, for the filter links. One constant so the anchors cannot
@@ -56,8 +56,18 @@ def render_events(view: dict) -> str:
     if not view.get("found"):
         body.append(_missing(view))
         return page(title, "".join(body), here="events")
+    if view.get("code") == "events_unreadable":
+        body.append(_unreadable(view))
+        return page(title, "".join(body), here="events")
     body.append(_source(view))
     rows = view.get("rows") or []
+    if not rows and not view.get("filter"):
+        # Third state (QA 7292045188 P1-1): an existing stream holding no rows.
+        # 「未找到」 is the file being absent, 「读取失败」 is the file being
+        # unreadable, and this is neither — saying nothing here left the reader
+        # unable to tell an empty log from a broken page.
+        body.append(_empty(view))
+        return page(title, "".join(body), here="events")
     if view.get("filter") and not rows:
         body.append('<p class="empty">这个类型在最近扫描到的 '
                     f'{html.escape(str(view.get("scanned") or 0))} 条事件里没有出现。'
@@ -66,6 +76,29 @@ def render_events(view: dict) -> str:
         body.append(_table(rows))
     body.append(_counts(view))
     return page(title, "".join(body), here="events")
+
+
+def _unreadable(view: dict) -> str:
+    """A file that exists and cannot be read: red, with the reason and no count.
+
+    ``role="alert"`` and no number on purpose — this is the state the first
+    version rendered as 「没有记录」, which is the one answer it must never give
+    (QA 7292045188 P0).
+    """
+    return (f'<section class="error" role="alert" aria-labelledby="events-unreadable">'
+            f'<h2 id="events-unreadable">读取失败，不显示任何计数</h2>'
+            f'<p>{html.escape(str(view.get("problem") or ""))}</p>'
+            "<p>文件存在但读不出来（权限、占用或磁盘故障）。这与「文件不存在」"
+            "和「文件为空」是三种不同状态，本页分开报。</p></section>")
+
+
+def _empty(view: dict) -> str:
+    """An existing stream with no rows at all — a fact, not a fault."""
+    return (f'<p class="empty">文件存在但没有任何事件：'
+            f'<code>{html.escape(view.get("path") or "events.jsonl")}</code> '
+            f"共 {html.escape(str(view.get('total_bytes') or 0))} 字节、"
+            f"{html.escape(str(view.get('bad_lines') or 0))} 行不可解析。"
+            "这不是「未找到」，也不是读取失败——引擎还没往这个文件写过东西。</p>")
 
 
 def _filters(view: dict) -> str:
@@ -94,7 +127,7 @@ def _source(view: dict) -> str:
     segments = view.get("segments") or []
     files = "、".join(f"<code>{html.escape(name)}</code>" for name in segments)
     return (f'<p class="hint">文件：{files or "—"}；'
-            f"本次从文件末尾读了 {_bytes(view.get('read_bytes'))}"
+            f"本次从文件末尾读了 {human_bytes(view.get('read_bytes'))}"
             f"（共解析 {html.escape(str(view.get('scanned') or 0))} 条）。</p>")
 
 
@@ -129,18 +162,6 @@ def _counts(view: dict) -> str:
     items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
     return (f'<section class="notices" aria-labelledby="events-skipped">'
             f'<h2 id="events-skipped">本次没有显示的</h2><ul>{items}</ul></section>')
-
-
-def _bytes(value) -> str:
-    try:
-        size = float(value or 0)
-    except (TypeError, ValueError):
-        return "—"
-    if size >= 1 << 20:
-        return f"{size / (1 << 20):.1f} MB"
-    if size >= 1 << 10:
-        return f"{size / (1 << 10):.1f} KB"
-    return f"{size:.0f} 字节"
 
 
 __all__ = ["PAGE_PATH", "READ_ONLY_NOTE", "render_events"]

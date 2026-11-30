@@ -30,6 +30,7 @@ from pathlib import Path
 
 from . import timefmt, workbench_ui_config
 from . import workbench_jsonl_tail as tail_mod
+from .workbench_ui_cell import flatten
 
 #: The file, relative to a runtime root. Rotations (``.1``, ``.2``) come with it.
 EVENTS_NAME = "events.jsonl"
@@ -98,18 +99,48 @@ def events(insp: dict, wanted: str = "", *, limit: int = LIMIT) -> dict:
     out["path"] = workbench_ui_config.relative_to_root(base, root)
     out["segments"] = [workbench_ui_config.relative_to_root(seg, root)
                        for seg in found]
+    return _fill_rows(out, found, prefix, int(limit))
+
+
+def _fill_rows(out: dict, found: list, prefix: str, limit: int) -> dict:
+    """Read the tail and fill ``out``: failure code, or rows plus their counts."""
     read = tail_mod.read_tail(found, limit=tail_mod.MAX_SCAN_ROWS)
-    for key in ("scanned", "read_bytes", "bad_lines", "capped", "head_partial"):
+    for key in ("scanned", "read_bytes", "bad_lines", "capped", "head_partial",
+                "total_bytes"):
         out[key] = read[key]
+    reason = _read_failure(read)
+    if reason:
+        out["code"] = "events_unreadable"
+        out["problem"] = reason
+        out["rows"] = []
+        out["count"] = out["matched"] = 0
+        return out
     rows = [row for row in read["rows"] if _matches(row, prefix)]
     # ``matched`` is what the scan window held; ``count`` is what this page
     # renders. Printing the window size as the count would make the JSON say
     # 2 000 beside a 100-row table.
     out["matched"] = len(rows)
-    out["rows"] = [event_row(row) for row in rows[:int(limit)]]
+    out["rows"] = [event_row(row) for row in rows[:limit]]
     out["count"] = len(out["rows"])
-    out["truncated"] = max(0, len(rows) - int(limit))
+    out["truncated"] = max(0, len(rows) - limit)
     return out
+
+
+def _read_failure(read: dict) -> str:
+    """Why this stream could not be read, or ``""`` when it could.
+
+    A failure is a **value the caller must see** (QA 7292045188 P0): the first
+    version let an unreadable file arrive as an empty one, so 「读不出来」 and
+    「一条都没有」 rendered the same. The reason names each segment, because one
+    unreadable rotation beside a readable live file is a different fault from a
+    stream nothing can open.
+    """
+    problems = list(read.get("errors") or [])
+    if not problems:
+        return ""
+    detail = "；".join(f"{Path(item.get('segment') or '?').name}：{item.get('reason')}"
+                      for item in problems)
+    return f"读不出 {EVENTS_NAME}（存在但读取失败）：{detail}"
 
 
 def _filter(wanted: str) -> tuple[str, str, str]:
@@ -156,17 +187,8 @@ def detail(row: dict) -> str:
         value = row.get(name)
         if value is None or value == "" or isinstance(value, bool) and not value:
             continue
-        parts.append(f"{name}={_text(value)}")
+        parts.append(f"{name}={flatten(value)}")
     return "，".join(parts) or NO_DETAIL
-
-
-def _text(value) -> str:
-    if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(_text(item) for item in value) + "]"
-    if isinstance(value, dict):
-        return "{" + ", ".join(f"{key}: {_text(item)}"
-                               for key, item in value.items()) + "}"
-    return str(value)
 
 
 __all__ = ["DETAIL_FIELDS", "EVENTS_NAME", "FILTERS", "LIMIT", "NO_DETAIL",

@@ -43,6 +43,7 @@ from pathlib import Path
 
 from . import timefmt, workbench_ui_config
 from . import workbench_jsonl_tail as tail_mod
+from .workbench_ui_cell import flatten
 
 #: The append-only record of write operations, relative to a runtime root.
 LEDGER_NAME = "ledger.jsonl"
@@ -93,20 +94,50 @@ def audit(insp: dict, *, limit: int = LIMIT) -> dict:
         return out
     out["found"] = True
     out["path"] = workbench_ui_config.relative_to_root(base, root)
-    # Exactly ``limit`` rows: a scan that read 2 000 to print 100 would make
-    # ``total`` a number about the reader rather than about the ledger.
-    read = tail_mod.read_tail(found, limit=int(limit))
-    for key in ("scanned", "read_bytes", "bad_lines", "capped", "head_partial"):
+    return _fill_rows(out, found, int(limit))
+
+
+def _fill_rows(out: dict, found: list, limit: int) -> dict:
+    """Read the tail and fill ``out``: failure code, or rows plus their counts.
+
+    Exactly ``limit`` rows are read: a scan that took 2 000 to print 100 would
+    make ``total`` a number about the reader rather than about the ledger.
+    """
+    read = tail_mod.read_tail(found, limit=limit)
+    for key in ("scanned", "read_bytes", "bad_lines", "capped", "head_partial",
+                "total_bytes"):
         out[key] = read[key]
+    reason = _read_failure(read)
+    if reason:
+        out["code"] = "ledger_unreadable"
+        out["problem"] = reason
+        out["rows"] = []
+        out["count"] = out["total"] = 0
+        return out
     rows = [audit_row(row) for row in read["rows"]]
     rows.sort(key=order, reverse=True)
     out["total"] = len(rows)
-    out["rows"] = rows[:int(limit)]
+    out["rows"] = rows[:limit]
     out["count"] = len(out["rows"])
     out["newest"] = rows[0]["t_local"] if rows else ""
     out["oldest"] = rows[-1]["t_local"] if rows else ""
     out["shapes"] = shape_counts(rows)
     return out
+
+
+def _read_failure(read: dict) -> str:
+    """Why this ledger could not be read, or ``""`` when it could.
+
+    Same rule as the events side (QA 7292045188 P0): the reader reports failed
+    segments, and this turns them into a code the page can render as a red box.
+    An unreadable ledger must never reach the table as zero rows.
+    """
+    problems = list(read.get("errors") or [])
+    if not problems:
+        return ""
+    detail = "；".join(f"{Path(item.get('segment') or '?').name}：{item.get('reason')}"
+                      for item in problems)
+    return f"读不出 {LEDGER_NAME}（存在但读取失败）：{detail}"
 
 
 def audit_row(row: dict) -> dict:
@@ -130,10 +161,10 @@ def audit_row(row: dict) -> dict:
     moment = timefmt.instant(stamp)
     return {"t": str(stamp or ""), "t_local": timefmt.local(stamp),
             "t_epoch": moment.timestamp() if moment else None,
-            "who": _text(row.get("who") or row.get("role")),
-            "task": _text(row.get("task")) or target_of(row),
-            "act": _text(row.get("act")),
-            "out": _text(row.get("out") or row.get("note")),
+            "who": flatten(row.get("who") or row.get("role")),
+            "task": flatten(row.get("task")) or target_of(row),
+            "act": flatten(row.get("act")),
+            "out": flatten(row.get("out") or row.get("note")),
             "ok": row.get("ok") if isinstance(row.get("ok"), bool) else None,
             "tok": _int(row.get("tok")), "shape": shape,
             "raw": str(row.get("t") or "")}
@@ -141,13 +172,13 @@ def audit_row(row: dict) -> dict:
 
 def target_of(row: dict) -> str:
     """``repo#issue``, else the session id, else ``""`` — the row's subject."""
-    repo = _text(row.get("repo"))
+    repo = flatten(row.get("repo"))
     issue = row.get("issue")
     if repo and issue not in (None, ""):
         return f"{repo}#{issue}"
     if repo:
         return repo
-    return _text(row.get("session"))
+    return flatten(row.get("session"))
 
 
 def shape_counts(rows: list[dict]) -> dict:
@@ -162,17 +193,6 @@ def order(row: dict) -> tuple:
     """Newest first; an unparsable ``t`` sorts last, then by task name for ties."""
     epoch = row.get("t_epoch")
     return (epoch is not None, epoch or 0.0, row.get("task") or "")
-
-
-def _text(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(_text(item) for item in value) + "]"
-    if isinstance(value, dict):
-        return "{" + ", ".join(f"{key}: {_text(item)}"
-                               for key, item in value.items()) + "}"
-    return str(value)
 
 
 def _int(value):
