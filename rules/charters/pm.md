@@ -203,6 +203,8 @@ python -m super_agent.dispatch_cli --session <sid> --detach --no-activate \
 
 PM 的 release verdict 必须带精确 `delivery:<cid>` 和同一需求版本标记。没有版本标记、版本过期或坐标不符，引擎会拒绝。
 
+**`<!-- verdict: ... -->` 必须在首行**（标题行尾）——解析器只读首行（`markers.py`），放在正文或末尾等于没写，引擎会报 `unreadable`（2026-12-01 #153 实测）。
+
 ```text
 [pm-<项目>-<随机>]-[裁决]-[supervisor]-[<项目>] #42 可关单 <!-- verdict: ready delivery: 9300 -->
 ```
