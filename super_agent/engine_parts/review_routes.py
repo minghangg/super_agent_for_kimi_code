@@ -33,6 +33,7 @@ from ..store import action_id
 from .. import markers, needs
 from .. import assignments as asg_mod
 from . import frame_text as frame_text_mod
+from .qa_streak import qa_reject_streak, qa_round
 
 
 def _now() -> str:
@@ -40,11 +41,19 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+#: Why a shippable verdict carries no supervisor record of its own (#169).
+#: Stored in ``index["supervisor_routes"][sup:<thread>:<cid>]["skipped"]`` so a
+#: reader can tell "deferred to the PM" from "this release already rang" - the
+#: two reasons the table has ever held a non-sent row.
+SUPERVISOR_DEFERRED = "qa pass defers to pm verdict (#169)"
+
+
 class ReviewRoutes:
     """Mixin: the review → PM → supervisor routing family."""
 
     def _route_review(self, index: dict, thread: str, issue: int, comment: dict,
-                      review: dict, *, log_unverified: bool = True) -> dict:
+                      review: dict, *, log_unverified: bool = True,
+                      qa_round: int = 0) -> dict:
         """Send one verdict to the project PM and record the attempt.
 
         The route record lives in ``index["routes"]`` keyed by thread and
@@ -52,10 +61,17 @@ class ReviewRoutes:
         under the **same** action id - at-most-once is the attempt counter, not
         the record's presence.
 
-        A shippable verdict also goes to the supervisor. That decision is taken
-        **before** the PM early return below, under its own action id and in its
-        own table: the PM attempt counter must never be the reason the
-        supervisor never hears about a release.
+        A shippable verdict **does not** reach the supervisor from here (#169,
+        user ruling 2026-11-30): the QA frame is a message to the PM, and the
+        supervisor hears about a release only through the PM verdict
+        (:meth:`Engine._settle_frame`, which writes ``release_frames`` when the
+        PM's ready frame lands). Writing that ledger here - which the old
+        dispatch did - would mark the release announced with no frame behind it,
+        and the PM's answer would then be silent for ever.
+
+        ``qa_round`` is how many QA verdicts this issue has recorded by the time
+        this one is applied; it is carried into the PM frame so the PM can tell
+        a first return from a second one and stop dispatching at two (#169).
         """
         cid = int(comment["id"])
         key = f"route:{thread}:{cid}"
@@ -78,73 +94,53 @@ class ReviewRoutes:
         if (sup_rec is not None and "sup_eligible" not in sup_rec
                 and "fix_needed" not in review):
             self._undecidable(thread, cid, sup_key)
-        if self._sup_eligible(review, sup_rec) and not (
-                sup_rec is not None and sup_rec.get("ok")):
-            # A release rings **once**, and the question is whether this
-            # release already rang - not whether a PM verdict exists right now.
-            # The QA pass and the PM answer to it are two comments about one
-            # delivery, so both gates read the same ledger and the second one
-            # is silent whether it lands in this batch or a later round.
-            announced = self._release_announced(index, thread, cid)
-            if announced is not None:
-                # Record the decision, not just the log line: the retry pass
-                # reads ``sup_eligible`` from this table, and a record that is
-                # merely absent would be re-sent by it next round.
-                if sup_rec is None:
-                    sup_routes[sup_key] = {
-                        "thread": thread, "comment_id": cid, "at": _now(),
-                        "verdict": str(review.get("verdict") or ""),
-                        "sup_eligible": False, "skipped": "release announced",
-                        "ok": False}
-                self.store.log_event({
-                    "type": "route.supervisor_skipped", "at": _now(),
-                    "thread": thread, "comment_id": cid, "to": "supervisor",
-                    "reason": "this release already rang",
-                    "announced_by": str(announced.get("source") or "")})
-            else:
-                result = self._route_supervisor(
-                    index, thread, issue, comment, review,
-                    sup_key, action_id(sup_key, "bus_inject", str(cid)))
-                # The ledger means "this happened", so it is written only when
-                # the frame landed. A crash between dispatch and this line
-                # costs one duplicate, never a lost release with nothing to
-                # read; an unwritten ledger lets the next round retry.
-                if result.get("dispatched") and result.get("ok"):
-                    self._mark_release(index, thread, cid, source="qa",
-                                       comment_id=cid)
-                # Not delivered: ``_route_supervisor`` already recorded why, in
-                # the ``[user]`` bucket, once per record. Repeating it here
-                # would be a second row for one failure.
+        if (self._sup_eligible(review, sup_rec) and not (
+                sup_rec is not None and sup_rec.get("ok"))):
+            # #169 (user ruling 2026-11-30): a shippable verdict is news for the
+            # **PM**, not for the supervisor. The supervisor is woken once by the
+            # PM's own verdict, and `release_frames` is that one gate's ledger
+            # (`_settle_frame` writes it after the PM frame lands). Dispatching
+            # here - the pre-#169 behaviour - woke the supervisor before any PM
+            # had looked, which is the double wake-up this change removes.
+            #
+            # The decision is still **recorded**, under the same key and shape
+            # the retry pass reads: leaving the record out would make
+            # `_retry_supervisor_routes` re-judge the verdict next round.
+            if sup_rec is None:
+                sup_routes[sup_key] = {
+                    "thread": thread, "comment_id": cid, "at": _now(),
+                    "verdict": str(review.get("verdict") or ""),
+                    "fix_needed": review.get("fix_needed"),
+                    "sup_eligible": False,
+                    "skipped": SUPERVISOR_DEFERRED,
+                    "ok": False}
+            self.store.log_event({
+                "type": "route.supervisor_skipped", "at": _now(),
+                "thread": thread, "comment_id": cid, "to": "supervisor",
+                "reason": "qa pass defers to the pm verdict (#169)",
+                "announced_by": ""})
 
         if (review.get("fix_structured") is False
                 and str(review.get("verdict") or "") == "pass"):
-            # An unmarked *pass* answers the safe side (work is left) and so
-            # tells the supervisor nothing - which is *safe* but *silent*: the
-            # absence of a notice is not observable. Say it out loud once per
-            # verdict, in the same ``[user]`` bucket as every other "this could
-            # not be sent" row.
-            #
-            # A reject is excluded on purpose: it never reaches the supervisor
-            # whatever the marker says, so "please add the marker" would be
-            # advice with no effect - one ``[user]`` row per reject, piling up
-            # in the bucket a person reads.
-            #
-            # A retry stub carries no ``fix_structured`` key, so the strict
-            # identity test (never ``not``) keeps the re-sends quiet.
-            self._note_undeliverable(
-                index, thread, cid,
-                "QA 结论未带 fix_needed 标记，已按「有必修项」处理并暂不通知 "
-                "supervisor；请 QA 补标记",
-                issue=issue, to="supervisor",
-                once_key=f"unmarked:{thread}:{cid}")
+            # An unmarked *pass* answers the safe side (work is left). #169: a
+            # pass now always defers to the PM verdict, so the missing marker no
+            # longer withholds anything a person would otherwise have been told.
+            # Saying so at all keeps this readable in the log rather than
+            # silently absorbed: the row names the marker, once per verdict.
+            self.store.log_event({
+                "type": "review.unmarked", "at": _now(), "thread": thread,
+                "comment_id": cid, "level": "info", "consumers": ["doctor"],
+                "detail": "QA pass carries no fix_needed marker; treated as "
+                          "\"must fix\" for the pass gate, PM is told"})
         payload = {"thread": thread, "issue": int(issue),
                    "review_comment_id": cid,
                    "verdict": str(review.get("verdict") or ""),
                    "project": target["project"], "pm_sid": target["pm_sid"],
                    "sid": target["pm_sid"],
+                   "qa_round": qa_round,
                    "text": frame_text_mod.qa_notice_text(
                        target["project"], issue, cid,
-                       str(review.get("verdict") or "")),
+                       str(review.get("verdict") or ""), qa_round),
                    "unverified": not verified}
         base = action_id(key, "bus_inject", str(cid))
         routes = index.setdefault("routes", {})
@@ -208,24 +204,31 @@ class ReviewRoutes:
 
     def _maybe_arbitrate_review(self, index: dict, thread: str, issue: int,
                                 comment: dict, assignment: dict) -> None:
-        """Second consecutive QA reject asks the supervisor to arbitrate once."""
+        """Every second consecutive QA reject asks the supervisor to arbitrate.
+
+        #169 (user ruling 2026-11-30): the old predicate was ``streak != 2``,
+        which rang **once** and then went silent - ``asg_124_worker_3`` took
+        seven rejects and asked for arbitration on the second only, so rejects
+        three to seven were invisible to everyone. The condition is now "the
+        second, fourth, sixth…", which keeps the cadence while leaving the odd
+        rounds quiet: a return that has already been escalated is not news.
+
+        The **PM** is not reached from here: the frame is a supervisor frame,
+        and the PM learns the same fact from the route it takes next
+        (:func:`super_agent.pm_router.next_route` refuses to dispatch once the
+        streak reaches two). Two readers, two mechanisms, no second source.
+        """
         cid = int(comment["id"])
-        streak = 0
-        readings = assignment.get("review_readings") or {}
-        for raw_cid, verdict in sorted(readings.items(), key=lambda item: int(item[0])):
-            if verdict == "reject":
-                streak += 1
-            elif verdict == "pass":
-                streak = 0
-        if streak != 2:
+        streak = qa_reject_streak(assignment)
+        if streak < 2 or streak % 2:
             return
         action_key = f"qa_arbitration:{assignment.get('id')}:{cid}"
-        text = (f"【QA 仲裁】#{int(issue)} 连续 2 轮退回，最新 QA cid {cid}，"
-                "请 supervisor 仲裁")
+        text = (f"【QA 仲裁】#{int(issue)} 连续 {streak} 轮退回，最新 QA cid {cid}，"
+                "请 supervisor 仲裁；PM 已停止派工")
         self._route_pm_frame(
             index, thread, issue, comment,
             {"state": "blocked", "delivery": assignment.get("delivery_comment_id")},
-            exception=True, reason="two consecutive QA rejects",
+            exception=True, reason=f"{streak} consecutive QA rejects",
             action_key=action_key, body_text=text)
 
     def _on_review(self, index: dict, thread: str, issue: int, comment: dict,
@@ -295,5 +298,9 @@ class ReviewRoutes:
             # round for a batch that was read before.
             if moved.get("reason") == "same review already recorded":
                 return "review", ""
-            self._route_review(index, thread, issue, comment, review)
+            # The round number travels with the verdict, not with the retry: a
+            # re-send of a stored payload has no assignment to count, and the
+            # number is a property of the verdict, not of the send (#169).
+            self._route_review(index, thread, issue, comment, review,
+                               qa_round=qa_round(assignment))
         return "review", ""

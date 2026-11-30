@@ -1,15 +1,26 @@
-"""Supervisor notification: a shippable verdict reaches one more reader than the PM.
+"""Supervisor notification: the release leg, its retry, and its silence.
 
-The properties pinned here, and the reason each one is a counter-example rather
-than a happy path:
+**#169 (user ruling 2026-11-30) changed who writes this leg.** A QA verdict no
+longer reaches the supervisor: the QA frame is a message to the PM, and the
+supervisor is woken by the PM verdict alone (``Engine._settle_frame``). That
+leaves ``index["supervisor_routes"]`` with **no production writer** - the only
+one was the QA dispatch this change removed - while
+``_retry_supervisor_routes`` still runs every round over the table.
+
+The machinery is kept rather than deleted: removing a retry pass is an engine
+behaviour change outside this issue, and an existing index may still carry
+``sup:`` records from before #169, which must be retried and settled rather
+than abandoned. The tests below therefore drive the machinery **directly** and
+say so where they do; the ones that pinned "a QA pass wakes the supervisor" now
+pin the opposite, which is the whole point of the change.
+
+The properties still worth a row, and why each one is a counter-example:
 
 * a thread held by **close reconciliation** is reminded once - the scan covers
   both held states, because an open Issue demotes ``waiting_release`` in the
   same round and scanning only that state watches an empty set;
 * supervisor records live in their own top-level table, so the PM retry pass
   never reads, re-sends or supersedes them;
-* the decision is taken **before** the PM early return, so a second round (or a
-  crash between record and dispatch) cannot turn at-most-once into at-most-zero;
 * an unreachable supervisor is never silent, and its ``needs_person`` row lands
   in the ``user`` bucket (a local configuration gap, not a decision);
 * this is a protocol: the payload is asserted, "the person received it" is not.
@@ -24,7 +35,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from super_agent import brief, config, markers, session_events
+from super_agent import brief, config, session_events
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine
 from super_agent.store import Store, action_id
@@ -180,23 +191,41 @@ class Base(unittest.TestCase):
         return engine.store.load_index()
 
 
-class ShippableVerdictReachesTheSupervisor(Base):
-    def test_pass_and_no_fix_goes_to_the_pm_and_the_supervisor(self):
+class ShippableVerdictReachesThePmOnly(Base):
+    """#169: a QA pass is a message to the PM, and to nobody else."""
+
+    def test_pass_and_no_fix_goes_to_the_pm_only(self):
         engine = self.engine()
         self.deliver_and_pass(engine)
-        self.assertEqual(len(self.bus.payloads("event.agent.project_pm")), 1)
-        payloads = self.bus.payloads("event.agent.supervisor")
-        self.assertEqual(len(payloads), 1, "one line per shippable verdict")
+        payloads = self.bus.payloads("event.agent.project_pm")
+        self.assertEqual(len(payloads), 1, "one line per verdict")
         payload = payloads[0]
-        for key in ("issue", "review_comment_id", "verdict", "fix_needed",
-                    "at", "text", "sid"):
+        for key in ("issue", "review_comment_id", "verdict", "project",
+                    "text", "sid", "qa_round"):
             self.assertIn(key, payload)
         self.assertEqual(payload["issue"], 1)
         self.assertEqual(payload["review_comment_id"], 9100)
         self.assertEqual(payload["verdict"], "pass")
-        self.assertFalse(payload["fix_needed"])
-        self.assertIn("【可关单】#1", payload["text"])
-        self.assertEqual(payload["sid"], "session_sup")
+        self.assertEqual(payload["qa_round"], 1, "the PM is told which QA this is")
+        self.assertIn("#1", payload["text"])
+        self.assertIn("第 1 次 QA", payload["text"])
+        self.assertEqual(self.bus.payloads("event.agent.supervisor"), [],
+                         "the supervisor is woken by the PM verdict alone")
+
+    def test_the_deferral_is_recorded_not_dropped(self):
+        # A silent skip would be indistinguishable from a lost frame. The record
+        # says *why* in a word, and its ``sup_eligible`` is False so the retry
+        # pass never re-sends it.
+        engine = self.engine()
+        self.deliver_and_pass(engine)
+        record = (self.index(engine).get("supervisor_routes") or {}).get(
+            f"sup:{THREAD}:9100")
+        self.assertIsNotNone(record)
+        self.assertFalse(record["sup_eligible"])
+        self.assertEqual(record["skipped"][:17], "qa pass defers to")
+        skipped = [r for r in self.rows()
+                   if r["type"] == "route.supervisor_skipped"]
+        self.assertEqual(len(skipped), 1)
 
     def test_a_reject_goes_to_the_pm_only(self):
         engine = self.engine()
@@ -213,23 +242,33 @@ class ShippableVerdictReachesTheSupervisor(Base):
         self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
 
     def test_an_unmarked_pass_is_not_announced(self):
-        # The failure this change removes: a plain pass line with no marker used
-        # to be read as "nothing to fix" from its wording alone.
+        # #169: nothing reaches the supervisor from a QA verdict at all, marked
+        # or not. What the marker still decides is the **pass gate** (whether
+        # the thread may hold as ``waiting_release``), so an unmarked pass must
+        # not be read as "nothing to fix" - and the record says which it was.
         engine = self.engine()
         self.deliver_and_pass(engine, body=PASS_UNMARKED)
         self.assertEqual(len(self.bus.payloads("event.agent.project_pm")), 1)
         self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
-        self.assertFalse(self.index(engine).get("supervisor_routes") or {})
+        record = (self.index(engine).get("supervisor_routes") or {}).get(
+            f"sup:{THREAD}:9100")
+        self.assertIsNone(record, "an ineligible verdict leaves no deferral record")
 
 
 class SupervisorRecordsHaveTheirOwnTable(Base):
+    """The two tables never see each other's keys.
+
+    #169: the record is now written by the deferral, not by a dispatch, so the
+    assertions name the decision (``sup_eligible`` False) rather than a send.
+    """
+
     def test_supervisor_records_never_enter_the_routes_table(self):
         engine = self.engine()
         self.deliver_and_pass(engine)
         index = self.index(engine)
         sup = index.get("supervisor_routes") or {}
         self.assertEqual(list(sup), [f"sup:{THREAD}:9100"])
-        self.assertTrue(sup[f"sup:{THREAD}:9100"]["sup_eligible"])
+        self.assertFalse(sup[f"sup:{THREAD}:9100"]["sup_eligible"])
         routes = index.get("routes") or {}
         # The PM route for the same cid is expected; a *supervisor* record there
         # is not, and the ``sup:`` prefix is the discriminator (the cid alone is
@@ -243,7 +282,7 @@ class SupervisorRecordsHaveTheirOwnTable(Base):
         index = self.index(engine)
         sup_key = f"sup:{THREAD}:9100"
         self.assertIn(sup_key, index["supervisor_routes"])
-        self.assertFalse(index["supervisor_routes"][sup_key]["ok"])
+        self.assertFalse(index["supervisor_routes"][sup_key]["sup_eligible"])
 
         # Simulate the one shape that used to leak: the attempt counters are
         # gone and the PM record is gone, so ``_retry_routes`` has nothing of
@@ -267,66 +306,62 @@ class SupervisorRecordsHaveTheirOwnTable(Base):
             self.assertNotIn("sup:", str(row.get("superseded_by") or ""))
 
 
-class DecidedBeforeThePmEarlyReturn(Base):
-    def test_supervisor_is_decided_before_the_pm_early_return(self):
-        engine = self.engine()
-        self.deliver_and_pass(engine)
+class LegacySupervisorRecordIsRetriedNotAbandoned(Base):
+    """#169: nothing writes ``supervisor_routes`` any more - existing rows must
+    still settle.
+
+    An index written before #169 carries ``sup:`` records for releases the QA
+    side announced. Removing the writer does not remove the retry pass, and it
+    must keep the two properties it always had: the decision snapshot is what
+    gets re-sent (never a re-judged verdict), and an attempt that exists is
+    never repeated. Each test below therefore builds the record the way the old
+    writer did and drives ``_retry_supervisor_routes`` directly.
+    """
+
+    def legacy_record(self, engine, *, extra=None) -> tuple[dict, str]:
         index = self.index(engine)
         sup_key = f"sup:{THREAD}:9100"
-        # Drop the supervisor record so the block has work to do, keep the PM
-        # attempt counter above zero: the PM path returns early here.
-        del index["supervisor_routes"][sup_key]
-        # Reconstruct the crash window: since P1-2 the ledger is written after
-        # the send, so a crash between them leaves it **empty** - this pop is
-        # what puts the index back in that state, not what hides it.
-        index.pop("release_frames", None)
-        review = markers.parse_review(PASS_BODY)
-        pm_base = action_id(f"route:{THREAD}:9100", "bus_inject", "9100")
-        self.assertGreater(engine.store.action_attempted(pm_base), 0)
-        result = engine._route_review(index, THREAD, 1,
-                                      {"id": 9100, "body": PASS_BODY,
-                                       "author": "qa"}, review)
-        self.assertFalse(result["dispatched"])
-        record = index["supervisor_routes"].get(sup_key)
-        self.assertIsNotNone(record, "the supervisor block must still run")
-        self.assertTrue(record["sup_eligible"])
-        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1,
-                         "the attempt counter stops a repeat; the ledger is "
-                         "not needed to do that here")
+        record = {
+            "thread": THREAD, "comment_id": 9100, "at": "2026-11-10T10:00:00Z",
+            "verdict": "pass", "fix_needed": False, "sup_eligible": True,
+            "action_id": action_id(sup_key, "bus_inject", "9100")}
+        record.update(extra or {})
+        index["supervisor_routes"] = {sup_key: record}
+        index["assignments"] = {"asg_1_worker_1": {
+            "id": "asg_1_worker_1", "thread": THREAD, "issue": 1,
+            "role": "worker", "status": "waiting_release",
+            "sid": "session_w1", "delivery_comment_id": 9001}}
+        return index, sup_key
+
+    def test_a_legacy_record_is_sent_and_recorded(self):
+        engine = self.engine()
+        index, sup_key = self.legacy_record(engine)
+        self.assertEqual(engine._retry_supervisor_routes(index), 1)
+        self.assertTrue(index["supervisor_routes"][sup_key]["ok"])
+        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1)
+        self.assertEqual(engine._retry_supervisor_routes(index), 0,
+                         "at most once, not at most twice")
+
+    def test_an_observe_round_leaves_the_record_unsent(self):
+        # Observe mode takes no external action, and a decision without a send
+        # must stay a candidate: ``ok`` is False and the attempt is unrecorded.
+        engine = self.engine(mode="observe")
+        index, sup_key = self.legacy_record(engine)
+        engine._retry_supervisor_routes(index)
+        self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
+        self.assertFalse(index["supervisor_routes"][sup_key]["ok"])
         self.assertFalse(index.get("release_frames"),
                          "a frame that never landed is never recorded")
 
-    def test_a_crash_before_the_dispatch_is_retried_next_round(self):
-        # The same window as a whole round: observe mode takes the decision,
-        # sends nothing, and leaves the ledger empty. Round two must send it.
-        engine = self.engine(mode="observe")
-        self.deliver_and_pass(engine)
-        index = self.index(engine)
-        sup_key = f"sup:{THREAD}:9100"
-        self.assertFalse(index["supervisor_routes"][sup_key]["ok"])
-        self.assertEqual(index.get("release_frames") or {}, {},
-                         "nothing landed, so nothing is recorded")
-        engine.dispatch_enabled = True
-        engine.run_once()
-        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1)
-        self.assertTrue(self.index(engine)["release_frames"])
-        engine.run_once()
-        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1,
-                         "and the ledger then stops the repeat")
-
-    def test_first_round_supervisor_refusal_is_retried_once(self):
-        engine = self.engine(mode="observe")
-        self.deliver_and_pass(engine)
+    def test_a_record_without_the_snapshot_is_reported_not_guessed(self):
+        # ``sup_eligible`` is the decision. A record without it is one whose
+        # decision was never made; guessing either way loses a release or sends
+        # one nobody decided on.
+        engine = self.engine()
+        index, sup_key = self.legacy_record(engine)
+        index["supervisor_routes"][sup_key].pop("sup_eligible")
+        self.assertEqual(engine._retry_supervisor_routes(index), 0)
         self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
-        self.assertFalse(
-            self.index(engine)["supervisor_routes"][f"sup:{THREAD}:9100"]["ok"])
-
-        engine.dispatch_enabled = True
-        engine.run_once()
-        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1)
-        engine.run_once()
-        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1,
-                         "the retry is at most once, not at most twice")
 
     def test_crash_after_record_before_dispatch_keeps_the_decision(self):
         engine = self.engine()
@@ -350,14 +385,13 @@ class DecidedBeforeThePmEarlyReturn(Base):
 
 
 class UnmarkedReviewSendsNothing(Base):
-    """No marker means "work is left", so a release is never announced.
+    """#169: **no** verdict text reaches the supervisor any more.
 
-    Every wording shape the earlier revisions tried to decide from is kept
-    here: they are still real review lines, and each one used to reach the
-    supervisor with a "【可关单】" line while work was pending. The answer no
-    longer depends on how they read - none of them carries the marker, so none
-    of them is announced. That is the whole point of the change, and it is the
-    one property a wording table could never hold.
+    The wording table this class used to pin is still worth its rows, because the
+    marker keeps deciding the **pass gate**: "no marker" means "work may be left",
+    so the thread may not hold as ``waiting_release`` - and every shape below is a
+    line that a wording table once read as a release. What changed in #169 is only
+    the reader: the supervisor is not told by a QA verdict at all.
     """
 
     UNMARKED = (
@@ -412,8 +446,12 @@ class UnmarkedReviewSendsNothing(Base):
                 self.assertEqual(
                     len(self.bus.payloads("event.agent.project_pm")), 1, body)
                 index = self.index(engine)
+                # An unmarked pass is not eligible for the release gate at all,
+                # so there is no record to defer (#169: the deferral record is
+                # written for eligible verdicts; this is the ineligible branch).
                 self.assertFalse(
-                    (index.get("supervisor_routes") or {}), body)
+                    (index.get("supervisor_routes") or {}).get(
+                        f"sup:{THREAD}:9100"), body)
 
     def test_a_marker_that_does_not_parse_is_an_absent_marker(self):
         for body in ("通过（P0=0） <!-- fix_need: false -->",
@@ -463,101 +501,99 @@ class UnmarkedReviewSendsNothing(Base):
                     self.bus.payloads("event.agent.supervisor"), [], body)
                 self.assertEqual(
                     len(self.bus.payloads("event.agent.project_pm")), 1, body)
-                self.assertFalse(
-                    (self.index(engine).get("supervisor_routes") or {}), body)
+                record = (self.index(engine).get("supervisor_routes") or {}).get(
+                    f"sup:{THREAD}:9100")
+                self.assertIsNone(record, body)
 
 
-class AnUnmarkedVerdictIsSaidOutLoud(Base):
-    """``fix_structured is False`` is a row for a person, not silence.
+class AnUnmarkedVerdictIsLoggedNotQueued(Base):
+    """#169: an unmarked pass is a **log line**, not a person's queue row.
 
-    The safe default (no marker means work is left) is right and it is silent:
-    nothing reaches the supervisor, and "nothing arrived" is not observable. The
-    row is what makes "the QA forgot the marker" a thing a person can see.
+    The old row said "nothing was sent to the supervisor because the marker was
+    missing" - true then, meaningless now: nothing is sent to the supervisor from
+    a QA verdict at all, for any marker. What the marker still decides is the
+    **pass gate**, so the event says that instead, once per verdict, in the
+    ``doctor`` bucket: a marker mistake is a thing to look at, not a decision a
+    person must make.
     """
 
-    def rows(self, engine):
-        index = self.index(engine)
-        return [e for e in (index["issues"][THREAD].get("needs_person") or [])
-                if str(e.get("reason") or "").startswith(
-                    "route.supervisor_undeliverable")]
-
-    def test_an_unmarked_verdict_leaves_one_row_for_a_person(self):
-        engine = self.engine()
-        self.deliver_and_pass(engine, body=PASS_UNMARKED)
-        rows = self.rows(engine)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["reason"],
-                         "route.supervisor_undeliverable[user]")
-        self.assertEqual(brief._classify(rows[0]["reason"]),
-                         brief.PRIORITY_USER)
-        self.assertIn("fix_needed", rows[0]["detail"])
-        logged = [r for r in self.rows_events() if r["type"]
-                  == "route.supervisor_undeliverable"]
-        self.assertEqual(len(logged), 1)
-        self.assertNotIn("[user]", logged[0]["type"])
-        # The route itself is unchanged: the PM still hears about it.
-        self.assertEqual(len(self.bus.payloads("event.agent.project_pm")), 1)
-        self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
+    def unmarked_events(self, engine):
+        return [r for r in self.rows_events()
+                if r["type"] == "review.unmarked"]
 
     def rows_events(self):
         return [json.loads(x) for x in
                 (self.state / "events.jsonl").read_text("utf-8").splitlines()
                 if x.strip()]
 
-    def test_the_row_is_written_once_across_rounds(self):
+    def needs_person_rows(self, engine):
+        index = self.index(engine)
+        return [e for e in (index["issues"][THREAD].get("needs_person") or [])
+                if str(e.get("reason") or "").startswith(
+                    "route.supervisor_undeliverable")]
+
+    def test_an_unmarked_verdict_logs_one_line_and_queues_nothing(self):
+        engine = self.engine()
+        self.deliver_and_pass(engine, body=PASS_UNMARKED)
+        logged = self.unmarked_events(engine)
+        self.assertEqual(len(logged), 1)
+        self.assertEqual(logged[0]["consumers"], ["doctor"])
+        self.assertIn("fix_needed", logged[0]["detail"])
+        self.assertEqual(self.needs_person_rows(engine), [],
+                         "a marker mistake is not a decision for a person")
+        # The route itself is unchanged: the PM still hears about it.
+        self.assertEqual(len(self.bus.payloads("event.agent.project_pm")), 1)
+        self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
+
+    def test_the_line_is_not_written_once_per_round(self):
+        # ``run_once`` re-reads nothing that was already consumed, but this pins
+        # the property rather than the mechanism: rounds must not multiply it.
         engine = self.engine()
         self.deliver_and_pass(engine, body=PASS_UNMARKED)
         for _ in range(3):
             engine.run_once()
-        self.assertEqual(len(self.rows(engine)), 1, "one row, not one a round")
+        self.assertEqual(len(self.unmarked_events(engine)), 1,
+                         "one line, not one a round")
 
-    def test_a_marked_verdict_leaves_no_such_row(self):
-        # Both directions: a marker means the QA said something, so there is
-        # nothing to ask them to add.
+    def test_a_marked_verdict_leaves_no_such_line(self):
         for body in (PASS_BODY,
                      "[QA] 通过（P0=0） <!-- fix_needed: true -->"):
             with self.subTest(body=body):
                 self.fresh()
                 engine = self.engine()
                 self.deliver_and_pass(engine, body=body)
-                self.assertEqual(self.rows(engine), [], body)
+                self.assertEqual(self.unmarked_events(engine), [], body)
 
-    def test_a_reject_leaves_no_such_row_even_unmarked(self):
-        # A reject never reaches the supervisor whatever the marker says, so
-        # "please add the marker" would be advice with no effect - and one
-        # ``[user]`` row per reject piles up in the bucket a person reads.
+    def test_a_reject_leaves_no_such_line(self):
+        # The branch is a *pass* branch on purpose: a reject is a verdict whose
+        # answer already includes "work is left", so the marker adds nothing.
         engine = self.engine()
         self.deliver_and_pass(engine, body=REJECT_BODY)
-        self.assertEqual(self.rows(engine), [])
+        self.assertEqual(self.unmarked_events(engine), [])
         self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
         self.assertEqual(len(self.bus.payloads("event.agent.project_pm")), 1)
 
-    def test_a_non_qa_comment_leaves_no_such_row(self):
+    def test_a_non_qa_comment_leaves_no_such_line(self):
         # ``_route_review`` only ever sees a ``[QA]`` verdict; a delivery or a
-        # plain comment must not reach the row through a side effect.
+        # plain comment must not reach the line through a side effect.
         engine = self.engine()
         self.source.add(9001, "[WK:wk-probe-1] done")
         engine.run_once()
-        self.assertEqual(self.rows(engine), [])
+        self.assertEqual(self.unmarked_events(engine), [])
 
-    def test_a_retry_stub_does_not_write_the_row_again(self):
+    def test_a_retry_stub_does_not_write_the_line_again(self):
         """A retry re-enters with ``{"verdict": ...}`` and no marker key.
 
         The stub has to actually reach ``_route_review`` for this to test
-        anything. Anchoring the test on an empty ``routes`` table made the loop
-        body run zero times, so "no second line" held no matter what the branch
-        said - a green that could not go red. Here the route record is kept and
-        only the attempt counter is cleared, so ``_retry_routes`` really does
-        re-enter; the strict ``is False`` then keeps the row single, while
+        anything. The route record is kept and only the attempt counter is
+        cleared, so ``_retry_routes`` really does re-enter; the strict ``is
+        False`` identity test then keeps the line single, while
         ``not review.get(...)`` would write a second one.
         """
         engine = self.engine()
         self.deliver_and_pass(engine, body=PASS_UNMARKED)
-        self.assertEqual(len(self.rows(engine)), 1)
+        self.assertEqual(len(self.unmarked_events(engine)), 1)
 
-        # A restart: a fresh engine, the PM attempt forgotten (that is what a
-        # refused dispatch leaves behind), the record kept so the loop has a
-        # body to run.
         engine = self.engine()
         index = self.index(engine)
         route_key = f"route:{THREAD}:9100"
@@ -570,24 +606,29 @@ class AnUnmarkedVerdictIsSaidOutLoud(Base):
 
         self.assertEqual(engine._retry_routes(index), 1,
                          "the stub must re-enter _route_review, not skip it")
-        logged = [r for r in self.rows_events() if r["type"]
-                  == "route.supervisor_undeliverable"]
-        self.assertEqual(len(logged), 1,
+        self.assertEqual(len(self.unmarked_events(engine)), 1,
                          "one line per verdict, not one per retry")
-        self.assertEqual(len(self.rows(engine)), 1, "and one row")
 
 
 class TheMarkerIsTheOnlyWayToAnnounce(Base):
-    """The positive direction: only a readable ``fix_needed: false`` announces."""
+    """The positive direction, restated for #169: the marker gates the **hold**.
 
-    def test_the_marker_with_false_announces_the_release(self):
+    Nothing here reaches the supervisor any more. What the marker decides is
+    whether the thread may hold as ``waiting_release`` ("nothing left to fix")
+    or stays with the worker - unchanged by this issue, and unchanged by how the
+    line reads.
+    """
+
+    def test_the_marker_with_false_holds_the_release(self):
         self.fresh()
         engine = self.engine()
         self.deliver_and_pass(engine)
-        payloads = self.bus.payloads("event.agent.supervisor")
-        self.assertEqual(len(payloads), 1)
-        self.assertFalse(payloads[0]["fix_needed"])
-        self.assertEqual(payloads[0]["verdict"], "pass")
+        status = self.index(engine)["assignments"]["asg_1_worker_1"]["status"]
+        self.assertEqual(status, "close_reconcile",
+                         "a marked pass means no work is left: the thread enters "
+                         "the release hold (an open Issue demotes "
+                         "``waiting_release`` in the same round)")
+        self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
 
     def test_the_marker_with_true_sends_nothing(self):
         self.fresh()
@@ -599,7 +640,7 @@ class TheMarkerIsTheOnlyWayToAnnounce(Base):
 
     def test_a_marked_reject_still_sends_nothing(self):
         # ``fix_needed: false`` says "no work left", not "the verdict is pass";
-        # the supervisor is still told only about a release.
+        # a reject goes back to the worker whatever the marker says.
         self.fresh()
         engine = self.engine()
         self.deliver_and_pass(
@@ -619,9 +660,13 @@ class ReleaseTimeout(Base):
         rec = index["assignments"]["asg_1_worker_1"]
         self.assertEqual(rec["status"], "close_reconcile",
                          "an open Issue demotes the release in the same round")
-        self.assertEqual(len([p for p in self.bus.payloads("event.agent.supervisor")
-                             if p.get("kind") != "release_timeout"]), 1,
-                         "the pass line is the only other supervisor event")
+        # #169: the QA pass no longer produces a supervisor event of its own, so
+        # "the pass line" this used to wait for is gone. What remains true is
+        # that the **only** supervisor event on the first round is nothing at
+        # all - the release is announced by the PM verdict, not by this pass.
+        self.assertEqual([p for p in self.bus.payloads("event.agent.supervisor")
+                          if p.get("kind") != "release_timeout"], [],
+                         "a QA pass announces nothing (#169)")
         # No reminder yet: the thread has just been written.
         self.assertEqual([p for p in self.bus.payloads("event.agent.supervisor")
                           if p.get("kind") == "release_timeout"], [])
@@ -732,12 +777,16 @@ class ReleaseTimeout(Base):
 
 
 class UndeliverableSupervisor(Base):
-    def test_undeliverable_supervisor_lands_in_the_user_bucket(self):
+    def test_a_retry_with_no_reachable_supervisor_is_never_silent(self):
+        # #169: nothing writes ``supervisor_routes`` any more, so this drives the
+        # retry over a legacy record - which is the only way an unreachable
+        # supervisor can still be hit on that path. The row is what makes a
+        # local configuration gap visible instead of a frame that never arrives.
         engine = self.engine()
         self.write_sessions({"someone-else": {"id": "session_x"}})
-        self.deliver_and_pass(engine)
+        index, sup_key = self.legacy_record(engine)
+        self.assertEqual(engine._retry_supervisor_routes(index), 0)
         self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
-        index = self.index(engine)
         rows = [e for e in (index["issues"][THREAD]["needs_person"] or [])
                 if str(e.get("reason") or "").startswith(
                     "route.supervisor_undeliverable")]
@@ -751,8 +800,10 @@ class UndeliverableSupervisor(Base):
         self.assertEqual(len(logged), 1)
         self.assertNotIn("[user]", logged[0]["type"])
         # Never attempted, so a later round may still deliver it.
-        sup_base = action_id(f"sup:{THREAD}:9100", "bus_inject", "9100")
+        sup_base = action_id(sup_key, "bus_inject", "9100")
         self.assertEqual(engine.store.action_attempted(sup_base), 0)
+
+    legacy_record = LegacySupervisorRecordIsRetriedNotAbandoned.legacy_record
 
     def test_configured_sid_wins_and_overlay_keys_are_tried_in_order(self):
         engine = self.engine(engine_cfg={"supervisor_sid": "session_fixed"})

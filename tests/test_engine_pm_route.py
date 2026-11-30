@@ -321,34 +321,40 @@ class OneRingForOneRelease(Base):
                          "one release, one wake-up")
         self.assertIn(THREAD, engine.store.load_index()["pm_verdicts"])
 
-    def test_a_pm_ready_in_a_later_round_does_not_ring_again(self):
-        # The QA pass rings in round 1. The PM answer arrives in a **later**
-        # batch, so a "is there a verdict right now?" question answers "no" in
-        # both rounds and rings twice. The event ledger answers "has this
-        # release rung?", which is the question that holds across rounds.
+    def test_a_pm_ready_in_a_later_round_rings_once(self):
+        # #169: the QA pass is a message to the PM and rings **nobody else**.
+        # The PM answer arrives in a **later** batch, so a "is there a verdict
+        # right now?" question would answer "no" in both rounds and ring twice.
+        # The event ledger answers "has this release rung?", which is the
+        # question that holds across rounds - and now only the PM writes it.
         engine = self.engine()
         self.deliver()
         self.source.add(9100, PASS, author="qa")
         engine.run_once()
-        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1)
+        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 0,
+                         "a QA pass wakes the PM only (#169)")
         self.source.add(9200, READY)
         engine.run_once()
         self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1,
-                         "the PM answer must not ring a second time")
+                         "the PM verdict is the one wake-up")
         skipped = [r for r in self.rows()
                    if r["type"] == "route.supervisor_skipped"]
         self.assertEqual(len(skipped), 1)
-        self.assertEqual(skipped[0]["announced_by"], "qa")
+        self.assertEqual(skipped[0]["reason"][:17], "qa pass defers to")
 
     def test_nothing_rings_until_a_release_is_actually_cleared(self):
-        # Counter-example for the guard: a second QA pass on a thread whose
-        # release already rang is silence, not a second wake-up.
+        # Counter-example for the guard: two QA passes on a thread whose release
+        # already rang are silence, not a second wake-up.
         engine = self.engine()
         self.deliver()
         self.source.add(9100, PASS, author="qa")
         engine.run_once()
         self.source.add(9200, "[QA] 通过 <!-- fix_needed: false -->",
                         author="qa")
+        engine.run_once()
+        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 0,
+                         "no PM verdict yet, so nothing is announced (#169)")
+        self.source.add(9300, READY)
         engine.run_once()
         self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1)
 
@@ -729,11 +735,12 @@ class BothGatesHoldInBothOrders(Base):
         self.deliver()
         self.source.add(9100, PASS, author="qa")
         engine.run_once()
-        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1)
+        self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 0,
+                         "the QA pass is a message to the PM (#169)")
         self.source.add(9200, READY)
         engine.run_once()
         self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1,
-                         "QA first: the PM gate must hold on its own")
+                         "the PM verdict is the release frame")
 
     def test_pm_first_then_qa_is_one_frame(self):
         # The PM answers before any QA pass is seen: the PM gate rings, and the
@@ -774,16 +781,17 @@ class ReleaseLedgerWrittenAfterTheSend(Base):
     """
 
     def test_a_crash_after_the_decision_still_sends_next_round(self):
+        # #169: the QA route no longer writes ``release_frames`` (the supervisor
+        # is told by the PM verdict), so the crash window this pins is the PM
+        # one - the ledger stays empty until the ready frame lands.
         engine = self.engine(mode="observe")
         self.deliver()
-        self.source.add(9100, PASS, author="qa")
+        self.source.add(9100, READY)
         engine.run_once()
-        # Observe: the decision was taken, the dispatch did not happen, and the
-        # ledger must therefore be empty - the same state a crash leaves.
         index = engine.store.load_index()
         self.assertEqual(index.get("release_frames") or {}, {},
                          "nothing landed, so nothing is recorded")
-        self.assertTrue(index["supervisor_routes"][f"sup:{THREAD}:9100"])
+        self.assertTrue(index["pm_frames"][f"pm:{THREAD}:9100"])
         engine.dispatch_enabled = True
         engine.run_once()
         self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1,
@@ -894,9 +902,13 @@ class ReworkIsANewRelease(Base):
         self.deliver()
         self.source.add(9100, PASS, author="qa")
         engine.run_once()
+        self.source.add(9200, READY)
+        engine.run_once()
         self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1)
         self.rework(engine)
-        self.source.add(9200, READY)
+        # 9250 is older than the rework delivery 9300, so the time attribution
+        # still answers 9001 - the release that already rang.
+        self.source.add(9250, READY)
         engine.run_once()
         self.assertEqual(len(self.bus.payloads("event.agent.supervisor")), 1,
                          "the same release must not ring twice after a rework")
@@ -906,11 +918,11 @@ class ReworkIsANewRelease(Base):
 
     def test_a_verdict_for_the_rework_is_a_different_key(self):
         # Counter-example: the guard must not collapse two real releases. A
-        # verdict on delivery 9300 is a different release and does ring.
+        # verdict written after delivery 9300 is about that delivery and rings.
         engine = self.engine()
         self.deliver()
         self.rework(engine)
-        self.source.add(9250, PASS, author="qa")
+        self.source.add(9400, READY)
         engine.run_once()
         frames = engine.store.load_index().get("release_frames") or {}
         self.assertEqual(list(frames), [f"release:{THREAD}:9300"])

@@ -44,10 +44,16 @@ AT questions 产生 `question_url` 后，你只把链接交给用户。用户打
 | 评论来源 | 生成帧 | 接收方 |
 |---|---|---|
 | QA 结论 | `event.agent.project_pm` | PM |
-| QA 结论 | `event.agent.supervisor` | supervisor |
 | **PM 告警（`[告警]` 五段式）** | `event.agent.supervisor` | **supervisor** ✅ |
 | PM 裁决 | `event.agent.supervisor` | supervisor |
+| 长命助手（scout／steward／auditor／reviewer／planner／analyst）完工 | `event.agent.supervisor` | supervisor |
+| QA 仲裁（连续退回） | `event.agent.supervisor` | supervisor |
 | **supervisor 评论** | **无** | **无人** |
+
+**QA 结论不再直接通知 SR（#169，用户 2026-11-30 令）。** 它只发 PM；SR 侧的通知**唯一**来自 PM 裁决（`_settle_frame` → `pm_verdict`）。所以：
+
+- 看到 SR 被叫醒，只可能是 PM 说过话、长命助手交了活，或 PM 卡死兜底；
+- **PM 不出 verdict ⇒ SR 永远收不到这张单的消息**，兜底只有 `pm_stall`（15 轮无 verdict）。这是 #169 的已知空窗，`pm_stall` 因此不许改小或删除。
 
 **方向不可逆，这是设计而非缺陷**：
 - **PM → supervisor 自动**：PM 是被调度方，产出走 Issue 评论；需要叫人时发 `[告警]`，引擎自动路由到 supervisor。**不给 PM dispatch 权限**（用户 2026-11-25 令）。

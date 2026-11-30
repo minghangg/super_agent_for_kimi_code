@@ -20,9 +20,20 @@ def release_text(issue, cid) -> str:
     return f"【可关单】#{int(issue)}，QA cid {cid}（P0=0，无必修项）"
 
 
-def qa_notice_text(project, issue, cid, verdict) -> str:
-    """One QA verdict, addressed to the project PM."""
-    return f"【QA 结论】{project}#{int(issue)} {verdict}，QA cid {cid}"
+def qa_notice_text(project, issue, cid, verdict, round_no: int = 0) -> str:
+    """One QA verdict, addressed to the project PM.
+
+    ``round_no`` is **how many QA verdicts this assignment has recorded** by the
+    time this one is applied (1 = first QA). It is in the line because the PM's
+    next move depends on it: from the second reject onwards the PM stops
+    dispatching and asks the supervisor to arbitrate (#169). Omitted (``0``)
+    means "this verdict was not applied by a round that could count it" - the
+    retry path re-sends a stored payload and must not invent a number.
+    """
+    line = f"【QA 结论】{project}#{int(issue)} {verdict}，QA cid {cid}"
+    if round_no > 0:
+        line += f"（第 {int(round_no)} 次 QA）"
+    return line
 
 
 def pm_frame_text(issue, cid, verdict: dict, *, exception: bool) -> str:

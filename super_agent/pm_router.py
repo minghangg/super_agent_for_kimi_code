@@ -22,11 +22,27 @@ class RouteError(ValueError):
     pass
 
 
-def next_route(packet: dict, event: str, verdict: str = "") -> dict:
+def next_route(packet: dict, event: str, verdict: str = "", *,
+               qa_reject_streak: int = 0) -> dict:
+    """The next hop for one packet and one event.
+
+    ``qa_reject_streak`` is how many QA verdicts in a row said ``reject`` for
+    this Assignment (#169, user ruling 2026-11-30). At two or more the PM stops
+    dispatching and asks the supervisor to arbitrate: dispatching the same
+    opinion back to the same worker for a third time is the loop this counter
+    exists to break. The caller reads it from the assignment record
+    (:func:`super_agent.engine_parts.qa_streak.qa_reject_streak`) - the engine
+    and the router must answer with the same number, so the count lives there.
+
+    A ``reject`` under the threshold keeps the old behaviour exactly: same
+    verdict, same worker, no reinterpretation of QA's prose.
+    """
     if event not in EVENTS:
         raise RouteError(f"event must be one of {EVENTS}")
     if verdict not in VERDICTS:
         raise RouteError(f"verdict must be one of {VERDICTS}")
+    if int(qa_reject_streak or 0) >= 2 and verdict == "reject":
+        return _escalate_reject(packet, int(qa_reject_streak))
     if event == "requirement_changed":
         return _route("hold", "at", "new", "waiting_requirement", packet,
                       "需求已变更；暂停旧 Assignment，等待新批准")
@@ -73,6 +89,19 @@ def next_route(packet: dict, event: str, verdict: str = "") -> dict:
     raise RouteError("no route for this event")
 
 
+def _escalate_reject(packet: dict, streak: int) -> dict:
+    """Stop dispatching: two QA returns in a row are the supervisor's call.
+
+    The route targets the supervisor with ``session: "none"`` because this is a
+    **stop**, not a dispatch: the PM writes its escalation on the issue and
+    waits (:mod:`super_agent.pm_router` never sends by itself). The engine's own
+    arbitration frame carries the same fact to the same reader, so neither
+    channel is the only copy.
+    """
+    return _route("escalate", "supervisor", "none", "arbitration", packet,
+                  f"连续 {int(streak)} 轮 QA 退回，停止派工；等 supervisor 裁定后再按指示派")
+
+
 def _route(action, role, session_mode, stage, packet, instruction):
     return {
         "action": action, "target_role": role, "session": session_mode,
@@ -94,12 +123,16 @@ def main(argv=None) -> int:
     parser.add_argument("--packet", required=True)
     parser.add_argument("--event", required=True, choices=EVENTS)
     parser.add_argument("--verdict", default="", choices=VERDICTS)
+    parser.add_argument("--qa-reject-streak", type=int, default=0,
+                        help="consecutive QA rejects for this assignment; "
+                             ">=2 makes the router stop dispatching (#169)")
     parser.add_argument("--task-output", default="",
                         help="write the exact route task text for comment/dispatch reuse")
     args = parser.parse_args(argv)
     try:
         packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
-        route = next_route(packet, args.event, args.verdict)
+        route = next_route(packet, args.event, args.verdict,
+                           qa_reject_streak=args.qa_reject_streak)
         if args.task_output:
             Path(args.task_output).write_text(route["task"] + "\n", encoding="utf-8")
     except (OSError, ValueError, RouteError) as exc:

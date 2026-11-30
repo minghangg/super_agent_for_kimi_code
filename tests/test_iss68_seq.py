@@ -248,22 +248,24 @@ class VariantA_RealChain(Base):
         self.assertNotIn("review.unmatched", self.types())
         self.assertNotIn("assignment.qa_refused_after_hold", self.types())
 
-    def test_the_release_frame_lands_exactly_once(self):
+    def test_the_release_frame_is_announced_by_the_pm(self):
         engine = self.deliver_then_park()
         self.feed(engine, 9200, PASS_LINE)
-        self.assertEqual(self.bus.count_for(SUP, 9200), 1)
+        # #169: the pass is a message to the PM; the supervisor hears about the
+        # release only from the PM verdict, which this fixture never writes.
+        self.assertEqual(self.bus.count_for(SUP, 9200), 0)
         self.assertEqual(self.bus.count_for(PM, 9200), 1)
-        # The parked comment was still routed to the PM (a verdict is a
-        # verdict), but it never reached the supervisor: it has no pass.
         self.assertEqual(self.bus.count_for(SUP, 9100), 0)
         frames = self.index(engine).get("release_frames") or {}
-        self.assertEqual(sorted(frames), [f"release:{THREAD}:9001"])
+        self.assertEqual(frames, {},
+                         "nothing is announced, so nothing is recorded")
 
     def test_a_second_round_does_not_ring_again(self):
         engine = self.deliver_then_park()
         self.feed(engine, 9200, PASS_LINE)
         engine.run_once()
-        self.assertEqual(self.bus.count_for(SUP, 9200), 1)
+        self.assertEqual(self.bus.count_for(SUP, 9200), 0,
+                         "no PM verdict, so no wake-up (#169)")
         self.assertEqual(self.bus.count_for(PM, 9200), 1)
 
     def test_the_parked_comment_is_the_watermark(self):
@@ -347,7 +349,8 @@ class VariantB_NormalOrderUnchanged(Base):
         self.assertEqual(rec["qa_verdict"], "pass")
         self.assertEqual(rec["review_comment_id"], 9100)
         self.assertEqual(self.bus.count(PM), 1)
-        self.assertEqual(self.bus.count(SUP), 1)
+        self.assertEqual(self.bus.count(SUP), 0,
+                         "the PM is the only reader of a verdict (#169)")
         base = action_id(f"route:{THREAD}:9100", "bus_inject", "9100")
         self.assertEqual(engine.store.action_attempted(base), 1)
 
@@ -361,7 +364,7 @@ class VariantB_NormalOrderUnchanged(Base):
         base = action_id(f"route:{THREAD}:9100", "bus_inject", "9100")
         self.assertEqual(engine.store.action_attempted(base), 1)
         self.assertEqual(self.bus.count(PM), 1)
-        self.assertEqual(self.bus.count(SUP), 1)
+        self.assertEqual(self.bus.count(SUP), 0)
         routes = [k for k in self.index(engine).get("routes") or {}
                   if k.startswith(f"route:{THREAD}:")]
         self.assertEqual(routes, [f"route:{THREAD}:9100"])
@@ -688,8 +691,10 @@ class VariantE3_ReleaseEditAndUndo(Base):
         sup = self.bus.count(SUP)
         self.edit(engine, 9100, "[QA] 结论：不通过 <!-- fix_needed: true -->")
         self.assertEqual(self.bus.count(SUP), sup)
+        # #169: a verdict never writes the release ledger any more, so the
+        # assertion is that nothing rang - not which key rang.
         frames = self.index(engine).get("release_frames") or {}
-        self.assertEqual(sorted(frames), [f"release:{THREAD}:9001"])
+        self.assertEqual(frames, {}, "a verdict never announces a release")
 
     def test_the_pm_hears_about_the_refusal(self):
         engine = self.deliver_then_park()

@@ -24,19 +24,44 @@ python -m super_agent.requirements sync --project <项目> --issue <n>
 ## 2. 下一跳由路由器给出
 
 ```bash
-python -m super_agent.pm_router --packet <packet.json> --event start \
+python -m super_agent.pm_router --packet <packet.json> --event <事件> \
+  --verdict <QA 结论> --qa-reject-streak <连续退回次数> \
   --task-output D:/temp_safkc/<assignment>.txt
 # 其他事件同样使用 --task-output，PM 不改写生成文本。
 ```
+
+`--qa-reject-streak` 取该 Assignment 的 `review_readings` 尾部连续 `reject` 的条数。**不传＝按 0 处理**，等于放弃了本单的停手闸门，所以每次带 QA 结论派单都必须传。
 
 你只执行返回的 `target_role`、`session` 和 `stage`：
 
 - T1：一个 worker 同会话短技术方案＋开发。
 - T2：独立方案 worker → 方案 QA → 新开发 worker → 实现 QA。
-- `reject`：原意见回原 worker。
+- `reject`：原意见回原 worker（**仅在 streak ≤ 1 时**）。
+- `escalate`：**停止派工**，见 §2.1。
 - `redirect`：原意见交新 worker，不重写需求。
 - `requirement_ambiguous`：回 AT，PM 不补答案。
 - `requirement_changed`：暂停，等新批准。
+
+### 2.1 收到第二次退回必须停手（用户 2026-11-30 令）
+
+**判据**：`pm_router` 返回 `action=escalate`，或该单出现「【QA 仲裁】#N 连续 K 轮退回」（引擎在同一事实成立时发给 SR）。
+
+**动作**（缺一即违规）：
+
+1. **不再派 worker，也不再派 QA。**
+2. 在 Issue 发一条五段式 `裁决` 评论，写明「连续 K 轮退回，已停止派工，等 SR 裁定」。
+3. **等 SR 在这张单上给结论**；SR 说继续，才按 SR 的指示派。
+
+**为什么**：连续两次退回说明「同一意见回同一 worker」这条路走不通。第三次派工只会让 worker 在同一个坑里转，消耗额度与时间，还把真正的问题继续盖住。
+
+**QA 通过之后**：不做第二次 QA。做快速检验，四条即可（缺项不必补，但不能当成通过）
+
+- 交付评论里有 commit，且 `git log` 能看到它；
+- 交付里列了「改动文件 + 行数变化」；
+- 交付里写了实际跑过的命令与数字，不是「应该没问题」；
+- 反例有真实执行记录。
+
+**分批目标未达成时 verdict 不写 `ready`**：单里还有未完成批次（如批 1 过了、批 2 没做），继续让 worker 干，不要为了收口写一个 `ready`——`ready` 的语义是「整单可关」。
 
 ## 3. 派单短令
 

@@ -10,10 +10,11 @@ Routing a ``[QA]`` verdict::
 
     comment c on thread T
     | first line [WK:name]  -> delivery (matches the worker's assignment)
-    | first line [QA]       -> ALWAYS event.agent.project_pm, never a worker
-    |                          a pass with no must-fix ALSO goes to the
-    |                          supervisor (``event.agent.supervisor``), but
-    |                          not once a PM verdict exists on this thread
+    | first line [QA]       -> ALWAYS event.agent.project_pm, never a worker,
+    |                          and never the supervisor (#169). The frame
+    |                          carries "第 N 次 QA" so the PM can stop after
+    |                          the second return. The supervisor hears about
+    |                          a release only from the PM verdict below.
     | first line [PM:TASK]  -> never a verdict: ignored, and one ``warn``
     |                          (``pm.task_book_conclusion``) when its own line
     |                          reads as a conclusion - a dispatch must not be
@@ -50,9 +51,17 @@ never fire on the same round. See :meth:`Engine._check_pm_stall`.
 
 A release rings **once**, and the guard asks whether it has rung, not whether
 a PM verdict exists right now: ``index["release_frames"]`` is keyed by the
-delivery the frame judges (``release:<thread>:<delivery_cid>``), so the QA pass
-and the PM answer to it - two comments about one delivery - produce one frame
-across rounds and inside one batch. See :meth:`Engine._release_announced`.
+delivery the frame judges (``release:<thread>:<delivery_cid>``). Since #169 the
+**PM verdict is the only writer** - a QA pass defers to it - so the two-comments
+case (QA pass, then the PM answer) produces one frame from one comment rather
+than two comments racing one ledger. See :meth:`Engine._release_announced`.
+
+A long-lived role's 完工 comment (scout, steward, auditor, reviewer, planner,
+analyst) has **no Assignment**, so it can never match a delivery. Since #169 it
+wakes the supervisor under its own frame kind (``assistant_delivery``) instead
+of being filed as ``assignment.unmatched``. Worker and QA deliveries are
+deliberately excluded: a worker delivery belongs to an Assignment, and a QA
+verdict belongs to the PM.
 
 ``_dispatch`` refuses ``origin_role=qa`` with ``target_role=worker`` outright.
 That gate covers **route decisions the engine makes itself**. It does not cover
@@ -85,6 +94,7 @@ from . import (at_serve, envelope, flow as flow_mod, github_source, health, issu
 from . import assignments as asg_mod
 from .engine_parts import at_routes as at_routes_mod
 from .engine_parts import claims as walk_claims
+from .engine_parts import assistant_delivery as asst_delivery_mod
 from .engine_parts import fault_report as fault_report_mod
 from .engine_parts import health_flag as health_flag_mod
 from .engine_parts import frame_text as frame_text_mod
@@ -1280,6 +1290,13 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
                           comment: dict, review: dict, sup_key: str,
                           sup_base: str) -> dict:
         """Tell the supervisor a release is ready; at most once per verdict.
+
+        **#169: nothing writes ``supervisor_routes`` any more.** The only writer
+        was the QA pass dispatch, which the user's 2026-11-30 ruling removed: a
+        QA verdict is a message to the PM, and the PM verdict is the release
+        frame (:meth:`_settle_frame`). What still calls this is
+        :meth:`_retry_supervisor_routes`, over records an older index may carry -
+        so the two properties below stay live even though the writer is gone.
 
         The record is written **before** the dispatch, the same order the PM
         path uses: a crash between the two loses one send, never the decision,
@@ -2869,6 +2886,14 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
             assignment, matched_by = asg_mod.match_delivery(
                 index, thread, delivery["name"], delivery["marker"])
         if assignment is None:
+            if asst_delivery_mod.is_long_lived(delivery["marker"]):
+                # #169 point 5: a scout/steward/auditor report has no Assignment
+                # by design, so "unmatched" was the wrong answer - it read like a
+                # formatting fault and reached nobody. The supervisor is the one
+                # reader whose next move depends on it.
+                self._route_assistant_delivery(index, thread, issue, comment,
+                                               delivery)
+                return "delivery", ""
             self.store.log_event({"type": "assignment.unmatched", "at": _now(),
                                   "thread": thread, "comment_id": cid,
                                   "marker": delivery["name"],
@@ -2891,6 +2916,13 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         # no consumer, so only the local record survives.
         self._record_waiting_review(assignment)
         return "delivery", ""
+
+    def _route_assistant_delivery(self, index: dict, thread: str, issue: int,
+                                  comment: dict, delivery: dict) -> dict:
+        """Tell the supervisor a long-lived role delivered (no Assignment)."""
+        return asst_delivery_mod.route(
+            self, index, thread, issue, comment, delivery, now=_now(),
+            action_id=action_id)
 
     # ------------------------------------------------------------- archive (C7)
     def _archiver(self):
