@@ -625,5 +625,108 @@ class TestThirdRound(Bench):
         self.assertNotIn("<table>", page)
 
 
+class TestFourthRound(Bench):
+    """The P0 of cid 7292968900: zero rows must still show what was not read."""
+
+    events = Bench.events
+    ledger = Bench.ledger
+    view = Bench.view
+    audit_view = Bench.audit_view
+
+    def _blocked(self, *suffixes):
+        import builtins
+        real_open = builtins.open
+
+        def blocked(path, *args, **kwargs):
+            if str(path).endswith(suffixes):
+                raise PermissionError(13, "denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        return real_open, blocked
+
+    def test_a_zero_row_stream_still_names_the_rotation_it_could_not_read(self):
+        """P0: 空态与「哪一段没读出」是两个问题，零行时两者都要出现。
+
+        The round-3 page returned before ``_counts``, so ``segment_notes`` never
+        reached the markup and the empty sentence went on claiming 「没写过」
+        about a rotation that merely refused to open.
+        """
+        self.events([])
+        self.events([{"at": "2026-11-30T00:00:00+00:00", "type": "run.started"}],
+                    name="events.jsonl.1")
+        real_open, blocked = self._blocked("events.jsonl.1")
+        import builtins
+        builtins.open = blocked
+        try:
+            view = self.view()
+            page = workbench_ui_events_page.render_events(view)
+        finally:
+            builtins.open = real_open
+        self.assertEqual(view["code"], "")
+        self.assertEqual(view["count"], 0)
+        self.assertTrue(view["segment_notes"])
+        self.assertIn("本次没有显示的", page)
+        self.assertIn("1 段没读出来", page)
+        self.assertNotIn("还没往这个文件写过东西", page)
+        self.assertNotIn("还没有记录过任何写操作", page)
+
+    def test_a_zero_row_ledger_says_the_same(self):
+        self.ledger([])
+        self.ledger([{"t": "2026-11-30T00:00:00+00:00", "who": "a"}],
+                    name="ledger.jsonl.1")
+        real_open, blocked = self._blocked("ledger.jsonl.1")
+        import builtins
+        builtins.open = blocked
+        try:
+            view = self.audit_view()
+            page = workbench_ui_audit_page.render_audit(view)
+        finally:
+            builtins.open = real_open
+        self.assertIn("本次没有显示的", page)
+        self.assertIn("1 段没读出来", page)
+        self.assertNotIn("这个工作台还没有记录过任何写操作", page)
+
+    def test_a_truly_empty_stream_still_says_it_was_never_written(self):
+        """The counterpart: with nothing lost, 「没写过」 is the honest answer."""
+        self.events([])
+        view = self.view()
+        page = workbench_ui_events_page.render_events(view)
+        self.assertIn("引擎还没往这个文件写过东西", page)
+        self.assertNotIn("没读出来", page)
+
+    def test_capped_and_fragment_notes_survive_the_zero_row_path(self):
+        """The same early return also dropped ``capped`` and ``head_partial``."""
+        self.events([])
+        view = self.view()
+        view["capped"] = True
+        view["head_partial"] = 2
+        page = workbench_ui_events_page.render_events(view)
+        self.assertIn("字节预算", page)
+        self.assertIn("首行是半行", page)
+
+
+class TestFourthRoundP2(unittest.TestCase):
+    """The two P2s: a guessed zero, and two constants nobody read."""
+
+    def test_an_unreadable_size_is_not_reported_as_zero_bytes(self):
+        from super_agent import workbench_ui_states as states
+        page = states.empty_note("事件流", size="abc", bad_lines=0, kind="events")
+        self.assertIn("size 读不出来", page)
+        self.assertNotIn("0 字节", page)
+
+    def test_an_unreadable_bad_line_count_is_not_reported_as_zero(self):
+        from super_agent import workbench_ui_states as states
+        page = states.empty_note("台账", size=10, bad_lines=None, kind="audit")
+        self.assertIn("bad_lines 读不出来", page)
+
+    def test_the_states_module_has_no_unused_constants(self):
+        from super_agent import workbench_ui_states as states
+        self.assertFalse(hasattr(states, "MISSING"),
+                         "MISSING 从未被引用，不应继续存在")
+        self.assertFalse(hasattr(states, "UNREADABLE"),
+                         "UNREADABLE 只有 [1] 被用，已换成 UNREADABLE_HEADING")
+        self.assertTrue(states.UNREADABLE_HEADING)
+
+
 if __name__ == "__main__":
     unittest.main()

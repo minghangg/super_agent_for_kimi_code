@@ -51,7 +51,10 @@ def render_audit(view: dict) -> str:
     body.append(_source(view))
     rows = view.get("rows") or []
     if not rows:
+        # ``_counts`` still runs (QA 7292968900 P0): it renders ``segment_notes``,
+        # and with a rotation unreadable 「还没有记录过任何写操作」 would be false.
         body.append(_empty(view))
+        body.append(_counts(view))
         return page(title, "".join(body), here="audit")
     body.append(_table(rows))
     body.append(_details(rows))
@@ -67,7 +70,8 @@ def _unreadable(view: dict) -> str:
 def _empty(view: dict) -> str:
     """Zero rows: empty file, all-unparsable, and blank-only are told apart."""
     return states.empty_note("台账", size=view.get("total_bytes"),
-                             bad_lines=view.get("bad_lines"), kind="audit")
+                             bad_lines=view.get("bad_lines"), kind="audit",
+                             lost=len(view.get("segment_notes") or []))
 
 
 def _missing(view: dict) -> str:

@@ -50,6 +50,22 @@ def render_events(view: dict) -> str:
     body = [warnings(view.get("warnings") or [])]
     body.append(f'<p class="hint">{html.escape(READ_ONLY_NOTE)}</p>')
     body.append(_filters(view))
+    stopped = _terminal(view, body, title)
+    if stopped is not None:
+        return stopped
+    body.append(_source(view))
+    body.extend(_rows_block(view))
+    return page(title, "".join(body), here="events")
+
+
+def _terminal(view: dict, body: list, title: str) -> str | None:
+    """The three states that end the page early, or ``None`` to continue.
+
+    Each one answers a question that makes the table meaningless — a refused
+    filter, an absent file, an unreadable file — so they return a finished page
+    instead of appending to ``body``. ``_empty`` is deliberately **not** here:
+    zero rows still need :func:`_counts` (QA 7292968900 P0).
+    """
     if view.get("code") == "filter_unknown":
         body.append(refusal(title, [str(view.get("problem") or "")],
                             hint="过滤项按名字选，不接受任意表达式。"))
@@ -60,23 +76,32 @@ def render_events(view: dict) -> str:
     if view.get("code") == "events_unreadable":
         body.append(_unreadable(view))
         return page(title, "".join(body), here="events")
-    body.append(_source(view))
+    return None
+
+
+def _rows_block(view: dict) -> list:
+    """The table, the empty state, or the filter-miss note — plus what was skipped.
+
+    ``_counts`` runs on **every** path (QA 7292968900 P0): it renders
+    ``segment_notes``, and a rotation that could not be read is the fact that
+    stops the empty sentence from claiming 「没写过」.
+    """
     rows = view.get("rows") or []
+    out: list = []
     if not rows and not view.get("filter"):
         # Third state (QA 7292045188 P1-1): an existing stream holding no rows.
         # 「未找到」 is the file being absent, 「读取失败」 is the file being
         # unreadable, and this is neither — saying nothing here left the reader
         # unable to tell an empty log from a broken page.
-        body.append(_empty(view))
-        return page(title, "".join(body), here="events")
-    if view.get("filter") and not rows:
-        body.append('<p class="empty">这个类型在最近扫描到的 '
-                    f'{html.escape(str(view.get("scanned") or 0))} 条事件里没有出现。'
-                    "这不是「引擎从未发过这类事件」：只扫了文件末尾。</p>")
+        out.append(_empty(view))
+    elif not rows:
+        out.append('<p class="empty">这个类型在最近扫描到的 '
+                   f'{html.escape(str(view.get("scanned") or 0))} 条事件里没有出现。'
+                   "这不是「引擎从未发过这类事件」：只扫了文件末尾。</p>")
     if rows:
-        body.append(_table(rows))
-    body.append(_counts(view))
-    return page(title, "".join(body), here="events")
+        out.append(_table(rows))
+    out.append(_counts(view))
+    return out
 
 
 def _unreadable(view: dict) -> str:
@@ -89,10 +114,13 @@ def _empty(view: dict) -> str:
 
     The round-1 copy printed 「共 N 字节、M 行不可解析…引擎还没往这个文件写过
     东西」 — the two numbers prove the file *was* written, so the sentence
-    contradicted itself (QA 7292403991 P2-1). ``empty_note`` branches on them.
+    contradicted itself (QA 7292403991 P2-1). ``empty_note`` branches on them,
+    and on ``lost`` — a segment that could not be read is the other reason this
+    sentence must not claim 「没写过」 (QA 7292968900 P0).
     """
     return states.empty_note("事件流", size=view.get("total_bytes"),
-                             bad_lines=view.get("bad_lines"), kind="events")
+                             bad_lines=view.get("bad_lines"), kind="events",
+                             lost=len(view.get("segment_notes") or []))
 
 
 def _filters(view: dict) -> str:
