@@ -68,6 +68,29 @@ def delivery_text(issue, marker: str, name: str, cid) -> str:
     return f"【交付】#{int(issue)} {marker} 完工（{name}，cid {cid!r}）"
 
 
+def undeliverable_detail(marker: str, reason) -> str:
+    """The line a person reads when this frame could not be sent.
+
+    One builder for both writers - the first attempt (:func:`route`) and every
+    retry (:func:`settle`). Two copies would let the first write "dispatch
+    disabled" and the retry write the same reason in different words, which the
+    ``needs_person`` dedupe keys on ``detail``: the person would then read two
+    rows saying the same thing, or one row saying the wrong thing.
+    """
+    return f"{marker or ''} 完工评论无法通知 supervisor：{reason or 'unknown'}"
+
+
+def undeliverable_key(key: str, reason) -> str:
+    """One notice per (frame, reason): a new reason is news, the same one is not.
+
+    The reason is part of the key because the *row* is deduped by detail while
+    the **event** is deduped by this key. Without it, a frame first refused for
+    ``dispatch disabled`` and later for ``not allowlisted`` logged only the
+    first, and the person-facing row kept the stale explanation.
+    """
+    return f"asst:{key}:{reason or 'unknown'}"
+
+
 def frame_key(thread: str, cid) -> str:
     """``assistant_delivery:<thread>:<cid>`` - the key inside :data:`TABLE`."""
     return f"assistant_delivery:{thread}:{cid}"
@@ -113,8 +136,6 @@ def route(host, index: dict, thread: str, issue: int, comment: dict,
                 "action_id": base}
     result = host._dispatch(action(thread, issue, cid, key, text, marker,
                                    name, now))
-    record["ok"] = bool(result.get("ok")) if result.get("dispatched") else False
-    record["refused"] = bool(result.get("refused"))
     host.store.log_event({
         "type": "route.decided", "at": now, "thread": thread,
         "comment_id": cid, "to": "supervisor", "origin": "assistant",
@@ -123,12 +144,35 @@ def route(host, index: dict, thread: str, issue: int, comment: dict,
         "refused": bool(result.get("refused")),
         "reason": result.get("reason") or "",
     })
-    if not result.get("dispatched"):
-        host._note_undeliverable(
-            index, thread, cid,
-            f"{marker} 完工评论无法通知 supervisor："
-            f"{result.get('reason') or 'unknown'}",
-            issue=issue, to="supervisor", once_key=f"asst:{key}")
+    return settle(host, index, key=key, record=record, result=result,
+                  thread=thread, cid=cid, issue=issue)
+
+
+def settle(host, index: dict, *, key: str, record: dict, result: dict,
+           thread: str, cid, issue) -> dict:
+    """Write one dispatch outcome: the record, and a row for a person.
+
+    **This is the one place the outcome becomes readable**, and both writers
+    call it - the first attempt (:func:`route`) and every retry (engine
+    ``_retry_assistant_frames``). It exists because the retry path used to write
+    only ``ok``/``refused``: the frame stopped being re-sent (that half was
+    fixed in #169 round 3), but nobody learned the reason had changed. Measured
+    on #169 round 4 - the record said ``not allowlisted`` while ``needs_person``
+    still read ``dispatch disabled``, and nothing was ever written again.
+
+    ``once_key`` carries the reason, so the *event* is one per (frame, reason).
+    The ``needs_person`` row is deduped by ``detail`` on its own, which is what
+    lets a changed reason add a row while the old one stays as history.
+    """
+    record["ok"] = bool(result.get("ok")) if result.get("dispatched") else False
+    record["refused"] = bool(result.get("refused"))
+    if result.get("dispatched"):
+        return result
+    host._note_undeliverable(
+        index, thread, cid,
+        undeliverable_detail(record.get("marker"), result.get("reason")),
+        issue=issue, to="supervisor",
+        once_key=undeliverable_key(key, result.get("reason")))
     return result
 
 

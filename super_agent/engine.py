@@ -2871,20 +2871,10 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
                 plan["key"], plan["text"], plan["marker"], plan["name"], _now()))
             record = (index.get(asst_delivery_mod.TABLE) or {}).get(plan["key"])
             if isinstance(record, dict):
-                dispatched = bool(result.get("dispatched"))
-                record["ok"] = bool(result.get("ok")) if dispatched else False
-                # A refusal is a **decision**, not an unfinished send: the
-                # allowlist said no before the attempt, so no counter exists and
-                # re-asking produces the same no. Writing it here is what
-                # ``candidates`` reads to stop (assistant_delivery.py), and this
-                # is the same write ``_route_pm_frame`` does one screen up.
-                #
-                # Measured without it (#169 QA P0): 8 rounds produced 8
-                # ``dispatch.refused`` rows, and the person-facing row kept
-                # saying "dispatch disabled" while the real reason had become
-                # "not allowlisted" - a stale explanation nobody could correct.
-                record["refused"] = bool(result.get("refused"))
-                if dispatched:
+                asst_delivery_mod.settle(
+                    self, index, key=plan["key"], record=record, result=result,
+                    thread=plan["thread"], cid=plan["cid"], issue=plan["issue"])
+                if result.get("dispatched"):
                     sent += 1
         return sent
 
