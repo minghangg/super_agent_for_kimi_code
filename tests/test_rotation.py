@@ -24,7 +24,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from super_agent import rotation, session_events
+from super_agent import rotation, rotation_cli, session_events
 
 
 def _event(seq, etype, **kw):
@@ -195,7 +195,7 @@ class Render(unittest.TestCase):
             "ordered_at": "2026-11-20T10:00:00+08:00",
             "handoff_doc": "x.md", "model_change": None, "schema_version": 1,
         }
-        body = rotation.render_markdown(rec)
+        body = rotation_cli.render_markdown(rec)
         self.assertIn("换血记录 scout-20261120-1000", body)
         self.assertIn("62.5% → 2.1%", body)
         self.assertIn("```json", body)

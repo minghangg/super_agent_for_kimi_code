@@ -170,7 +170,10 @@ class Prefix(unittest.TestCase):
     """What the writer emits, which is what the parser must read back."""
 
     def setUp(self):
-        self.table = role_config.load()
+        # A nonexistent path yields the builtin table. Loading the deployment's
+        # roles.local.json made this suite red on any machine that renamed a
+        # prefix (2026-12-01: qa.prefix=QQ turned [QA] into [QQ] here).
+        self.table = role_config.load(path="no_such_roles_table.json")
 
     def test_five_parts_round_trip(self):
         head = issue_cli._prefix("worker", "wk-ISS-99-dev", self.table,
