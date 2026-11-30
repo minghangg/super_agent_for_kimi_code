@@ -130,7 +130,9 @@ python -m super_agent.dispatch_cli --session <sid> --detach --no-activate \
 **PM 自己不跑测试。**
 
 > 判据：`--name qa-*` 的会话，其 workspace 应是工作台根，不是被验项目仓。建完会话后核一次。
-> 工作台根在哪：`python -m super_agent.cli inspect` 的 `root` 字段（`source` 会说明它来自参数、环境变量还是反推）。**不要把它写成某个固定路径**——每个部署不一样。
+> 工作台根在哪：`python -m super_agent.cli inspect --json` 的 `evidence.root` 字段（`root_source` 会说明它来自参数、环境变量还是反推）。**不要把它写成某个固定路径**——每个部署不一样。
+>
+> **「工作台根」的定义（2026-11-30 补，PM 踩过）**：工作台根＝`new_workbench/` 的**父目录**（仓根），**不是** `new_workbench/` 本身——后者名字像，但它是运行态目录。`$SAFKC_WORKBENCH` 未设时**禁止凭目录名猜**，必须跑上面那条 inspect 命令现取。判据：QA 会话的 `workspace_root` 以 `new_workbench` 结尾 ⇒ 建错，归档重建。
 
 **派给 safkc 的活**：失败策略（容忍轮次上限／超限动作）若 Issue 里没有，**先写进 Issue 评论**，再在短令里指 cid——不要直接塞进短令转述。条文见 `rules/shared/rules/fail_loud.md` §五。
 
