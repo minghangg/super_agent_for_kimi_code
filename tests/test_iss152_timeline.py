@@ -701,6 +701,44 @@ class TestReturnedP0SearchDepth(_Bench):
         self.assertIn("assignments", view["matches"][0]["tables"])
         self.assertIn("routes", view["matches"][0]["tables"])
 
+    def test_a_collapsed_row_takes_name_and_time_from_one_record(self):
+        """QA 7290584972: the row locked its table, then moved only its time.
+
+        The counter-example is two records on one thread where the *newer* one is
+        not the assignment: the row must show the newer record's own table, key
+        and excerpt beside its time, not the assignment's name beside the newer
+        time — 15 of 78 live rows read as 「11-27 有 assignments 活动」 about an
+        assignment last touched 11-21.
+        """
+        index = json.loads(json.dumps(INDEX))
+        index["assignments"]["asg_81_worker_1"]["updated_at"] = "2026-11-21T07:59:39+00:00"
+        index["issues"] = {THREAD: {
+            "needs_person": [{"at": "2026-11-27T15:30:41+00:00",
+                              "comment_id": 5600,
+                              "reason": "at.session_missing"}]}}
+        self.write_index(index)
+        row = workbench_ui_search.search(self.inspection(), "81")["matches"][0]
+        self.assertEqual(row["table"], "issues")
+        self.assertEqual(row["at"], "2026-11-27T15:30:41+00:00")
+        self.assertIn("needs_person", row["key"])
+        self.assertIn("at.session_missing", row["excerpt"])
+        self.assertIn("assignments", row["tables"], "命中过的表仍要列全")
+
+    def test_the_page_prints_every_table_the_api_publishes(self):
+        """One row, one story: the page may not print fewer tables than the JSON."""
+        from super_agent import workbench_ui_search_page as page_mod
+
+        index = json.loads(json.dumps(INDEX))
+        index["issues"] = {THREAD: {"needs_person": [
+            {"at": "2026-11-27T15:30:41+00:00", "comment_id": 5600,
+             "reason": "at.session_missing"}]}}
+        self.write_index(index)
+        view = workbench_ui_search.search(self.inspection(), "81")
+        page = page_mod.render_search(view)
+        for table in view["matches"][0]["tables"]:
+            self.assertIn(table, page, f"页面没渲染 tables 里的 {table}")
+        self.assertIn("命中表", page, "列名要说清这一列是什么")
+
     def test_the_scan_count_is_reported_and_covers_nested_records(self):
         self.nested()
         view = workbench_ui_search.search(self.inspection(), "5200")

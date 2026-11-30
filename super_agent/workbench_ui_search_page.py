@@ -60,11 +60,23 @@ def _match_table(matches: list[dict]) -> str:
                 f"{html.escape(thread)}</a>" if thread else
                 f'<span class="none">{UNKNOWN}</span>')
         rows.append([html.escape(item["at_local"] or item["at"]),
-                     html.escape(item["table"]), link,
+                     html.escape(_tables_of(item)), link,
                      html.escape("／".join(item["axes"])),
                      html.escape(item["excerpt"])])
-    return table(["时间", "表", "thread", "命中轴", "摘要"], rows,
+    return table(["时间", "命中表（最新在前）", "thread", "命中轴", "摘要"], rows,
                  caption="搜索结果", empty="没有匹配项")
+
+
+def _tables_of(item: dict) -> str:
+    """Every table the issue matched in, the row's own one first.
+
+    The API publishes ``tables``; printing only ``table`` here made the page and
+    the JSON say different things about the same row (QA 7290584972). The row's
+    own table leads because it is the one the time and the excerpt come from.
+    """
+    own = str(item.get("table") or "")
+    others = [name for name in (item.get("tables") or []) if name != own]
+    return "／".join([own] + others) if own else "／".join(others)
 
 
 __all__ = ["render_search"]

@@ -130,13 +130,20 @@ def index_matches(index_doc: dict, query: str, which: list[str]
 
 
 def _collapse(rows: list[dict]) -> list[dict]:
-    """One row per (thread, table) for an issue hit; cid hits stay as they are.
+    """One row per thread for an issue hit; cid hits stay as they are.
 
     Searching ``81`` matched 52 records — four assignments, thirteen routes and
     every frame — so a raw list answers 「这张单在哪」 with a wall of its own
     rows. The question is which issues carry the number, so the issue axis
-    collapses to one row per thread that also names the tables it appeared in.
-    A cid or session hit is a specific place and keeps its own row.
+    collapses to one row per thread, and ``tables`` records every table it
+    appeared in.
+
+    **The shown row is one record, taken whole.** When a newer event arrives the
+    row moves *with* it — ``at``, ``table``, ``key``, ``path``, ``cid`` and
+    ``excerpt`` all come from that same record. Updating only the time gave a row
+    that said 「11-27 有 assignments 活动」 about an assignment last touched 11-21
+    (QA 7290584972: 15 of 78 issue rows), which is 硬判据 4's failure in another
+    costume — A's name printed against B's time.
     """
     out: list[dict] = []
     by_thread: dict[str, dict] = {}
@@ -152,7 +159,12 @@ def _collapse(rows: list[dict]) -> list[dict]:
                 kept["tables"].append(row["table"])
             moment = _epoch(row["at"])
             if moment > kept["newest"]:
-                kept["at"], kept["at_local"] = row["at"], row["at_local"]
+                # The whole record wins, not just its timestamp: name and time
+                # must have one source or the row is a lie about one of them.
+                kept.update({field: row[field]
+                             for field in ("at", "at_local", "table", "key",
+                                           "path", "cid", "excerpt")
+                             if field in row})
                 kept["newest"] = moment
             continue
         out.append(dict(row, tables=[row["table"]]))
