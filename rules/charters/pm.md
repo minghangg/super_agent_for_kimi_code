@@ -118,7 +118,18 @@ python -m super_agent.dispatch_cli --session <sid> --detach --no-activate \
 - 旧名 `--activate-only` 仍可用，新写的一律用 `--create-session`。
 - **warmup 期间每 15 秒打一行 `warm-up still running (Ns)`，结束打 `activated (… in X.Xs)`。** 看到这两行说明在跑；一行都没有才该怀疑卡住。实测 warmup 本身约 5 秒，别把「外围在等」误判成「工具卡死」。
 
-worker 的 `--cwd` 是项目仓；QA 按部署约定运行，但测试必须在被验项目执行。PM 自己不跑测试。
+**`--cwd` 按角色分，不是一律填项目仓**（用户 2026-11-30 令）：
+
+| 角色 | `--cwd` | 理由 |
+|---|---|---|
+| **worker** | **项目仓** | 它要改代码，`git status`／`pytest`／`ruff` 都必须在被改的仓里跑 |
+| **QA** | **工作台仓** | 工作台仓的测试工具更完善（`tools/delivery_check.py`／`tools/module_size.py`／`tools/privacy_gate.py`），且 QA 要读运行态（`new_workbench/data/` 下的 `health.json`／`sessions.json`／`heartbeat/`）与 issue 通道配置（`config/gh_projects.json`／`auth/github.env`） |
+
+**QA 的测试仍在被验项目执行**：cwd 是工作台仓，但要验的是项目仓，**用绝对路径 `cd` 过去**再跑。两件事不冲突——cwd 决定「工具与运行态从哪找」，`cd` 决定「代码在哪验」。
+
+**PM 自己不跑测试。**
+
+> 判据：`--name qa-*` 的会话，其 workspace 目录应是 `wd_<工作台仓>` 而非 `wd_<项目仓>`。建完会话后核一次 workspace 路径。
 
 **派给 safkc 的活**：失败策略（容忍轮次上限／超限动作）若 Issue 里没有，**先写进 Issue 评论**，再在短令里指 cid——不要直接塞进短令转述。条文见 `rules/shared/rules/fail_loud.md` §五。
 
