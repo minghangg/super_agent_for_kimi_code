@@ -166,7 +166,9 @@ def _pre_import_backup(dest: Path) -> dict:
     a rollback is checked against, and skipping it because "the files are the same
     anyway" would remove the only evidence of what the root looked like before.
     """
-    packable = workbench_backup_plan.walk(dest, mode="full")[0] if dest.is_dir() else []
+    packable = (workbench_backup_plan.walk(dest, mode="full",
+                                           trash_name=workbench_backup_create.trash_name(dest))[0]
+                if dest.is_dir() else [])
     if not packable:
         return {"ok": True, "path": "", "skipped": True}
     out = dest.parent / f"{dest.name or 'workbench'}.backups"

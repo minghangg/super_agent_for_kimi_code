@@ -117,7 +117,8 @@ def create(root, *, out=None, mode: str = "auto",
         return result("backup_create", ok=False, code="bad_mode",
                       errors=[f"mode 只能是 auto/full/config_only，实际 {mode!r}"])
 
-    included, directories, excluded = walk(base, mode=mode)
+    included, directories, excluded = walk(base, mode=mode,
+                                           trash_name=trash_name(base))
     if not included and mode == "full":
         return result("backup_create", ok=False, code="nothing_to_back_up",
                       evidence={"root": str(base), "excluded": _pairs(excluded)},
@@ -213,6 +214,28 @@ def _reason_counts(rows) -> dict:
     return counts
 
 
+def trash_name(base: Path) -> str:
+    """The configured recycle bin's top-level name, or ``"trash"`` (#151 P3).
+
+    Only a name matters to :func:`walk`, and only when the bin sits inside the
+    root: a bin elsewhere is not below ``base``, so nothing below it can collide.
+    An unreadable document answers the default — this is a backup, and refusing
+    to pack because the bin's address will not parse would be a worse failure
+    than excluding the default directory.
+    """
+    from . import agent_config, workbench_trash
+
+    config = base / "config" / "agent.json"
+    doc: dict = {}
+    if config.is_file():
+        try:
+            doc = agent_config.peek(config)
+        except agent_config.AgentConfigError:
+            doc = {}
+    path, _source = workbench_trash.for_document(doc, root=base)
+    return path.name if workbench_trash.inside(path, base) else ""
+
+
 def _schema_version(base: Path) -> int | None:
     """``schema_version`` recorded in the package: read, never assumed."""
     from . import agent_config
@@ -237,4 +260,4 @@ def _iso(now: float) -> str:
 
 
 __all__ = ["CHUNK", "FORMAT_VERSION", "MANIFEST_NAME", "PAYLOAD_DIR", "PKG_PREFIX",
-           "create", "live_engine", "sha256_file"]
+           "create", "live_engine", "sha256_file", "trash_name"]

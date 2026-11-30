@@ -107,8 +107,12 @@ def workbench_line() -> list[str]:
 
     A root that cannot be resolved produces the refusal text instead of a guessed
     path: the rule exists because a wrong root is worse than no answer.
+
+    The recycle bin is printed with its **source** (#151 P3): an address that came
+    from configuration and one that is the default look identical otherwise, and
+    "which directory is actually in use" is the question ``doctor`` is asked.
     """
-    from . import agent_config, workbench_root, workbench_service
+    from . import agent_config, workbench_layout, workbench_root, workbench_service
 
     try:
         # Through the loader, not ``resolve_root(None)``: the short call knew
@@ -118,10 +122,20 @@ def workbench_line() -> list[str]:
         root, source = agent_config.root()
     except workbench_root.WorkbenchRootMissing as exc:
         return [f"workbench unresolved ({exc})"]
-    # ``data``/``state``/``trash`` are the layout the重设计 §2 names; deriving
-    # them from the root keeps one spelling of each.
+    doc: dict = {}
+    config_path = root / "config" / "agent.json"
+    if config_path.is_file():
+        try:
+            # The **root's** document, not the ambient loader: ``load()`` answers
+            # for the file this process would read (this checkout's, when nothing
+            # is exported), and ``doctor`` is describing the root it just resolved.
+            doc = agent_config.peek(config_path)
+        except agent_config.AgentConfigError:
+            doc = {}                # ``inspect`` is the call that refuses a bad file
+    bin_path, bin_source = workbench_layout.trash_dir(root, doc)
     lines = [(f"workbench root={root} source={source} "
-              f"data={root / 'data'} state={root / 'state'} trash={root / 'trash'}")]
+              f"data={root / 'data'} state={root / 'state'} "
+              f"trash={bin_path} trash_source={bin_source}")]
     for name in workbench_service.REQUIRED_DIRS:
         if not (root / name).is_dir():
             lines.append(f"WARN workbench 缺目录 {name}/：内容缺＝没装好")

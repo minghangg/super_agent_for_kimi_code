@@ -46,9 +46,10 @@ ROOT = Path(__file__).resolve().parent.parent
 #: case exists to catch.
 PUBLISHED_BEFORE = (
     "/", "/deployment", "/projects", "/projects/<项目短名>", "/config",
+    "/config/write",
     "/backups", "/health",
     "/api/inspect.json", "/api/overview.json", "/api/home.json",
-    "/api/config.json",
+    "/api/config.json", "/api/config/write.json",
     "/api/backups.json", "/api/projects.json", "/api/health.json",
     "/api/backups/<包名>/verify.json",
 )

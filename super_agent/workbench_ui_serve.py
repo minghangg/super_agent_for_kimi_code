@@ -47,6 +47,7 @@ from . import workbench_ui_projects as projects_mod
 from . import workbench_ui_projects_page as projects_page
 from . import workbench_ui_registry as registry
 from . import workbench_ui_view as view_mod
+from . import workbench_ui_write as write_mod
 from .launcher_parts.readapi import LOOPBACK_HOSTS, host_allowed
 
 #: The only address this service binds. Not a parameter on purpose.
@@ -241,18 +242,69 @@ class _Handler(BaseHTTPRequestHandler):
         return registry.payload(path, self.server.inspection())
 
     def _read_only(self):
-        """405 for every writing verb, **after** discarding the declared body.
+        """405 for every writing verb with no write route behind it.
 
         Both bounds live in :mod:`super_agent.workbench_ui_drain`, with the
         measurements that justify each: without the drain the client's write
         aborts (4 of 160), and without the deadline a stalled client never gets
         an answer at all.
+
+        Since #151 the writing verbs are no longer refused wholesale: a POST to a
+        path in :mod:`super_agent.workbench_ui_write` is a configuration write,
+        and everything else still answers 405 here. ``do_POST`` is the one that
+        dispatches; the other three verbs stay refused unconditionally, because
+        no operation this service offers is a PUT, a DELETE or a PATCH.
         """
         drain_mod.drain_body(self)
         self._json(405, {"error": "read-only surface",
-                         "detail": "本页只接受 GET，没有写操作"})
+                         "detail": "本页只接受 GET（写操作只有 POST 的 /api/config/...）"})
 
-    do_POST = _read_only
+    def do_POST(self):
+        """One configuration write, behind the three gates of §151.
+
+        Order: Host, then the route (a path with no write route is a 405 naming
+        the ones that accept writes — the read surface's guarantee, kept precise),
+        then the token, then the CSRF header, then the body. The route check comes
+        before the body on purpose: a refused request must not block on a body
+        that is not coming.
+        """
+        if self._refuse_host():
+            return
+        parts = urlsplit(self.path)
+        found = write_mod.route(parts.path)
+        if found is None:
+            # Not a write route. 405 rather than 404 keeps the read surface's
+            # guarantee intact and precise: this path answers GET and accepts no
+            # write, which is a different statement from "no such path" — and the
+            # body names the routes that *do* accept one.
+            drain_mod.drain_body(self)
+            self._json(405, {"error": "read-only surface",
+                             "detail": "本路径只接受 GET；写操作只有 /api/config/... "
+                                       "下的 preview/apply",
+                             "routes": write_mod.paths()})
+            return
+        if not self._authorised(parts.query):
+            drain_mod.drain_body(self)
+            self._json(401, {"error": "token required",
+                             "detail": "需要本进程的访问令牌 ?t=<token>"})
+            return
+        # Before the body is read: a cross-origin form post cannot add this
+        # header at all, so a request carrying it came from a caller that chose
+        # to (our own page, or the operator's own script).
+        if not str(self.headers.get(write_mod.CSRF_HEADER) or "").strip():
+            drain_mod.drain_body(self)
+            self._json(403, {"error": "csrf header required",
+                             "detail": f"写请求必须带 {write_mod.CSRF_HEADER} 头"})
+            return
+        try:
+            body = write_mod.read_body(self)
+        except write_mod.WriteError as exc:
+            self._json(exc.status, {"error": exc.code, "detail": exc.detail})
+            return
+        operation, suffix = found
+        out = write_mod.dispatch(self.server.inspection(), operation, suffix, body)
+        self._json(write_mod.status_for(out), out)
+
     do_PUT = _read_only
     do_DELETE = _read_only
     do_PATCH = _read_only

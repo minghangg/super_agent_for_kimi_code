@@ -54,9 +54,13 @@ from .workbench_result import result
 
 #: ``kind -> (live source directory, archive directory)``, both relative to the
 #: workbench root. ``handoff`` holds the process records §2 calls 私有交接;
-#: ``trash`` is the recycle root the artifact design
-#: (``docs/design-philosophy/05-artifact-recycle-bin.zh.md``) puts temporary
-#: material under, and ``archive/artifacts`` is where §2 says evidence lives.
+#: ``archive/artifacts`` is where §2 says evidence lives.
+#:
+#: The artifacts source used to be the literal ``"trash"``. Since #151 P3 the
+#: bin's address is configurable, so the *table* keeps the default name (a
+#: deployment that configures nothing resolves here) and
+#: :func:`super_agent.workbench_archive.archive_scan` passes the configured path
+#: down as ``source`` with :data:`DECLARED_SOURCE` set.
 KINDS = {
     "issues": ("handoff", "archive/issues"),
     "artifacts": ("trash", "archive/artifacts"),
@@ -83,13 +87,20 @@ def sha256_file(path) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def scan(kind, *, root, source=None) -> dict:
+def scan(kind, *, root, source=None, sanctioned: bool = False) -> dict:
     """List archive candidates for ``kind``. Reads only.
 
     ``ok=False`` when the *decision* cannot be made (unknown kind, a source that
     is not a directory, an unreadable assignment index). A source directory that
     exists and holds nothing is ``ok=True, code="empty"``: "there is nothing to
     archive" is an answer, not a fault.
+
+    ``sanctioned`` is set by the caller when ``source`` came from the
+    **deployment's own configuration** (``paths.trash_root``, #151 P3) rather
+    than from ``--from``. A configured bin outside the root is the operator's
+    decision and is allowed; an ad-hoc override still has to be inside, because
+    "archive whatever directory I name" is how an external tree gets moved into
+    a workbench's archive by a typo.
 
     On success the plan travels as ``out["plan"]`` — a command writes it to a file
     for ``archive-apply``, an in-process caller uses it directly. A refusal has no
@@ -109,17 +120,27 @@ def scan(kind, *, root, source=None) -> dict:
     empty = {"kind": kind, "root": str(base), "source": str(src),
              "target": str(target), "counts": _counts(), "files": [],
              "blocked": [], "unclaimed": 0}
-    if not src.is_dir():
-        return result("archive_scan", code="empty", evidence=empty,
-                      warnings=[f"来源目录不存在：{src}（没有可归档的 {kind}）"])
+    # The inside-the-root rule is checked **before** existence: an archive source
+    # outside the root is refused whether or not it happens to exist, and an
+    # ``--from`` that points at a real external tree must not pass by looking
+    # empty. Only a source the deployment itself configured is sanctioned.
     try:
         src_resolved = src.resolve()
         base_resolved = base.resolve()
-        refused = _source_problem(src_resolved, base_resolved, target)
+        refused = _source_problem(src_resolved, base_resolved, target,
+                                  sanctioned=sanctioned)
     except OSError as exc:
         return result("archive_scan", ok=False, code="source_unreadable",
                       evidence={"source": str(src)},
                       errors=[f"解析来源目录失败：{type(exc).__name__}: {exc}"])
+    if refused:
+        code, why = refused
+        return result("archive_scan", ok=False, code=code,
+                      evidence={"source": str(src), "root": str(base)},
+                      errors=[why])
+    if not src.is_dir():
+        return result("archive_scan", code="empty", evidence=empty,
+                      warnings=[f"来源目录不存在：{src}（没有可归档的 {kind}）"])
     if refused:
         code, why = refused
         return result("archive_scan", ok=False, code=code,
@@ -166,9 +187,14 @@ def scan(kind, *, root, source=None) -> dict:
     return out
 
 
-def _source_problem(src: Path, base: Path, target: Path):
-    """``(code, reason)`` when the source is not archivable; ``None`` when fine."""
-    if not _inside(src, base):
+def _source_problem(src: Path, base: Path, target: Path, *, sanctioned: bool = False):
+    """``(code, reason)`` when the source is not archivable; ``None`` when fine.
+
+    ``sanctioned`` skips the inside-the-root rule only. Overlap with the archive
+    target is still refused: "the bin is the archive" would make a copy of itself
+    forever, whatever the configuration says.
+    """
+    if not sanctioned and not _inside(src, base):
         return ("source_outside_root",
                 f"来源目录不在工作台根内：{src}（拒绝归档工作台之外的树）")
     try:

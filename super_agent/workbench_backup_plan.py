@@ -96,21 +96,32 @@ _SECRET_SHAPES = (
 )
 
 
-def is_excluded(rel: str) -> str:
+def is_excluded(rel: str, *, trash_name: str = "trash") -> str:
     """The rule that excludes ``rel`` (a ``/``-joined relative path), or ``""``.
 
     Checked for every path segment, so ``data/auth/x`` is caught by the same
     rule as ``auth/x``: a credential directory anywhere is still a credential
     directory.
+
+    ``trash_name`` is the configured recycle bin's **top-level name** when it
+    sits inside the root (#151 P3). Two cases need no rule and are left alone: a
+    bin outside the root names nothing below it, and a bin whose name is already
+    excluded (the default ``trash``) is covered by the table. A name that would
+    shadow a packed directory (``data``, ``config``) is refused by the caller
+    rather than silently excluded here — dropping ``data/`` from a backup because
+    someone pointed the bin at it is a worse outcome than a loud refusal.
     """
+    dirs = EXCLUDED_DIRS
+    if trash_name and trash_name not in EXCLUDED_DIRS and trash_name not in FULL_TOP:
+        dirs = {**EXCLUDED_DIRS, trash_name: "recycle_bin"}
     parts = rel.replace("\\", "/").split("/")
     for part in parts[:-1]:
-        rule = EXCLUDED_DIRS.get(part)
+        rule = dirs.get(part)
         if rule:
             return rule
     name = parts[-1]
     if len(parts) == 1:
-        rule = EXCLUDED_DIRS.get(name)
+        rule = dirs.get(name)
         if rule:
             return rule
     if name.endswith(".env") or name.startswith(".env"):
@@ -158,7 +169,7 @@ def scan_file(path: Path) -> str:
     return scan_text(text)
 
 
-def walk(root, *, mode: str = "full") -> tuple[list[str], list[str],
+def walk(root, *, mode: str = "full", trash_name: str = "trash") -> tuple[list[str], list[str],
                                                list[tuple[str, str]]]:
     """``(included, directories, excluded)`` relative ``/``-joined paths.
 
@@ -177,6 +188,10 @@ def walk(root, *, mode: str = "full") -> tuple[list[str], list[str],
     Deterministic order (sorted) because two runs over an unchanged tree must
     produce the same manifest — that is what makes `verify` after a restore a
     meaningful comparison rather than a diff of traversal order.
+
+    ``trash_name`` is the configured recycle bin's top-level name when it sits
+    inside the root (#151 P3). A bin outside the root is not below ``base`` at
+    all, so it is never walked and needs no entry here.
     """
     base = Path(root)
     tops = CONFIG_TOP if mode == "config_only" else FULL_TOP
@@ -184,6 +199,8 @@ def walk(root, *, mode: str = "full") -> tuple[list[str], list[str],
     included: list[str] = []
     directories: list[str] = []
     excluded: list[tuple[str, str]] = []
+    extra = (trash_name if trash_name and trash_name not in EXCLUDED_DIRS
+             and trash_name not in FULL_TOP else "")
     # Every top-level entry is considered, not just the ones in ``tops``: a
     # credential directory that was never a candidate still has to appear in the
     # manifest, or the operator cannot tell "we excluded it" from "we never
@@ -191,12 +208,13 @@ def walk(root, *, mode: str = "full") -> tuple[list[str], list[str],
     for child in sorted(base.iterdir(), key=lambda p: p.name):
         name = child.name
         if child.is_dir():
-            rule = EXCLUDED_DIRS.get(name)
+            rule = EXCLUDED_DIRS.get(name) or (
+                "recycle_bin" if extra and name == extra else "")
             if rule:
                 excluded.append((name + "/", rule))
                 continue
             if name in tops:
-                _walk_tree(base, child, included, directories, excluded)
+                _walk_tree(base, child, included, directories, excluded, extra=extra)
             else:
                 excluded.append((name + "/", "outside_scope"))
         elif name in tops or name in files:
@@ -208,15 +226,17 @@ def walk(root, *, mode: str = "full") -> tuple[list[str], list[str],
 
 
 def _walk_tree(base: Path, directory: Path, included: list[str],
-               directories: list[str], excluded: list[tuple[str, str]]) -> None:
+               directories: list[str], excluded: list[tuple[str, str]],
+               *, extra: str = "") -> None:
     for child in sorted(directory.iterdir(), key=lambda p: p.name):
         rel = child.relative_to(base).as_posix()
         if child.is_dir():
-            rule = EXCLUDED_DIRS.get(child.name)
+            rule = EXCLUDED_DIRS.get(child.name) or (
+                "recycle_bin" if extra and child.name == extra else "")
             if rule:
                 excluded.append((rel + "/", rule))
                 continue
-            _walk_tree(base, child, included, directories, excluded)
+            _walk_tree(base, child, included, directories, excluded, extra=extra)
         elif child.is_file():
             _consider(base, child, included, excluded)
     if not any(directory.iterdir()):

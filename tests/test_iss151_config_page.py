@@ -1,0 +1,209 @@
+"""The configuration write page: read rows, forms, and the markup rules (#151).
+
+Why this file exists separately from ``test_iss151_config_write.py``: that one
+tests the **service** through HTTP, this one tests the **page** — that every new
+row appears, that a failed fetch is a sentence rather than an empty table, and
+that the markup keeps the three rules the rest of the page is held to (one
+``h1``, a caption per table, no external asset).
+
+The distinction matters because the two fail differently: a service bug writes
+the wrong bytes, a page bug renders a confident-looking empty table. The second
+is the one nobody notices, which is why 判据 (M2) — 「拉取失败 ⇒ 显示原因，不许
+显示空列表」 — is a page case here.
+"""
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from super_agent import (
+    workbench_ui_config_page as page_mod,
+)
+from super_agent import (
+    workbench_ui_registry as registry,
+)
+from super_agent import (
+    workbench_ui_view as view,
+)
+
+
+def _tree(root: Path) -> None:
+    (root / "config").mkdir(parents=True)
+    for name in ("data", "state", "handoff", "archive", "backups", "trash", "auth"):
+        (root / name).mkdir()
+
+
+AGENT = {"schema_version": 1, "paths": {"state_dir": "data"}}
+ALLOWLIST = {"schema_version": 1,
+             "defaults": {"mode": "observe", "creation_mode": "pm_created"},
+             "projects": {"demo": {"repo": "owner/demo", "cwd": "."}}}
+
+
+class _Base(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "wb"
+        _tree(self.root)
+        (self.root / "config" / "agent.json").write_text(
+            json.dumps(AGENT), encoding="utf-8")
+        (self.root / "allowlist.json").write_text(
+            json.dumps(ALLOWLIST), encoding="utf-8")
+        self.addCleanup(self._tmp.cleanup)
+
+    def data(self) -> dict:
+        return page_mod.view(view.inspect(self.root))
+
+    def render(self) -> str:
+        return page_mod.render(self.data())
+
+
+class TestMarkup(_Base):
+    """The three rules every page of this service is held to."""
+
+    def test_one_h1_and_no_script(self):
+        page = self.render()
+        self.assertEqual(page.count("<h1>"), 1)
+        self.assertNotIn("<script", page)
+        self.assertNotIn("https://", page)
+
+    def test_every_table_has_a_caption(self):
+        page = self.render()
+        self.assertEqual(page.count("<table>"), page.count("<caption>"))
+
+    def test_the_skip_link_precedes_the_nav(self):
+        page = self.render()
+        self.assertIn('href="#content"', page)
+        self.assertLess(page.index('href="#content"'), page.index("<nav"))
+
+    def test_it_is_registered_as_one_row(self):
+        row = registry.find("path", "/config/write")
+        self.assertIsNotNone(row)
+        self.assertEqual(row.api, "/api/config/write.json")
+        self.assertTrue(callable(registry.resolve(row.view)))
+        self.assertTrue(callable(registry.resolve(row.render)))
+
+
+class TestRows(_Base):
+    """Every display #151 asks for reaches the page."""
+
+    def test_the_four_ports_are_shown_with_their_keys(self):
+        page = self.render()
+        for value in ("58800", "58731", "58732", "58733"):
+            self.assertIn(value, page)
+        self.assertIn("bus.port", page)
+        self.assertIn("workbench_ui.port", page)
+
+    def test_the_paths_show_which_follow_the_root(self):
+        data = self.data()
+        by_name = {row["name"]: row for row in data["paths"]}
+        self.assertTrue(by_name["state_dir"]["derived_from_root"])
+        self.assertFalse(by_name["workbench_root"]["derived_from_root"])
+
+    def test_the_trash_row_names_its_source(self):
+        data = self.data()
+        self.assertEqual(data["trash"]["source"], "default")
+        self.assertEqual(Path(data["trash"]["path"]), self.root / "trash")
+
+    def test_the_thresholds_are_read_from_the_code(self):
+        from super_agent import ctx_gate, decide_watch
+
+        values = {row["name"]: row["value"]
+                  for row in self.data()["thresholds"]["rows"]}
+        self.assertEqual(values["oneshot_refuse"], ctx_gate.THRESHOLD_ONESHOT_REFUSE)
+        self.assertEqual(values["max_per_day"], decide_watch.DELIVERY_MAX_PER_DAY)
+        self.assertFalse(any(row["editable"]
+                             for row in self.data()["thresholds"]["rows"]),
+                         "T2/T3 只展示：本单不做阈值配置化")
+
+    def test_the_charters_are_listed_from_the_directory(self):
+        data = self.data()["charters"]
+        self.assertTrue(data["ok"])
+        names = {row["name"] for row in data["rows"]}
+        self.assertIn("session_contract", names)
+        self.assertIn("worker", names)
+        self.assertIn("只读", data["note"])
+
+    def test_the_auth_inventory_has_no_contents(self):
+        (self.root / "auth" / "github.env").write_text("X=1\n", encoding="utf-8")
+        data = self.data()["auth"]
+        self.assertTrue(data["ok"])
+        names = [row["name"] for row in data["rows"]]
+        self.assertIn("github.env", names)
+        self.assertIn("不显示内容", data["note"])
+
+    def test_the_permission_matrix_names_the_roles_and_actions(self):
+        data = self.data()["permissions"]
+        roles = {row["role"] for row in data["rows"]}
+        self.assertIn("supervisor", roles)
+        self.assertIn("worker", roles)
+        self.assertTrue(data["actions"])
+        self.assertIn("只读", data["note"])
+
+
+class TestHonestFailures(_Base):
+    """An unreadable source is a sentence, never an empty table."""
+
+    def test_a_failed_catalog_shows_the_reason(self):
+        """判据 (M2): 拉取失败 ⇒ 显示原因，不许显示空列表 (the #148 rule)."""
+        from super_agent import workbench_ui_config_view as cv
+
+        out = cv.models({}, root=self.root, catalog=object())
+        self.assertFalse(out["available"]["ok"])
+        self.assertIn("形状不对", out["available"]["problem"])
+        page = page_mod.render({**self.data(), "models": out})
+        self.assertIn("形状不对", page)
+
+    def test_a_missing_bin_is_warned_not_shown_empty(self):
+        agent = dict(AGENT)
+        agent["paths"] = {"state_dir": "data", "trash_root": str(self.root / "gone")}
+        (self.root / "config" / "agent.json").write_text(
+            json.dumps(agent), encoding="utf-8")
+        page = self.render()
+        self.assertIn("不存在", page)
+
+    def test_a_missing_ledger_is_a_sentence(self):
+        page = self.render()
+        self.assertIn("找不到 ledger.jsonl", page)
+
+    def test_an_unreadable_document_refuses_the_page(self):
+        (self.root / "config" / "agent.json").write_text("{oops", encoding="utf-8")
+        data = self.data()
+        page = page_mod.render({**data, "ok": False,
+                                "errors": ["配置读不出"]})
+        self.assertIn("未能读取", page)
+
+
+class TestForms(_Base):
+    """Every writable operation is offered, and the confirm step is explicit."""
+
+    def test_every_service_operation_appears(self):
+        from super_agent import workbench_config_service as service
+        from super_agent import workbench_ui_write as write_mod
+
+        page = self.render()
+        for operation in service.OPERATIONS:
+            self.assertIn(f"{operation}", page)
+            self.assertIn(f"/api/config/{operation}/preview.json", write_mod.paths())
+
+    def test_the_confirm_step_names_the_header_and_the_body(self):
+        page = self.render()
+        self.assertIn("X-SAFKC-WRITE", page)
+        self.assertIn('"confirm": true', page)
+
+    def test_no_form_carries_a_credential_field(self):
+        page = self.render()
+        self.assertNotIn('name="token"', page)
+        self.assertNotIn("password", page.lower())
+
+    def test_every_field_is_labelled(self):
+        """A cell input without a label is invisible to a screen reader."""
+        page = self.render()
+        for chunk in page.split("<input ")[1:]:
+            ident = chunk.split('id="', 1)[1].split('"', 1)[0]
+            self.assertIn(f'for="{ident}"', page, f"{ident} 没有 label")
+
+
+if __name__ == "__main__":
+    unittest.main()

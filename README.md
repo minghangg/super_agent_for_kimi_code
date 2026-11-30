@@ -119,6 +119,8 @@ python -m super_agent.cli inspect
 
 `init` 打印 `initialized D:\my_workbench  created=11 entries`，并逐行列出 `config/`、`data/`、`state/`、`handoff/`、`archive/issues/`、`backups/`、`trash/`、`auth/` 与 `config/agent.json`、`engine.json`、`allowlist.json`。对已有的根再跑会被拒：`init: …已存在：init 不覆盖已有配置（确要重建请加 --force）`，rc=1。
 
+回收站地址可配（`paths.trash_root`，全局共用、不分项目）：不配置就是 `<root>/trash`，改了地址**不迁移已有内容**，旧目录原地不动。`inspect` 的 `evidence.trash` 报实际路径与来源（`config`／`default`），`doctor` 的 `workbench` 行打 `trash=… trash_source=…`。
+
 `inspect` 首行应是 `workbench  root=D:\my_workbench source=env`，随后两行给 `config`（是否存在、revision、schema）和 `dirs`（`present=8/8`），最后一行是 token 的**来源**（不打印值）。**`source=env` 就是这一步的判据**：
 
 - 看到 `source=inferred` —— 环境变量没生效，按它自己打的那条 `WARN 工作台根是反推得到的（…）；建议显式设 $SAFKC_WORKBENCH` 处理；

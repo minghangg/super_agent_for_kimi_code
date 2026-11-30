@@ -44,6 +44,7 @@ from . import (
     workbench_migration,
     workbench_result,
     workbench_root,
+    workbench_trash,
 )
 
 #: The layout and the floor documents live in :mod:`super_agent.workbench_layout`
@@ -114,6 +115,20 @@ def inspect(root=None, *, env=None, inferred=None) -> dict:
         evidence["projects"] = len(_project_table(doc))
     else:
         warnings.append(f"{CONFIG_REL} 不存在：工作台未初始化，跑 init --root <path>")
+    # The recycle bin is not a layout entry since #151: its address is
+    # configurable and may sit outside the root, so it gets its own field with
+    # the source that answered. Left in ``dirs`` it would make an external bin
+    # read as "缺目录 trash/" in every overview.
+    bin_path, bin_source = workbench_layout.trash_dir(resolved, doc)
+    evidence["trash"] = {"path": str(bin_path), "source": bin_source,
+                         **workbench_trash.probe(bin_path)}
+    if evidence["trash"]["problem"] and bin_source == workbench_trash.SOURCE_CONFIG:
+        # A **configured** address that cannot be used is a WARN (判据 5): the
+        # operator named this directory, so its absence is a mistake to report.
+        # The default address is not: a workbench that never configured one and
+        # has not used the bin yet is the normal state, and warning about it would
+        # make every fresh deployment's ``inspect`` exit 1.
+        warnings.append(evidence["trash"]["problem"])
     evidence["token"] = _token_source(resolved, doc, env)
     evidence["redacted"] = agent_config_view.describe_redacted(
         agent_config, doc=doc, config_path=cfg_path, root=resolved)

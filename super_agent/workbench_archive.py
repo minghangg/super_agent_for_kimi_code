@@ -16,10 +16,13 @@ writer is :mod:`workbench_archive_apply`.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from . import (
     workbench_archive_apply,
     workbench_archive_scan,
     workbench_root,
+    workbench_trash,
 )
 from .workbench_result import result
 
@@ -30,13 +33,45 @@ def archive_scan(kind, *, root=None, source=None, env=None) -> dict:
     Root resolution is ``inspect``'s rule, and its refusal is the same one: a
     scan of an unresolved root would list this checkout's files under a name that
     claims it is a deployment.
+
+    For ``kind="artifacts"`` the source is the deployment's configured recycle bin
+    (#151 P3): ``paths.trash_root``, or ``<root>/trash`` when nothing is declared.
+    An explicit ``source`` still wins — that is the ``--from`` override — and is
+    *not* sanctioned, so it must stay inside the root.
     """
     try:
         resolved, _source = workbench_root.resolve_root(root, env=env)
     except workbench_root.WorkbenchRootMissing as exc:
         return result("archive_scan", ok=False, code="root_missing",
                       errors=[str(exc)])
-    return workbench_archive_scan.scan(kind, root=resolved, source=source)
+    sanctioned = False
+    if source is None and (workbench_archive_scan.KINDS[kind][0] ==
+                           workbench_trash.DEFAULT_NAME):
+        doc = _document(resolved)
+        bin_path, bin_source = workbench_trash.for_document(doc, root=resolved)
+        source = str(bin_path)
+        sanctioned = bin_source == workbench_trash.SOURCE_CONFIG
+    return workbench_archive_scan.scan(kind, root=resolved, source=source,
+                                       sanctioned=sanctioned)
+
+
+def _document(root) -> dict:
+    """The private document inside ``root``, or ``{}`` when it cannot be read.
+
+    A document that will not parse is not this call's verdict: ``archive_scan``
+    answers "nothing to archive" at the default address, and ``inspect`` is the
+    call that refuses a broken file. Reading it here only decides whether the bin
+    came from configuration.
+    """
+    from . import agent_config, workbench_root
+
+    path = Path(root).joinpath(*workbench_root.CONFIG_REL)
+    if not path.is_file():
+        return {}
+    try:
+        return agent_config.peek(path)
+    except agent_config.AgentConfigError:
+        return {}
 
 
 def archive_apply(plan) -> dict:
