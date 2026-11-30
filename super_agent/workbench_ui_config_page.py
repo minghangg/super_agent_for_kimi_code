@@ -154,7 +154,7 @@ def _paths(rows: list[dict], trash: dict) -> str:
 
 
 def _models(models: dict) -> str:
-    body = ["<h2>模型（M1／M2）</h2>"]
+    body = ["<h2>模型（画像与可用清单）</h2>"]
     body.append(kv([("画像表", models["profiles_file"] or "（未配置，用内置）")]))
     if models.get("problem"):
         body.append(warnings([models["problem"]], level="模型"))
@@ -172,7 +172,7 @@ def _models(models: dict) -> str:
                       caption="角色画像", empty="文件里没有角色画像（用内置默认）"))
     available = models["available"]
     if not available.get("ok"):
-        # 判据 (M2): a failed fetch shows the reason, never an empty list.
+        # 判据（模型项）：a failed fetch shows the reason, never an empty list.
         body.append(warnings([available.get("problem") or "拉取可用模型失败"],
                              level="可用模型"))
     else:

@@ -34,6 +34,8 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from iss151_support import plan_for, write_body_cap
+
 from super_agent import (
     workbench_config_service as service,
 )
@@ -388,7 +390,7 @@ class TestGates(_Base):
         """
         try:
             status, out = self.post("/api/config/project_add/preview.json",
-                                    {"x": "y" * (from_write_body_cap() + 10)})
+                                    {"x": "y" * (write_body_cap() + 10)})
         except ConnectionAbortedError:
             self.skipTest("服务端已按声明长度拒绝，连接在应答前被重置")
         self.assertEqual(status, 413, out)
@@ -405,12 +407,6 @@ class TestGates(_Base):
             self.assertEqual(exc.code, 405)
 
 
-def from_write_body_cap() -> int:
-    from super_agent import workbench_ui_write as write_mod
-
-    return write_mod.MAX_BODY
-
-
 class TestRestartMarker(_Base):
     """判据 9: every writable field says whether it needs a restart (裁定 B)."""
 
@@ -418,7 +414,7 @@ class TestRestartMarker(_Base):
         from super_agent import workbench_config_ops as ops
 
         for operation in service.OPERATIONS:
-            made = _plan_for(self, operation)
+            made = plan_for(self, operation)
             self.assertIn(made["restart"],
                           (ops.IMMEDIATE, ops.NEEDS_RESTART, ops.NEXT_DISPATCH),
                           f"{operation} 没有正确的重启标记：{made['restart']}")
@@ -426,39 +422,14 @@ class TestRestartMarker(_Base):
     def test_the_allowlist_is_immediate_and_agent_json_needs_a_restart(self):
         from super_agent import workbench_config_ops as ops
 
-        self.assertEqual(_plan_for(self, "project_add")["restart"], ops.IMMEDIATE)
-        self.assertEqual(_plan_for(self, "display_tz_update")["restart"],
+        self.assertEqual(plan_for(self, "project_add")["restart"], ops.IMMEDIATE)
+        self.assertEqual(plan_for(self, "display_tz_update")["restart"],
                          ops.NEEDS_RESTART)
 
     def test_a_restart_bound_write_warns_after_apply(self):
         _status, out = self.apply("display_tz_update",
                                   {"display_tz": "UTC", "confirm": True})
         self.assertTrue(any("重启" in line for line in out["warnings"]), out)
-
-
-def _plan_for(case: _Base, operation: str) -> dict:
-    """One preview, whichever body the operation needs.
-
-    A refusal still carries its restart class — that is what 判据 9 asks about
-    (「每个可写字段标是否需重启」), not whether this particular fixture is
-    complete — so a refused plan is accepted here and its class is checked.
-    """
-    bodies = {
-        "project_add": {"name": "acme", "repo": "acme/acme"},
-        "project_remove": {"name": "demo"},
-        "project_update": {"name": "demo", "mode": "assist"},
-        "role_update": {"role": "worker", "aliases": ["wk2"]},
-        "display_tz_update": {"display_tz": "UTC"},
-        "model_update": {"role": "qa", "model": "m", "effort": "high"},
-        "trash_root_update": {"trash_root": "recycle"},
-        "config_import": {"files": {"config/agent.json": {"paths":
-                                                         {"state_dir": "data"}}}},
-        "ledger_import": {"repo": "owner/demo", "text": ""},
-    }
-    status, out = case.preview(operation, bodies[operation])
-    case.assertIn(status, (200, 400), out)
-    return {"restart": out["evidence"]["restart"],
-            "ok": out["ok"], "code": out["code"]}
 
 
 class TestLedger(_Base):

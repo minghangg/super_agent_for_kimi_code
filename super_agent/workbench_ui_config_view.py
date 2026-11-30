@@ -6,7 +6,9 @@ Why this module exists
 seventeen are **displays** whose value is that a person can finally see them:
 the numeric thresholds that live in code (T2/T3), the four ports (P1), the four
 paths and their derivation (P2), the model table and the models this machine can
-actually run (M1/M2), the charters (R2), the ``auth/`` inventory (A1), the role
+actually run (the model and catalog items), the charters (item R2), the
+``auth/`` inventory
+(item A1), the role
 permission matrix (A2), the ledger's shape (G1) and the two existing operations
 (E3/E4).
 
@@ -104,7 +106,7 @@ def trash(doc: dict, root) -> dict:
 
 
 def models(doc: dict, *, root=None, catalog=None) -> dict:
-    """M1: the declared table; M2: what this machine can actually run.
+    """The declared table, and what this machine can actually run.
 
     ``catalog`` is injectable so the page can be tested without reading the
     operator's ``config.toml``. It is loaded through
@@ -141,7 +143,7 @@ def models(doc: dict, *, root=None, catalog=None) -> dict:
 
 
 def _available(catalog=None) -> dict:
-    """M2: the models the kimi-code config declares, or **why it could not ask**.
+    """The models the kimi-code config declares, or **why it could not ask**.
 
     判据 2 of #151 is the #148 rule again: a failed fetch shows the reason and
     never an empty list, because an empty dropdown reads as "you have no models"
