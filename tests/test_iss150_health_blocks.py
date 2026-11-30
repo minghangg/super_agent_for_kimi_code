@@ -23,11 +23,39 @@ from health_support import ROOT, Health, section_tag
 from super_agent import (
     workbench_ui_health,
     workbench_ui_health_files,
+    workbench_ui_health_page,
 )
 
 
 class TestMissing(Health):
     """Criterion 5: missing data reads「未读到」and prints no number."""
+
+    def test_a_missing_count_prints_a_dash_not_none(self):
+        """QA 7274062593 P2-2: ``str(None)`` put the word ``None`` in a table.
+
+        ``health.read()``'s ``blank()`` fills ``active_assignments`` with ``0``,
+        so the normal path cannot reach this: the gap is in the renderer, and
+        the case therefore drives the renderer with the snapshot shape a caller
+        could hand it. Criterion 5's rule is that an unknown never borrows a
+        number's clothing — ``None`` is not even a number, which is why ``0``
+        stays ``"0"`` and this prints 「—」.
+        """
+        html = workbench_ui_health_page._engine({
+            "found": True, "verdict": "healthy", "pid": 1, "alive": True,
+            "started_at": "11-30 10:00", "last_loop_at": "11-30 10:01",
+            "last_loop_age_s": 20.0, "mode": "observe", "degraded": False,
+            "last_error": "", "level": "ok",
+            "commit": {"head": "6ad7b11", "comparison": "match", "hint": ""},
+            "config": {"path": "config/agent.json", "mtime": "11-30 09:00",
+                       "restart_pending": False, "problem": ""},
+        })
+        self.assertNotIn("None", html)
+        self.assertIn("<dt>活动 Assignment</dt><dd>—</dd>", html)
+
+    def test_a_recorded_zero_still_prints_zero(self):
+        """The other half: ``0`` is an answer and must not become 「—」."""
+        self.health(active_assignments=0)
+        self.assertIn("<dt>活动 Assignment</dt><dd>0</dd>", self.page())
 
     def test_a_deleted_health_file_says_unread_and_never_pid_zero(self):
         page = self.page()                       # no health.json written at all

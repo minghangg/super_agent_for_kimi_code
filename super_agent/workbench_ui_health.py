@@ -104,6 +104,13 @@ def commit_check(running: str) -> dict:
     is a first-class answer, not an error: a checkout without ``git`` on the PATH
     still runs, and a page that raised there could not be used to see why. The
     hint says which of the two halves is missing.
+
+    A prefix only counts when it is **at least the seven characters git itself
+    abbreviates to** — ``--short`` never emits fewer. Without that floor
+    ``"6"`` would match ``6ad7b11``, and with the old symmetrical check
+    ``"6ad7b11extra"`` matched too (QA 7274062593 P2-1): a dirty value would
+    have read as 「与 HEAD 一致」, which is the one answer this comparison must
+    never invent.
     """
     head = live_head()
     if not head:
@@ -112,9 +119,46 @@ def commit_check(running: str) -> dict:
     if not running:
         return {"head": head, "comparison": "unavailable",
                 "hint": "health.json 没记 code_commit：无法判断进程跑的是哪一版"}
-    same = running == head or head.startswith(running) or running.startswith(head)
+    same = _same_commit(running, head)
     return {"head": head, "comparison": "match" if same else "different",
             "hint": "" if same else "进程跑的不是当前 HEAD：改过的代码还没生效"}
+
+
+#: The shortest abbreviation ``git rev-parse --short`` emits. A shorter value is
+#: not a commit id, so it cannot be one end of a "same commit" comparison.
+MIN_SHORT_SHA = 7
+
+#: The longest: a full SHA-1. Anything longer is a value with something appended,
+#: which is not a commit id at all.
+MAX_SHA = 40
+
+_SHA_CHARS = frozenset("0123456789abcdef")
+
+
+def _same_commit(left: str, right: str) -> bool:
+    """Whether two SHAs name one commit: identical, or one a ≥7-char prefix.
+
+    **Both sides must look like a commit id first.** A prefix rule alone is not
+    enough, and the first version of this function proved it: ``"6ad7b11extra"``
+    starts with ``"6ad7b11"``, so the prefix test said "same commit" about a
+    value no git command can emit. Requiring hex and 7–40 characters rejects it
+    at the door, and the prefix rule then only ever compares two real
+    abbreviations (QA 7274062593 P2-1).
+
+    Case-insensitive because git prints lowercase but a hand-written config may
+    not, and the question is which commit, not how it is spelled.
+    """
+    left, right = str(left or "").strip().lower(), str(right or "").strip().lower()
+    if not (_is_sha(left) and _is_sha(right)):
+        return False
+    short, long = (left, right) if len(left) <= len(right) else (right, left)
+    return long.startswith(short)
+
+
+def _is_sha(text: str) -> bool:
+    """``7..40`` hexadecimal characters — the shape of a commit id."""
+    return (MIN_SHORT_SHA <= len(text) <= MAX_SHA
+            and all(char in _SHA_CHARS for char in text))
 
 
 def live_head(*, clock=time.monotonic) -> str:
@@ -167,10 +211,23 @@ def config_state(root: Path, ev: dict, started_at_utc) -> dict:
 def engine_level(engine: dict, config: dict, commit: dict) -> str:
     """``bad`` / ``warn`` / ``ok`` / ``unknown`` — the one colour for the block.
 
-    Order matters and is the ticket's: ``degraded=true`` is red whatever else is
-    true (criterion 2), then ``last_loop_at`` older than five minutes is red
-    **regardless of** ``running`` (criterion 3 — a crashed engine leaves
-    ``running: true`` behind), then a newer config file is yellow (criterion 4).
+    **A dead process is red before anything else is considered.** ``found`` is
+    true for a snapshot that exists, and ``last_loop_age_s`` stays fresh for up
+    to five minutes after the writer dies — so a block coloured from those two
+    alone paints ``state--ok`` around the words 「未运行」 for exactly the window
+    this page exists to cover (QA 7274062593 P0, reproduced: ``pid: 999999`` ⇒
+    ``verdict=dead``, ``level=ok``). The verdict is the three-layer answer
+    :func:`workbench_ui_view.engine` already computed; ``alive`` is the fact it
+    computed it from. Either one saying "dead" is enough.
+
+    ``alive is False`` rather than ``not alive`` on purpose: ``None`` means the
+    caller did not supply the field (a hand-built dict, or a snapshot without a
+    pid), which is not evidence of death — that case stays with ``verdict``.
+
+    Then, in the ticket's order: ``degraded=true`` is red whatever else is true
+    (criterion 2), ``last_loop_at`` older than five minutes is red **regardless
+    of** ``running`` (criterion 3 — a crashed engine leaves ``running: true``
+    behind), a newer config file is yellow (criterion 4).
 
     An unreadable mtime is ``warn``, not ``ok``: "cannot tell whether it needs a
     restart" is not "it does not", and painting it green is the same lie as a
@@ -178,6 +235,8 @@ def engine_level(engine: dict, config: dict, commit: dict) -> str:
     """
     if not engine.get("found"):
         return "unknown"
+    if engine.get("alive") is False or engine.get("verdict") == "dead":
+        return "bad"
     if engine.get("degraded"):
         return "bad"
     age = engine.get("last_loop_age_s")

@@ -130,6 +130,24 @@ class TheNav(unittest.TestCase):
             self.assertEqual(html.count('aria-current="page"'), 1, name)
             self.assertIn(f'aria-current="page">{self._title(name)}', html, name)
 
+    def test_a_row_added_after_import_reaches_the_nav_and_stays_single_marked(self):
+        """The nav is generated per call, so a late row shows up — once.
+
+        QA 7274062593's reversal pin (「nav 多一条未传 ``here`` 的行 ⇒ 当前页标记
+        用例」) assumed the pre-#150 template form, where a page with no ``here``
+        argument left a ``{cur_*}`` placeholder unfilled. Nothing in the current
+        form can be "not passed": ``_nav`` compares ``name == here``. What is
+        still worth pinning is the *count* — a second row named the same, or a
+        generator that marks by position instead of by name, would put two
+        ``aria-current`` attributes in one bar.
+        """
+        late = registry.Entry("/zzlate", "zzlate", "迟到页", None, "x:y", None)
+        with mock.patch.object(registry, "ENTRIES", registry.ENTRIES + (late,)):
+            html = workbench_ui_page._nav("health")
+            self.assertIn('href="/zzlate"', html)
+            self.assertEqual(html.count('aria-current="page"'), 1)
+            self.assertIn('aria-current="page">健康', html)
+
     def test_no_page_is_marked_when_here_is_empty(self):
         self.assertNotIn('aria-current="page"', workbench_ui_page._nav(""))
 

@@ -9,6 +9,7 @@ Criteria here:
 from __future__ import annotations
 
 import json
+import unittest
 
 from health_support import Health, section_tag, stamp
 
@@ -123,5 +124,100 @@ class TestConfig(Health):
         block = {"found": True, "degraded": False, "last_loop_age_s": 5.0}
         self.assertEqual(workbench_ui_health.engine_level(
             block, {"restart_pending": None}, {"comparison": "match"}), "warn")
+
+
+class TestDeadProcess(Health):
+    """A dead pid is red — the one case a fresh heartbeat would otherwise hide.
+
+    QA 7274062593 P0, reproduced before the fix: ``pid: 999999`` with
+    ``last_loop_at`` 20 s old gave ``verdict=dead``, ``alive=False`` and
+    ``level='ok'``, so the page painted a **green** box around 「未运行」. The
+    window is exactly the five minutes after a writer dies, which is the window
+    this page exists for.
+
+    Both halves are pinned: ``engine_level`` on the shapes
+    ``workbench_ui_view.engine()`` produces (so the rule cannot pass by accident
+    of a fixture that omitted a field), and the rendered page (so the class name
+    that reaches the browser is the one this test names).
+    """
+
+    def test_a_dead_pid_is_red_even_with_a_fresh_heartbeat(self):
+        """The QA repro, through the real view: fresh loop, ``running: true``."""
+        self.health(pid=999999, running=True, last_loop_at=stamp(20))
+        block = self.view()["engine"]
+        self.assertEqual(block["verdict"], "dead", block["verdict"])
+        self.assertFalse(block["alive"])
+        self.assertEqual(block["level"], "bad", "死进程不得判成 ok")
+        page = self.page()
+        self.assertIn(section_tag("engine", "bad"), page)
+        self.assertNotIn(section_tag("engine", "ok"), page)
+
+    def test_a_missing_pid_is_red_too(self):
+        self.health(pid=None)
+        block = self.view()["engine"]
+        self.assertEqual(block["verdict"], "dead")
+        self.assertEqual(block["level"], "bad")
+        self.assertNotIn(section_tag("engine", "ok"), self.page())
+
+    def test_the_control_a_live_pid_stays_green(self):
+        """The fix must not paint every block red."""
+        self.health()
+        block = self.view()["engine"]
+        self.assertEqual(block["verdict"], "healthy")
+        self.assertEqual(block["level"], "ok")
+        self.assertIn(section_tag("engine", "ok"), self.page())
+
+    def level(self, engine: dict) -> str:
+        return workbench_ui_health.engine_level(
+            engine, {"restart_pending": False}, {"comparison": "match"})
+
+    def test_verdict_dead_is_enough_without_the_alive_field(self):
+        """A caller that hands over only the verdict still gets red."""
+        self.assertEqual(self.level({"found": True, "verdict": "dead",
+                                     "degraded": False, "last_loop_age_s": 5.0}),
+                         "bad")
+
+    def test_alive_false_is_enough_without_the_verdict(self):
+        """And the other way round: a field this layer cannot consult is no veto."""
+        self.assertEqual(self.level({"found": True, "alive": False, "verdict": "",
+                                     "degraded": False, "last_loop_age_s": 5.0}),
+                         "bad")
+
+    def test_a_missing_alive_field_is_not_evidence_of_death(self):
+        """``None`` on both halves stays ``ok``: absence is not a verdict."""
+        self.assertEqual(self.level({"found": True, "degraded": False,
+                                     "last_loop_age_s": 5.0}), "ok")
+
+
+class TestCommitComparison(unittest.TestCase):
+    """QA 7274062593 P2-1: a dirty value must not read as 「与 HEAD 一致」."""
+
+    def test_a_seven_char_prefix_matches(self):
+        self.assertTrue(workbench_ui_health._same_commit("6ad7b11", "6ad7b11"))
+        self.assertTrue(workbench_ui_health._same_commit("6ad7b11", "6ad7b11abc"))
+
+    def test_a_value_carrying_extra_text_does_not_match(self):
+        """The old symmetrical check matched ``"6ad7b11extra"``."""
+        self.assertFalse(workbench_ui_health._same_commit("6ad7b11extra", "6ad7b11"))
+        self.assertFalse(workbench_ui_health._same_commit("6ad7b11", "6ad7b11extra"))
+
+    def test_a_shorter_than_seven_prefix_does_not_match(self):
+        """``git --short`` never emits fewer than seven."""
+        self.assertFalse(workbench_ui_health._same_commit("6", "6ad7b11"))
+        self.assertFalse(workbench_ui_health._same_commit("6ad7b1", "6ad7b11"))
+
+    def test_a_non_hex_value_is_not_a_commit(self):
+        self.assertFalse(workbench_ui_health._same_commit("6ad7b1z", "6ad7b1z"))
+        self.assertFalse(workbench_ui_health._same_commit("unknown", "unknown"))
+
+    def test_a_value_longer_than_a_full_sha_is_not_a_commit(self):
+        self.assertFalse(workbench_ui_health._same_commit("a" * 41, "a" * 41))
+
+    def test_case_and_whitespace_do_not_change_the_answer(self):
+        self.assertTrue(workbench_ui_health._same_commit(" 6AD7B11 ", "6ad7b11"))
+
+    def test_an_empty_side_is_not_a_match(self):
+        self.assertFalse(workbench_ui_health._same_commit("", "6ad7b11"))
+        self.assertFalse(workbench_ui_health._same_commit("6ad7b11", ""))
 
 

@@ -127,7 +127,7 @@ def _engine(engine: dict) -> str:
         ("最近一轮", (f"{engine.get('last_loop_at') or UNKNOWN}"
                      f"（{_age(age)}）")),
         ("模式", str(engine.get("mode") or UNKNOWN)),
-        ("活动 Assignment", str(engine.get("active_assignments"))),
+        ("活动 Assignment", _count(engine.get("active_assignments"))),
         ("代码提交", _commit_text(engine)),
         ("配置", _config_text(engine.get("config") or {})),
         ("last_error", str(engine.get("last_error") or "") or "（无）"),
@@ -156,6 +156,20 @@ def _age(seconds) -> str:
     if value < 5400:
         return f"{value / 60:.0f} 分钟前"
     return f"{value / 3600:.1f} 小时前"
+
+
+def _count(value) -> str:
+    """A count as text, or 「—」 when there is none.
+
+    ``str(None)`` prints ``None``, so the old call rendered a missing
+    ``active_assignments`` as the word ``None`` inside a table that otherwise
+    says 「—」 for every unknown (QA 7274062593 P2-2). ``0`` is a real answer and
+    stays ``"0"``: the point is to keep "none recorded" and "zero recorded"
+    visibly apart, which is criterion 5's rule applied to a number.
+    """
+    if value is None or value == "" or isinstance(value, bool):
+        return UNKNOWN
+    return str(value)
 
 
 def _commit_text(engine: dict) -> str:
