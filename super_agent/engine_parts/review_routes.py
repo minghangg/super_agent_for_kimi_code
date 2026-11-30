@@ -122,16 +122,21 @@ class ReviewRoutes:
 
         if (review.get("fix_structured") is False
                 and str(review.get("verdict") or "") == "pass"):
-            # An unmarked *pass* answers the safe side (work is left). #169: a
-            # pass now always defers to the PM verdict, so the missing marker no
-            # longer withholds anything a person would otherwise have been told.
-            # Saying so at all keeps this readable in the log rather than
-            # silently absorbed: the row names the marker, once per verdict.
-            self.store.log_event({
-                "type": "review.unmarked", "at": _now(), "thread": thread,
-                "comment_id": cid, "level": "info", "consumers": ["doctor"],
-                "detail": "QA pass carries no fix_needed marker; treated as "
-                          "\"must fix\" for the pass gate, PM is told"})
+            # An unmarked *pass* answers the safe side (work is left), and since
+            # #169 a pass defers to the PM verdict for every marker - so nothing
+            # is withheld by it. What is still true is that the QA forgot a
+            # required field, and that is a person's to fix: #169 QA P2-1 caught
+            # the first version claiming ``consumers: ["doctor"]`` when no doctor
+            # check read the type, which made the line a log nobody queues.
+            #
+            # One row per verdict, in the ``[user]`` bucket, through the same
+            # dedupe every other "a person must look" row uses.
+            self._note_undeliverable(
+                index, thread, cid,
+                "QA 通过但未带 fix_needed 标记；按「有必修项」处理，"
+                "PM 已收到结论，请 QA 补标记",
+                issue=issue, to="supervisor",
+                once_key=f"unmarked:{thread}:{cid}")
         payload = {"thread": thread, "issue": int(issue),
                    "review_comment_id": cid,
                    "verdict": str(review.get("verdict") or ""),
@@ -149,7 +154,7 @@ class ReviewRoutes:
         if key not in routes:
             routes[key] = {"thread": thread, "comment_id": cid, "at": _now(),
                            "verdict": payload["verdict"], "ok": None,
-                           "action_id": base}
+                           "qa_round": qa_round, "action_id": base}
         route = routes[key]
         if not target["pm_sid"]:
             route.update(ok=False, refused=True, session_delivery="failed")

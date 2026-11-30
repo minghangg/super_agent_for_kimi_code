@@ -25,12 +25,15 @@ python -m super_agent.requirements sync --project <项目> --issue <n>
 
 ```bash
 python -m super_agent.pm_router --packet <packet.json> --event <事件> \
-  --verdict <QA 结论> --qa-reject-streak <连续退回次数> \
+  --verdict <QA 结论> --index <运行时目录>/index.json \
   --task-output D:/temp_safkc/<assignment>.txt
 # 其他事件同样使用 --task-output，PM 不改写生成文本。
 ```
 
-`--qa-reject-streak` 取该 Assignment 的 `review_readings` 尾部连续 `reject` 的条数。**不传＝按 0 处理**，等于放弃了本单的停手闸门，所以每次带 QA 结论派单都必须传。
+**`--index` 就是停手闸门的来源**：路由器从 `index.assignments[<packet.assignment>].review_readings` 自己算「尾部连续 reject 几条」，你不用手数 `index.json`。运行时目录由 `python -m super_agent.cli inspect --json` 的 `evidence.root` 给出（#147：不按目录名猜）。
+
+- 索引路径给错或读不了时，路由器在 stderr 打 `[警告]`／`[提示]` 并按 streak=0 继续。**看到那行就得停下修路径**——按 0 路由等于放弃停手闸门。
+- 已知确切数字时可改用 `--qa-reject-streak <n>` 直接给；两者都省略＝按 0 处理。
 
 你只执行返回的 `target_role`、`session` 和 `stage`：
 

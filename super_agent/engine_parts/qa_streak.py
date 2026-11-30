@@ -25,13 +25,18 @@ from __future__ import annotations
 READINGS = "review_readings"
 
 
-def _ordered(assignment: dict) -> list[str]:
+def _ordered(assignment) -> list[str]:
     """The recorded verdicts, oldest first. Unreadable ids are skipped.
 
     ``review_readings`` is a plain dict in a file a person may edit, so an id
-    that is not a number must not take down the round that is counting.
+    that is not a number must not take down the round that is counting. A
+    record that is **not a dict at all** is the same class of damage and answers
+    the same way (empty), which is what the docstring of every caller promises
+    and what #169 QA P2-3 measured it did not do.
     """
-    table = (assignment or {}).get(READINGS)
+    if not isinstance(assignment, dict):
+        return []
+    table = assignment.get(READINGS)
     if not isinstance(table, dict):
         return []
     rows = []
@@ -77,5 +82,7 @@ def streak_for(index: dict, assignment_id: str) -> int:
     stop work for a state problem, and the arbitration frame is still the
     supervisor's copy of the same fact.
     """
+    if not isinstance(index, dict):
+        return 0
     rec = (index.get("assignments") or {}).get(str(assignment_id or ""))
     return qa_reject_streak(rec) if isinstance(rec, dict) else 0

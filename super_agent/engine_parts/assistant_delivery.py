@@ -21,10 +21,19 @@ Why ``origin_role="engine"`` and not the role that spoke: the comment is the
 trigger, the engine is the sender. The payload names the marker and the key, so a
 reader can tell who wrote what without the routing pretending to be that role.
 
-The dispatch itself lives here rather than on ``Engine`` because it is one frame
-with one rule: #169 may add it, and a change that makes ``engine.py`` longer is a
-change this repository refuses (``worker.md`` §3.1.1). Everything it needs is a
-host that can ``_dispatch`` - no host state is read.
+**Its own ledger, and that is the point (#169 QA P0-1).** The first version wrote
+this frame into ``index["pm_frames"]`` - the table the PM verdict retry reads.
+Its shape was indistinguishable from a PM verdict: ``ok=False`` with an
+``exception`` key made ``_retry_pm_frames`` re-send it as a ``pm_verdict`` frame,
+and ``_settle_frame`` then wrote ``release_frames`` from ``exception=False``,
+under the *same* key a real verdict uses. Measured: the retry emitted
+``kind=pm_verdict`` carrying 交付 text, wrote ``release:thread:9001`` with
+``source="pm"``, and the real PM ``ready`` was swallowed as "this release already
+rang" - the exact loss this issue exists to remove.
+
+So the ledger is ``index["assistant_frames"]`` and the retry pass is its own
+(:func:`candidates`). A shared table plus a discriminator would put two meanings
+behind one field, which is the class of bug above.
 """
 from __future__ import annotations
 
@@ -43,6 +52,10 @@ LONG_LIVED_MARKERS = frozenset({
     "RV", "REVIEWER", "PL", "PLANNER", "AT", "ANALYST",
 })
 
+#: The index table these frames live in. One table, one reader
+#: (:func:`candidates`), one writer (:func:`route`). Never ``pm_frames``.
+TABLE = "assistant_frames"
+
 
 def is_long_lived(marker: str) -> bool:
     """Does this delivery marker name a role whose report only the SR can act on?"""
@@ -51,19 +64,20 @@ def is_long_lived(marker: str) -> bool:
 
 def delivery_text(issue, marker: str, name: str, cid) -> str:
     """The one line the supervisor reads for such a report."""
-    marker = str(marker or "?")
-    name = str(name or "?")
+    marker, name = str(marker or "?"), str(name or "?")
     return f"【交付】#{int(issue)} {marker} 完工（{name}，cid {cid!r}）"
 
 
 def frame_key(thread: str, cid) -> str:
-    """``assistant_delivery:<thread>:<cid>`` - its own namespace in ``pm_frames``.
-
-    One table (the frame ledger the retry pass reads) and its own prefix, the
-    same split ``at:<thread>:<cid>`` uses inside ``release_frames``: a delivery
-    frame must never be read as "this release rang".
-    """
+    """``assistant_delivery:<thread>:<cid>`` - the key inside :data:`TABLE`."""
     return f"assistant_delivery:{thread}:{cid}"
+
+
+def _table(index: dict) -> dict:
+    rows = index.get(TABLE)
+    if not isinstance(rows, dict):
+        rows = index[TABLE] = {}
+    return rows
 
 
 def route(host, index: dict, thread: str, issue: int, comment: dict,
@@ -87,34 +101,24 @@ def route(host, index: dict, thread: str, issue: int, comment: dict,
     key = frame_key(thread, cid)
     base = action_id(key, "bus_inject", str(cid))
     text = delivery_text(issue, marker, name, cid)
-    frames = index.setdefault("pm_frames", {})
-    if not isinstance(frames, dict):
-        frames = index["pm_frames"] = {}
+    frames = _table(index)
     record = frames.get(key)
     record = dict(record) if isinstance(record, dict) else {
         "thread": thread, "comment_id": cid, "at": now}
-    record.update({"issue": int(issue), "kind": "assistant_delivery",
-                   "exception": False, "text": text, "marker": marker,
+    record.update({"issue": int(issue), "text": text, "marker": marker,
                    "name": name, "action_id": base})
     frames[key] = record
     if host.store.action_attempted(base) > 0:
         return {"dispatched": False, "reason": "already attempted",
                 "action_id": base}
-    result = host._dispatch({
-        "kind": "bus_inject", "event": "event.agent.supervisor",
-        "issue": int(issue), "thread": thread, "input_ref": cid,
-        "assignment_id": key, "origin_role": "engine",
-        "target_role": "supervisor",
-        "payload": {"thread": thread, "issue": int(issue),
-                    "review_comment_id": cid, "kind": "assistant_delivery",
-                    "marker": marker, "name": name, "at": now,
-                    "text": text}})
+    result = host._dispatch(action(thread, issue, cid, key, text, marker,
+                                   name, now))
     record["ok"] = bool(result.get("ok")) if result.get("dispatched") else False
     record["refused"] = bool(result.get("refused"))
     host.store.log_event({
         "type": "route.decided", "at": now, "thread": thread,
         "comment_id": cid, "to": "supervisor", "origin": "assistant",
-        "marker": marker,
+        "kind": "assistant_delivery", "marker": marker,
         "dispatched": bool(result.get("dispatched")),
         "refused": bool(result.get("refused")),
         "reason": result.get("reason") or "",
@@ -126,3 +130,48 @@ def route(host, index: dict, thread: str, issue: int, comment: dict,
             f"{result.get('reason') or 'unknown'}",
             issue=issue, to="supervisor", once_key=f"asst:{key}")
     return result
+
+
+def action(thread: str, issue: int, cid, key: str, text: str, marker: str,
+            name: str, now: str) -> dict:
+    """The dispatch record. One builder, so a re-send cannot drift from the first."""
+    return {"kind": "bus_inject", "event": "event.agent.supervisor",
+            "issue": int(issue), "thread": thread, "input_ref": cid,
+            "assignment_id": key, "origin_role": "engine",
+            "target_role": "supervisor",
+            "payload": {"thread": thread, "issue": int(issue),
+                        "review_comment_id": cid, "kind": "assistant_delivery",
+                        "marker": marker, "name": name, "at": now,
+                        "text": text}}
+
+
+def candidates(index: dict, *, attempted) -> list[dict]:
+    """Records a refused or suppressed dispatch never sent, oldest first.
+
+    The same three questions the other retry passes ask, and the same answers:
+    a record that landed is skipped, a **refusal** is a decision (the allowlist
+    said no before the attempt, so no counter exists - re-asking produces the
+    same no), and an attempt that exists is never repeated. Nothing is guessed:
+    a record with no stored text is skipped rather than rebuilt, because the
+    line a person reads must be the line that was decided on.
+    """
+    out = []
+    rows = index.get(TABLE)
+    if not isinstance(rows, dict):
+        return out
+    for key, record in sorted(rows.items()):
+        if not isinstance(record, dict) or record.get("ok"):
+            continue
+        if record.get("refused"):
+            continue
+        text = str(record.get("text") or "")
+        base = str(record.get("action_id") or "")
+        cid = record.get("comment_id")
+        if not text or cid is None or (base and attempted(base) > 0):
+            continue
+        out.append({"key": key, "base": base, "issue": record.get("issue"),
+                    "thread": str(record.get("thread") or ""), "cid": cid,
+                    "text": text,
+                    "marker": str(record.get("marker") or ""),
+                    "name": str(record.get("name") or "")})
+    return out

@@ -506,93 +506,94 @@ class UnmarkedReviewSendsNothing(Base):
                 self.assertIsNone(record, body)
 
 
-class AnUnmarkedVerdictIsLoggedNotQueued(Base):
-    """#169: an unmarked pass is a **log line**, not a person's queue row.
+class AnUnmarkedVerdictIsQueuedForAPerson(Base):
+    """#169 QA P2-1: an unmarked pass must land in a bucket **somebody reads**.
 
-    The old row said "nothing was sent to the supervisor because the marker was
-    missing" - true then, meaningless now: nothing is sent to the supervisor from
-    a QA verdict at all, for any marker. What the marker still decides is the
-    **pass gate**, so the event says that instead, once per verdict, in the
-    ``doctor`` bucket: a marker mistake is a thing to look at, not a decision a
-    person must make.
+    The first version wrote a ``review.unmarked`` event claiming
+    ``consumers: ["doctor"]``, and no doctor check read that type - so the row
+    said "a person should look" and reached no queue. What is still true is that
+    the QA forgot a required field, so the answer is the same ``[user]`` row
+    every other "this could not be sent" uses.
+
+    What is **not** true any more is the old wording: the row no longer claims
+    the marker withheld a supervisor notice - since #169 a QA verdict never goes
+    to the supervisor, whatever the marker says.
     """
 
-    def unmarked_events(self, engine):
-        return [r for r in self.rows_events()
-                if r["type"] == "review.unmarked"]
+    def rows(self, engine):
+        index = self.index(engine)
+        return [e for e in (index["issues"][THREAD].get("needs_person") or [])
+                if str(e.get("reason") or "").startswith(
+                    "route.supervisor_undeliverable")]
 
     def rows_events(self):
         return [json.loads(x) for x in
                 (self.state / "events.jsonl").read_text("utf-8").splitlines()
                 if x.strip()]
 
-    def needs_person_rows(self, engine):
-        index = self.index(engine)
-        return [e for e in (index["issues"][THREAD].get("needs_person") or [])
-                if str(e.get("reason") or "").startswith(
-                    "route.supervisor_undeliverable")]
-
-    def test_an_unmarked_verdict_logs_one_line_and_queues_nothing(self):
+    def test_an_unmarked_verdict_leaves_one_row_for_a_person(self):
         engine = self.engine()
         self.deliver_and_pass(engine, body=PASS_UNMARKED)
-        logged = self.unmarked_events(engine)
+        rows = self.rows(engine)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reason"],
+                         "route.supervisor_undeliverable[user]")
+        self.assertEqual(brief._classify(rows[0]["reason"]),
+                         brief.PRIORITY_USER)
+        self.assertIn("fix_needed", rows[0]["detail"])
+        logged = [r for r in self.rows_events() if r["type"]
+                  == "route.supervisor_undeliverable"]
         self.assertEqual(len(logged), 1)
-        self.assertEqual(logged[0]["consumers"], ["doctor"])
-        self.assertIn("fix_needed", logged[0]["detail"])
-        self.assertEqual(self.needs_person_rows(engine), [],
-                         "a marker mistake is not a decision for a person")
+        self.assertNotIn("[user]", logged[0]["type"])
         # The route itself is unchanged: the PM still hears about it.
         self.assertEqual(len(self.bus.payloads("event.agent.project_pm")), 1)
         self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
 
-    def test_the_line_is_not_written_once_per_round(self):
-        # ``run_once`` re-reads nothing that was already consumed, but this pins
-        # the property rather than the mechanism: rounds must not multiply it.
+    def test_the_row_is_written_once_across_rounds(self):
         engine = self.engine()
         self.deliver_and_pass(engine, body=PASS_UNMARKED)
         for _ in range(3):
             engine.run_once()
-        self.assertEqual(len(self.unmarked_events(engine)), 1,
-                         "one line, not one a round")
+        self.assertEqual(len(self.rows(engine)), 1, "one row, not one a round")
 
-    def test_a_marked_verdict_leaves_no_such_line(self):
+    def test_a_marked_verdict_leaves_no_such_row(self):
         for body in (PASS_BODY,
                      "[QA] 通过（P0=0） <!-- fix_needed: true -->"):
             with self.subTest(body=body):
                 self.fresh()
                 engine = self.engine()
                 self.deliver_and_pass(engine, body=body)
-                self.assertEqual(self.unmarked_events(engine), [], body)
+                self.assertEqual(self.rows(engine), [], body)
 
-    def test_a_reject_leaves_no_such_line(self):
+    def test_a_reject_leaves_no_such_row_even_unmarked(self):
         # The branch is a *pass* branch on purpose: a reject is a verdict whose
         # answer already includes "work is left", so the marker adds nothing.
         engine = self.engine()
         self.deliver_and_pass(engine, body=REJECT_BODY)
-        self.assertEqual(self.unmarked_events(engine), [])
+        self.assertEqual(self.rows(engine), [])
         self.assertEqual(self.bus.payloads("event.agent.supervisor"), [])
         self.assertEqual(len(self.bus.payloads("event.agent.project_pm")), 1)
 
-    def test_a_non_qa_comment_leaves_no_such_line(self):
+    def test_a_non_qa_comment_leaves_no_such_row(self):
         # ``_route_review`` only ever sees a ``[QA]`` verdict; a delivery or a
-        # plain comment must not reach the line through a side effect.
+        # plain comment must not reach the row through a side effect.
         engine = self.engine()
         self.source.add(9001, "[WK:wk-probe-1] done")
         engine.run_once()
-        self.assertEqual(self.unmarked_events(engine), [])
+        self.assertEqual(self.rows(engine), [])
 
-    def test_a_retry_stub_does_not_write_the_line_again(self):
+    def test_a_retry_stub_does_not_write_the_row_again(self):
         """A retry re-enters with ``{"verdict": ...}`` and no marker key.
 
         The stub has to actually reach ``_route_review`` for this to test
         anything. The route record is kept and only the attempt counter is
         cleared, so ``_retry_routes`` really does re-enter; the strict ``is
-        False`` identity test then keeps the line single, while
+        False`` identity test then keeps the row single, while
         ``not review.get(...)`` would write a second one.
         """
         engine = self.engine()
         self.deliver_and_pass(engine, body=PASS_UNMARKED)
-        self.assertEqual(len(self.unmarked_events(engine)), 1)
+        self.assertEqual(len(self.rows(engine)), 1)
 
         engine = self.engine()
         index = self.index(engine)
@@ -606,8 +607,11 @@ class AnUnmarkedVerdictIsLoggedNotQueued(Base):
 
         self.assertEqual(engine._retry_routes(index), 1,
                          "the stub must re-enter _route_review, not skip it")
-        self.assertEqual(len(self.unmarked_events(engine)), 1,
+        logged = [r for r in self.rows_events() if r["type"]
+                  == "route.supervisor_undeliverable"]
+        self.assertEqual(len(logged), 1,
                          "one line per verdict, not one per retry")
+        self.assertEqual(len(self.rows(engine)), 1, "and one row")
 
 
 class TheMarkerIsTheOnlyWayToAnnounce(Base):

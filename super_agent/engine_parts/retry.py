@@ -235,3 +235,25 @@ def undeliverable_event_row(thread: str, comment_id, *, to: str,
     return {"type": "route.supervisor_undeliverable", "at": now,
             "thread": thread, "comment_id": comment_id, "to": to,
             "assignment": assignment, "issue": issue, "detail": detail}
+
+
+def pm_frame_plan(index: dict, key: str, record: dict, *, attempted):
+    """``issue`` resolved for one PM frame candidate, or ``None`` to skip.
+
+    ``pm_frames`` stores the issue at write time; an index written by an older
+    version may not carry it, so the assignment record that names the thread is
+    the fallback. Neither answering means the retry cannot address the frame,
+    and guessing an issue number would ring the wrong thread.
+    """
+    plan = pm_frame_candidate(key, record, attempted=attempted)
+    if plan is None:
+        return None
+    issue = plan["issue"]
+    if issue is None:
+        for rec in (index.get("assignments") or {}).values():
+            if str(rec.get("thread") or "") == plan["thread"]:
+                issue = rec.get("issue")
+                break
+    if issue is None:
+        return None
+    return {**plan, "issue": issue}

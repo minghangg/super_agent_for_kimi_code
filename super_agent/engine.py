@@ -85,7 +85,6 @@ import os
 import re
 import subprocess
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 from . import (at_serve, envelope, flow as flow_mod, github_source, health, issuekey,
@@ -95,6 +94,7 @@ from . import assignments as asg_mod
 from .engine_parts import at_routes as at_routes_mod
 from .engine_parts import claims as walk_claims
 from .engine_parts import assistant_delivery as asst_delivery_mod
+from .engine_parts import release_reminder as release_reminder_mod
 from .engine_parts import fault_report as fault_report_mod
 from .engine_parts import health_flag as health_flag_mod
 from .engine_parts import frame_text as frame_text_mod
@@ -1123,9 +1123,13 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
                     thread, issue, cid, _now())
                 continue
             review = {"verdict": str(route.get("verdict") or "")}
+            # The round number is part of the stored verdict, not of the send:
+            # a re-send must say the same "第 N 次 QA" the first attempt did, or
+            # the PM loses the one number its stop rule depends on (#169 P2-2).
             result = self._route_review(index, thread, int(issue),
                                         {"id": cid, "body": "", "author": ""},
-                                        review, log_unverified=False)
+                                        review, log_unverified=False,
+                                        qa_round=int(route.get("qa_round") or 0))
             if result.get("dispatched"):
                 sent += 1
                 self._supersede_route(index, thread, cid, base)
@@ -2309,50 +2313,35 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         """Re-send PM frames a refused/suppressed dispatch never sent.
 
         Same rule as :meth:`_retry_supervisor_routes`: the snapshot is the
-        decision, an attempt that exists is never repeated, and a record with
-        no snapshot is skipped rather than guessed at.
+        decision, an attempt that exists is never repeated, and a record with no
+        snapshot is skipped rather than guessed at. A successful re-send is a
+        **first** delivery for the release ledger, so it writes it here
+        (:meth:`_settle_frame`), and ``exception`` frames write nothing.
 
-        A successful re-send is a **first** delivery as far as the release
-        ledger is concerned, so it writes the ledger here - the same
-        ``dispatched and ok`` rule as the two inline gates. Leaving it out made
-        the retry path the one place a release could ring twice: the frame went
-        out, the ledger stayed empty, and the next PM verdict rang again. The
-        QA side never had the hole because its retry re-enters
-        :meth:`_route_review`, which writes the ledger itself.
-
-        ``exception`` frames are not releases, so they write nothing - the same
-        distinction the inline path draws.
+        The candidate rules live in :func:`retry.pm_frame_plan`; this loop owns
+        the two side effects (dispatch, ledger) that a retry must not invent.
         """
         sent = 0
         for key, record in sorted((index.get("pm_frames") or {}).items()):
-            plan = retry_mod.pm_frame_candidate(
-                key, record, attempted=self.store.action_attempted)
+            plan = retry_mod.pm_frame_plan(
+                index, key, record, attempted=self.store.action_attempted)
             if plan is None:
-                continue
-            thread, issue = plan["thread"], plan["issue"]
-            if issue is None:
-                for rec in (index.get("assignments") or {}).values():
-                    if str(rec.get("thread") or "") == thread:
-                        issue = rec.get("issue")
-                        break
-            if issue is None:
                 continue
             cid = plan["cid"]
             verdict = {"state": "blocked" if plan["exception"] else "ready",
                        "matched": ""}
             result = self._route_pm_frame(
-                index, thread, int(issue), {"id": cid}, verdict,
+                index, plan["thread"], int(plan["issue"]), {"id": cid}, verdict,
                 exception=plan["exception"], action_key=key,
                 body_text=plan["text"])
-            self._settle_frame(index, thread, issue, cid, result,
+            self._settle_frame(index, plan["thread"], plan["issue"], cid, result,
                                exception=plan["exception"],
                                reason=plan["reason"],
                                verdict={"delivery": plan["delivery"]}, state="",
                                key=key)
-            # Write the outcome back **through the table**. ``_route_pm_frame``
-            # stores a fresh ``dict`` under ``key``, so the loop's ``record``
-            # is a stale reference: setting a field on it writes to a copy and
-            # the next round retries a frame that already landed.
+            # The outcome is read back **through the table**: ``_route_pm_frame``
+            # stores a fresh dict under ``key``, so the loop's ``record`` is a
+            # stale reference and setting a field on it writes to a copy.
             written = index.get("pm_frames") or {}
             current = written.get(key) if isinstance(written, dict) else None
             if isinstance(current, dict):
@@ -2512,73 +2501,15 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
     def _remind_release_timeouts(self, index: dict) -> int:
         """Remind the supervisor once about a thread held too long.
 
-        The scan covers **both** held states: an open Issue turns every
-        ``waiting_release`` into ``close_reconcile`` in the same round, so
-        scanning only the former would watch a set that is empty by design.
-
-        A reminder dispatches, logs, and - when it cannot be delivered - appends
-        ``needs_person``. It never touches ``status``, ``qa_verdict``, the
-        ``close_reconcile`` record or the archive outbox: reconciliation and
-        reminding stay independent.
+        Forwarder: the scan and its three refusals live in
+        :func:`engine_parts.release_reminder.scan`. Both held states are covered
+        there - an open Issue demotes ``waiting_release`` in the same round, so a
+        scan of that state alone watches an empty set.
         """
-        engine_cfg = self.cfg.get("engine") or {}
-        try:
-            timeout = float(engine_cfg.get("release_timeout_s") or 1800)
-        except (TypeError, ValueError):
-            timeout = 1800.0
-        now = datetime.now(timezone.utc)
-        sent = 0
-        for aid, rec in watchdog_mod.held_candidates(
-                index, issue_state=self._issue_state):
-            thread = str(rec.get("thread") or "")
-            issue = rec.get("issue")
-            start = self._release_start(index, thread, rec)
-            due, seconds, problem = watchdog_mod.overdue(start, timeout)
-            if problem:
-                self._note_skipped(
-                    index, aid, thread, rec.get("delivery_comment_id"), problem)
-                continue
-            if not due:
-                continue
-            base = action_id(f"release_timeout:{aid}", "bus_inject", start)
-            if self.store.action_attempted(base) > 0:
-                continue
-            sid = self._supervisor_sid(index)
-            issue = rec.get("issue")
-            if not sid:
-                self._note_undeliverable(
-                    index, thread, rec.get("delivery_comment_id"),
-                    "release timeout with no resolvable supervisor sid",
-                    issue=issue, assignment=aid,
-                    once_key=f"nosid:{aid}:{start}")
-                continue
-            result = self._dispatch({
-                "kind": "bus_inject", "event": "event.agent.supervisor",
-                "issue": issue, "thread": thread, "input_ref": start,
-                "assignment_id": f"release_timeout:{aid}",
-                "origin_role": "engine", "target_role": "supervisor",
-                "payload": {"thread": thread, "issue": issue,
-                            "assignment": aid, "kind": "release_timeout",
-                            "status": str(rec.get("status") or ""),
-                            "started_at": start, "sid": sid, "at": _now(),
-                            "text": f"【超时未关】#{issue} 已滞留 "
-                                    f"{int(seconds)}s"
-                                    f"（起点 {start}）"},
-            })
-            if not result.get("dispatched"):
-                self._note_undeliverable(
-                    index, thread, rec.get("delivery_comment_id"),
-                    f"release timeout dispatch refused: "
-                    f"{result.get('reason') or 'unknown'}", issue=issue,
-                    assignment=aid, once_key=f"timeout:{aid}:{start}")
-                continue
-            sent += 1
-            self.store.log_event({
-                "type": "release_timeout.reminded", "at": _now(),
-                "thread": thread, "assignment": aid, "status":
-                str(rec.get("status") or ""), "started_at": start,
-                "ok": bool(result.get("ok"))})
-        return sent
+        return release_reminder_mod.scan(
+            self, index,
+            timeout=release_reminder_mod.timeout_s(self.cfg.get("engine") or {}),
+            issue_state=self._issue_state, supervisor_sid=self._supervisor_sid)
 
     # --------------------------------------------------------------- dispatch
     def _dispatch(self, action: dict, *, reuse_action_id: str | None = None) -> dict:
@@ -2923,6 +2854,28 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         return asst_delivery_mod.route(
             self, index, thread, issue, comment, delivery, now=_now(),
             action_id=action_id)
+
+    def _retry_assistant_frames(self, index: dict) -> int:
+        """Re-send long-lived-role frames a refused/suppressed dispatch never sent.
+
+        Its own pass over its own table (``assistant_frames``), never
+        ``_retry_pm_frames``: #169 QA P0-1 measured that sharing the PM table let
+        this frame be re-sent as ``kind=pm_verdict`` and write a fake release that
+        swallowed the real one.
+        """
+        sent = 0
+        for plan in asst_delivery_mod.candidates(
+                index, attempted=self.store.action_attempted):
+            result = self._dispatch(asst_delivery_mod.action(
+                plan["thread"], int(plan["issue"] or 0), plan["cid"],
+                plan["key"], plan["text"], plan["marker"], plan["name"], _now()))
+            record = (index.get(asst_delivery_mod.TABLE) or {}).get(plan["key"])
+            if isinstance(record, dict):
+                dispatched = bool(result.get("dispatched"))
+                record["ok"] = bool(result.get("ok")) if dispatched else False
+                if dispatched:
+                    sent += 1
+        return sent
 
     # ------------------------------------------------------------- archive (C7)
     def _archiver(self):
@@ -3696,6 +3649,7 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         self._retry_routes(index)
         self._retry_supervisor_routes(index)
         self._retry_pm_frames(index)
+        self._retry_assistant_frames(index)
         # Archive last: a review that arrived this round is archived this
         # round, and the archived-sid guard applies from the next dispatch on.
         self._archived_cache = None

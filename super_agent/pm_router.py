@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from . import requirements
+from .engine_parts import qa_streak
 
 EVENTS = ("start", "plan_delivered", "plan_qa", "implementation_delivered",
           "implementation_qa", "requirement_changed")
@@ -123,16 +124,23 @@ def main(argv=None) -> int:
     parser.add_argument("--packet", required=True)
     parser.add_argument("--event", required=True, choices=EVENTS)
     parser.add_argument("--verdict", default="", choices=VERDICTS)
-    parser.add_argument("--qa-reject-streak", type=int, default=0,
-                        help="consecutive QA rejects for this assignment; "
-                             ">=2 makes the router stop dispatching (#169)")
+    parser.add_argument("--qa-reject-streak", type=int, default=None,
+                        help="consecutive QA rejects for this assignment; >=2 "
+                             "makes the router stop dispatching (#169). Omitted "
+                             "means: read it from --index")
+    parser.add_argument("--index", default="",
+                        help="the engine's index.json; the streak is read from "
+                             "the packet's assignment (#169 P1)")
     parser.add_argument("--task-output", default="",
                         help="write the exact route task text for comment/dispatch reuse")
     args = parser.parse_args(argv)
     try:
         packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
+        streak = args.qa_reject_streak
+        if streak is None:
+            streak = _streak_from(args.index, packet.get("assignment"))
         route = next_route(packet, args.event, args.verdict,
-                           qa_reject_streak=args.qa_reject_streak)
+                           qa_reject_streak=streak)
         if args.task_output:
             Path(args.task_output).write_text(route["task"] + "\n", encoding="utf-8")
     except (OSError, ValueError, RouteError) as exc:
@@ -140,6 +148,39 @@ def main(argv=None) -> int:
         return 2
     print(json.dumps(route, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
+
+
+def _streak_from(index_path: str, assignment) -> int:
+    """The QA reject streak for ``assignment``, read from the engine's index.
+
+    #169 QA P1: the number used to arrive only as a CLI argument, and nothing in
+    the checkout produced it - so the weak PM had to count ``review_readings`` by
+    hand, which is the "capability with no entry point" the contract refuses. One
+    read-only lookup here makes ``pm.md`` §2 a command the PM can actually run.
+
+    An **unreadable or absent** index answers 0 and says so on stderr: stopping
+    dispatch is the one decision this number drives, and a silent 0 would turn
+    "cannot read the ledger" into "no returns yet". The caller sees the warning
+    and can pass ``--qa-reject-streak`` explicitly.
+
+    A missing assignment id answers 0 as well: no record means no returns are
+    recorded, and refusing to route on a missing record would stop work for a
+    state problem. The engine's arbitration frame is the supervisor's copy.
+    """
+    if not index_path:
+        print("[提示] 未给 --index，按 streak=0 路由；要停手闸门请给索引路径",
+              file=sys.stderr)
+        return 0
+    try:
+        data = json.loads(Path(index_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"[警告] 读不了索引 {index_path}：{exc}；按 streak=0 路由",
+              file=sys.stderr)
+        return 0
+    if not isinstance(data, dict):
+        print(f"[警告] 索引不是对象：{index_path}；按 streak=0 路由", file=sys.stderr)
+        return 0
+    return qa_streak.streak_for(data, str(assignment or ""))
 
 
 if __name__ == "__main__":
