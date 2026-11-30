@@ -80,6 +80,16 @@ worker 的 L0/L1 自述不是独立验收。QA 自己复跑关键路径，并增
    - **反例必须真实执行**：构造一个必然出错的输入，实际跑一次看引擎是失败退出还是静默继续。**只看代码不算**。
    - **不误伤正常控制流**：具名业务分支、有上限的重试、配置声明的缺省、汇报器自保四者不算违规（判据：调用方能否分辨「没有」与「出错」）。
 
+## 3.9 找 cid 用 comments 子命令
+
+复核要引用交付／退回 cid 时，别翻全文（与 `worker.md` §4 同一条）：
+
+```bash
+python -m super_agent.issue_cli comments --role qa --project <项目键> --issue <n>   [--grep 关键词] [--last K] [--full]
+```
+
+项目键从派单短令拿；短令缺项目键 ⇒ 退回派单，不猜。
+
 ## 4. 版本硬门禁
 
 QA 评论必须带 PM packet 的唯一 `requirement_marker`：
