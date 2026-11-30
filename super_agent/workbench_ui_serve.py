@@ -40,6 +40,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from . import workbench_ui_cookie as cookie_mod
 from . import workbench_ui_drain as drain_mod
 from . import workbench_ui_page as page_mod
 from . import workbench_ui_paths as paths_mod
@@ -57,7 +58,7 @@ HOST = "127.0.0.1"
 PORT = 0
 
 #: The cookie that carries the token after the first visit.
-COOKIE = "safkc_wb_ui"
+COOKIE = cookie_mod.COOKIE   # re-exported: callers keep one import
 
 #: The two pattern routes this module owns, and the shape checks that feed them,
 #: both live in :mod:`super_agent.workbench_ui_paths`: each route needs a name
@@ -156,10 +157,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _html(self, code: int, body: str, *, extra: dict | None = None) -> None:
         self._send(code, body, ctype="text/html; charset=utf-8", extra=extra)
 
-    def _json(self, code: int, payload) -> None:
+    def _json(self, code: int, payload, *, extra: dict | None = None) -> None:
         self._send(code, json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True,
                                     default=str),
-                   ctype="application/json; charset=utf-8")
+                   ctype="application/json; charset=utf-8", extra=extra)
 
     # ------------------------------------------------------------- the token
     def _cookie_token(self) -> str:
@@ -171,16 +172,23 @@ class _Handler(BaseHTTPRequestHandler):
         return ""
 
     def _authorised(self, query: str) -> bool:
-        """Cookie first, then ``?t=``; both compared in constant time."""
+        """``?t=`` wins when it is valid; the Cookie is the fallback (#171).
+
+        The engine mints a new token per start while the browser keeps the old
+        cookie, and the token form submits ``GET /?t=<new>`` with that cookie
+        attached. Reading the cookie first made typing the right token useless.
+        A valid ``?t=`` wins outright; the 200 path re-seeds the cookie.
+        """
         want = self.server.token
         if not want:
             return True                       # no token configured: tests only
-        given = self._cookie_token() or (parse_qs(query).get("t") or [""])[0]
-        return secrets.compare_digest(str(given), want)
+        declared = (parse_qs(query).get("t") or [""])[0]
+        if declared and secrets.compare_digest(str(declared), want):
+            return True
+        return secrets.compare_digest(self._cookie_token(), want)
 
     def _cookie_header(self) -> dict:
-        return {"Set-Cookie": f"{COOKIE}={self.server.token}; Path=/; HttpOnly; "
-                              "SameSite=Strict"}
+        return cookie_mod.token_header(self.server.token)
 
     # ------------------------------------------------------------------ verbs
     def do_GET(self):
@@ -192,12 +200,18 @@ class _Handler(BaseHTTPRequestHandler):
             # 401 in the shape the caller asked for: a browser gets the form, a
             # script gets JSON. Answering HTML to ``/api/...`` is what makes a
             # client parse a login page as a result.
+            #
+            # The stale cookie is expired on the way out (#171): a wrong value
+            # that came from a cookie would otherwise be re-sent on the next
+            # visit, so typing the right token could not get anyone in.
+            stale = cookie_mod.clear_header()
             if path.startswith("/api/"):
                 self._json(401, {"error": "token required",
-                                 "detail": "需要本进程的访问令牌 ?t=<token>"})
+                                 "detail": "需要本进程的访问令牌 ?t=<token>"},
+                           extra=stale)
             else:
                 self._html(401, page_mod.render_token_form(
-                    "这个页面需要本进程的访问令牌。"))
+                    "这个页面需要本进程的访问令牌。"), extra=stale)
             return
         row = registry.find("path", path)
         if row is not None:

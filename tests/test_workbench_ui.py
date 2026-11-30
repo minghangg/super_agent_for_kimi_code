@@ -246,6 +246,65 @@ class TestAuth(_Workbench):
         status, _body = self.get(server, "/", token="not-the-token")
         self.assertEqual(status, 401)
 
+    # ---------------------------------------------------------------- #171
+    # A stale cookie used to win over a valid ``?t=``, which locked the person
+    # out: the engine mints a new token per start, the browser keeps the old
+    # cookie, and the token form submits ``GET /?t=<new>`` with that cookie
+    # attached. Three cases pin the order and the 401 side effect.
+
+    def _get_with_headers(self, server, path, *, cookie=None):
+        """(status, body, Set-Cookie list) - the helper above drops headers."""
+        url = f"http://127.0.0.1:{server.server_address[1]}{path}"
+        request = urllib.request.Request(url)
+        if cookie:
+            request.add_header("Cookie", cookie)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return (response.status, response.read().decode("utf-8"),
+                        response.headers.get_all("Set-Cookie") or [])
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8"), exc.headers.get_all("Set-Cookie") or []
+
+    def test_a_valid_token_beats_a_stale_cookie(self):
+        """#171 判据 1: 旧 Cookie ＋ 有效 ?t= ⇒ 200 且种新 Cookie."""
+        server, token = self.serve()
+        status, _body, cookies = self._get_with_headers(
+            server, f"/?t={token}", cookie=f"{workbench_ui_serve.COOKIE}=STALE")
+        self.assertEqual(status, 200)
+        self.assertTrue(
+            any(workbench_ui_serve.COOKIE in value and token in value
+                for value in cookies),
+            f"200 必须种新 Cookie，实际 {cookies}")
+
+    def test_a_stale_cookie_without_a_token_is_still_401(self):
+        """#171 判据 2: 旧 Cookie ＋ 无 ?t= ⇒ 401（行为不变）."""
+        server, _ = self.serve()
+        status, _body, _cookies = self._get_with_headers(
+            server, "/", cookie=f"{workbench_ui_serve.COOKIE}=STALE")
+        self.assertEqual(status, 401)
+
+    def test_a_wrong_token_expires_the_stale_cookie(self):
+        """#171 判据 3: 旧 Cookie ＋ 错误 ?t= ⇒ 401 且清旧 Cookie."""
+        server, _ = self.serve()
+        status, _body, cookies = self._get_with_headers(
+            server, "/?t=not-the-token", cookie=f"{workbench_ui_serve.COOKIE}=STALE")
+        self.assertEqual(status, 401)
+        self.assertTrue(
+            any(workbench_ui_serve.COOKIE in value and "Max-Age=0" in value
+                for value in cookies),
+            f"401 必须清旧 Cookie，实际 {cookies}")
+
+    def test_the_api_path_expires_the_stale_cookie_too(self):
+        """The JSON side of #171: a script gets JSON *and* the clear header."""
+        server, _ = self.serve()
+        status, body, cookies = self._get_with_headers(
+            server, "/api/overview.json?t=not-the-token",
+            cookie=f"{workbench_ui_serve.COOKIE}=STALE")
+        self.assertEqual(status, 401)
+        self.assertNotIn("<html", body)
+        self.assertTrue(any("Max-Age=0" in value for value in cookies),
+                        f"API 401 也要清 Cookie，实际 {cookies}")
+
     def test_the_cookie_is_httponly_and_satisfies_later_requests(self):
         server, token = self.serve()
         request = urllib.request.Request(
