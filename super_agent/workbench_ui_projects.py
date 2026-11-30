@@ -78,11 +78,7 @@ def ledger_path(root, doc: dict, cfg) -> Path | None:
     keeps its ledger there, and a page that only looked under ``data/`` would
     report a running engine's assignments as missing.
     """
-    for directory in workbench_ui_config.runtime_dirs(root, doc, cfg):
-        path = Path(directory) / INDEX_NAME
-        if path.is_file():
-            return path
-    return None
+    return workbench_ui_config.runtime_file(root, doc, cfg, INDEX_NAME)
 
 
 def ledger(root, doc: dict, cfg) -> dict:

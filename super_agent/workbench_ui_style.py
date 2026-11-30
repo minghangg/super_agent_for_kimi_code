@@ -165,6 +165,21 @@ section.error h2 { margin: 0 0 var(--ui-space-2); font-size: 14px; color: var(--
 section.error ul { margin: 0; padding-left: var(--ui-space-5); }
 section.error p { margin: var(--ui-space-2) 0 0; color: var(--ui-ink); }
 td.none { color: var(--ui-muted); font-style: italic; }
+/* Verdict colour per block (#150 C1–C4). The word inside the heading is the
+   primary carrier; these classes only reinforce it. `--ok` is deliberately the
+   ordinary ink: a healthy engine must not look like an alert. */
+section.block { margin: var(--ui-space-4) 0; padding: var(--ui-space-3) var(--ui-space-4); border: 1px solid var(--ui-rule); border-left-width: 4px; border-radius: var(--ui-radius); background: var(--ui-surface); }
+section.block h2 { margin: 0 0 var(--ui-space-2); }
+section.block.state--ok    { border-left-color: var(--ui-rule); }
+section.block.state--warn  { border-left-color: var(--ui-warn); }
+section.block.state--warn h2  { color: var(--ui-warn); }
+section.block.state--bad   { border: 2px solid var(--ui-bad); border-left-width: 6px; }
+section.block.state--bad h2   { color: var(--ui-bad); }
+/* 「未读到」 is red, not grey: an unreadable file leaves the block saying
+   nothing, and a muted note is how a page teaches a reader to scroll past it. */
+section.block.state--unknown { border: 2px solid var(--ui-bad); border-left-width: 6px; }
+section.block.state--unknown h2 { color: var(--ui-bad); }
+.state { font-weight: 400; font-size: 13px; }
 .hint, .empty { color: var(--ui-muted); font-size: 13px; }
 .empty { padding: var(--ui-space-3); border: 1px dashed var(--ui-rule); border-radius: var(--ui-radius); }
 form.token {

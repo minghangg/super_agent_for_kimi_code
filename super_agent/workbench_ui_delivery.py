@@ -66,11 +66,14 @@ def thresholds() -> int:
 
 
 def _first(root, doc, cfg, name: str) -> Path | None:
-    for directory in workbench_ui_config.runtime_dirs(root, doc, cfg):
-        path = Path(directory) / name
-        if path.is_file():
-            return path
-    return None
+    """One implementation, in :func:`workbench_ui_config.runtime_file`.
+
+    Kept as a local name because this module's own callers read ``_first`` at
+    three sites; the candidate order it used to spell again is the health
+    snapshot's and the ledger's, and three copies of it is three chances to
+    change one.
+    """
+    return workbench_ui_config.runtime_file(root, doc, cfg, name)
 
 
 def state_path(root, doc, cfg) -> Path | None:

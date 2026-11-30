@@ -174,6 +174,10 @@ def engine(root: Path, doc: dict, cfg: Path, doc_problem: str) -> dict:
         "code_commit": snap.get("code_commit") or "",
         "worktree_dirty": snap.get("worktree_dirty"),
         "started_at": timefmt.local(snap.get("started_at")),
+        # ``started_at`` above is for printing; the raw instant is what a
+        # comparison needs. #150 C1 asks 「配置比进程新吗」, which cannot be
+        # answered from a ``%m-%d %H:%M`` string without guessing the year.
+        "started_at_utc": str(snap.get("started_at") or ""),
         "last_loop_at": timefmt.local(snap.get("last_loop_at")),
         "last_loop_age_s": age,
         "heartbeat_fresh": fresh,
@@ -184,15 +188,12 @@ def engine(root: Path, doc: dict, cfg: Path, doc_problem: str) -> dict:
 def _health_path(root: Path, doc: dict, cfg: Path) -> Path | None:
     """The first candidate that holds a snapshot; ``None`` when none does.
 
-    The candidate order lives in :func:`workbench_ui_config.runtime_dirs`, which
-    the assignment ledger reads too: two spellings of "where does runtime live"
-    is how a page and a table end up describing different deployments.
+    One implementation lives in :func:`workbench_ui_config.runtime_file`, which
+    the assignment ledger and the delivery alert read through too: two spellings
+    of "where does runtime live" is how a page and a table end up describing
+    different deployments.
     """
-    for directory in workbench_ui_config.runtime_dirs(root, doc, cfg):
-        path = directory / "health.json"
-        if path.is_file():
-            return path
-    return None
+    return workbench_ui_config.runtime_file(root, doc, cfg, "health.json")
 
 
 def _age_s(stamp) -> float | None:

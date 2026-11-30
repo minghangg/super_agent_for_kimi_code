@@ -38,12 +38,18 @@ ROOT = Path(__file__).resolve().parent.parent
 #: The route list ``serve.py`` published before the registry existed (#150 正文
 #: 「批 1 验收判据 2」: 逐项相同, 只多不少). Written out rather than recomputed,
 #: because a recomputed expectation would agree with any mistake.
+#:
+#: ``/health`` and ``/api/health.json`` were appended in 批 2. That edit is the
+#: point of the criterion, not an exemption from it: the list may only **grow by
+#: a row that 批 2 registered**, never lose a path, and a path that disappears is
+#: still red. A subset comparison would have accepted exactly the regression this
+#: case exists to catch.
 PUBLISHED_BEFORE = (
     "/", "/deployment", "/projects", "/projects/<项目短名>", "/config",
-    "/backups",
+    "/backups", "/health",
     "/api/inspect.json", "/api/overview.json", "/api/home.json",
     "/api/config.json",
-    "/api/backups.json", "/api/projects.json",
+    "/api/backups.json", "/api/projects.json", "/api/health.json",
     "/api/backups/<包名>/verify.json",
 )
 

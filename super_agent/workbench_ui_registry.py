@@ -51,6 +51,9 @@ ENTRIES = (
           "workbench_ui_view:config_table", "workbench_ui_page:render_config"),
     Entry("/backups", "backups", "备份／归档", "/api/backups.json",
           "workbench_ui_view:backups", "workbench_ui_page:render_backups"),
+    Entry("/health", "health", "健康", "/api/health.json",
+          "workbench_ui_health:health_view",
+          "workbench_ui_health_page:render_health"),
 )
 
 

@@ -86,6 +86,37 @@ def runtime_dirs(root, doc: dict, cfg) -> list[Path]:
     return dirs
 
 
+def runtime_dir(root, doc: dict, cfg, name: str) -> Path | None:
+    """The first existing ``<runtime root>/<name>`` directory, else ``None``.
+
+    ``name`` may contain a separator (``"heartbeat"`` does not; a nested one
+    would). Only *directories*: a file of the same name is not the directory a
+    reader asked for, and answering it would make ``runtime_file`` look inside a
+    file.
+    """
+    for directory in runtime_dirs(root, doc, cfg):
+        path = Path(directory) / name
+        if path.is_dir():
+            return path
+    return None
+
+
+def runtime_file(root, doc: dict, cfg, name: str) -> Path | None:
+    """The first existing ``<runtime root>/<name>`` file, else ``None``.
+
+    One implementation for the four readers that phrase the same question —
+    the health snapshot, the assignment ledger, the delivery alert and the
+    ``/health`` page. It used to be three (``_health_path``, ``_first``,
+    ``ledger_path``), each with its own idea of which candidate count and in
+    which order; they agreed only because nobody had changed one yet.
+    """
+    for directory in runtime_dirs(root, doc, cfg):
+        path = Path(directory) / name
+        if path.is_file():
+            return path
+    return None
+
+
 def config_table(insp: dict) -> dict:
     """The redacted configuration view: declared paths, projects, model table."""
     if not insp.get("ok"):
