@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import html
 
+from . import workbench_ui_query as query_mod
 from .workbench_ui_page import kv, page, table, warnings
 
 #: The stage columns of A3, in the order :data:`workbench_ui_projects.STAGES`
@@ -72,12 +73,18 @@ def render_projects(view: dict) -> str:
             [(f"{view['unattributed']} 条 assignment 的 thread "
               "不指向任何已列项目（未计入上表）")], level="未归属"))
     body.append("<h2>点进项目</h2>")
-    links = "".join(
-        f'<li><a href="/projects/{html.escape(row["name"])}">'
-        f'{html.escape(row["name"])}</a> — {html.escape(row["repo"])}</li>'
-        for row in view["projects"])
-    body.append(f"<ul>{links}</ul>" if links else '<p class="empty">没有项目可点</p>')
+    body.append(_project_links(view["projects"]))
     return page(title, "".join(body), here="projects")
+
+
+def _project_links(rows: list[dict]) -> str:
+    """One link per project; the list is empty only when the allowlist is."""
+    items = []
+    for row in rows:
+        href = html.escape(query_mod.project_href(row["name"]))
+        items.append(f'<li><a href="{href}">{html.escape(row["name"])}</a>'
+                     f' — {html.escape(row["repo"])}</li>')
+    return f"<ul>{''.join(items)}</ul>" if items else '<p class="empty">没有项目可点</p>'
 
 
 def _summary_cells(row: dict) -> list[str]:
@@ -166,15 +173,39 @@ FOLD_LIMIT = 20
 
 
 def _assignment_table(rows: list[dict], *, caption: str) -> str:
+    """One assignment per row, with its thread linking into the timeline (#152).
+
+    The thread is the link because that is the entry point the issue asks for
+    (「时间线从项目视图点进去」): a reader who sees a stuck row wants its history,
+    and the encoded href is what makes the ``#`` survive the trip
+    (:func:`workbench_ui_query.timeline_href`).
+    """
     cells = [[html.escape(rec["id"]), html.escape(rec["role"]),
               html.escape(rec["status"]),
               f'<code>{html.escape(rec["session_key"])}</code>'
               if rec["session_key"] else '<span class="none">未绑定会话</span>',
-              html.escape(rec["thread"]),
+              _thread_cell(rec["thread"]),
               html.escape(_local(rec["updated_at"]))]
              for rec in rows]
     return table(["assignment", "role", "状态", "session_key", "thread", "更新"],
                   cells, caption=caption, empty="无记录")
+
+
+def _thread_cell(thread: str) -> str:
+    """The thread, linked to its timeline; plain text when it names no thread.
+
+    A record whose ``thread`` is empty (or a legacy bare number) gets no link: a
+    link that resolves to 「既不是单号」 is worse than no link, which is the P0 the
+    QA return measured on every one of these.
+    """
+    from . import issuekey
+    from . import workbench_ui_query as query_mod
+
+    text = html.escape(thread)
+    _, number = issuekey.split_key(thread)
+    if number is None:
+        return text
+    return f'<a href="{html.escape(query_mod.timeline_href(thread))}">{text}</a>'
 
 
 def _local(stamp: str) -> str:

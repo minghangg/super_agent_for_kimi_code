@@ -96,7 +96,18 @@ def axes(query: str) -> list[str]:
 
 def index_matches(index_doc: dict, query: str, which: list[str]
                   ) -> tuple[list[dict], dict]:
-    """Matches inside ``index.json``; one row per record that matched."""
+    """Matches inside ``index.json``, at any depth.
+
+    Recursive through :func:`workbench_index.walk`, because a comment id lives in
+    three shapes and the shallow read missed 22% of them:
+
+    * a record's own field (``routes[*].comment_id``);
+    * a list inside a record (``issues[…].needs_person[].comment_id``);
+    * the key of a table (``needs_person_resolved``'s ``<thread>|<cid>``).
+
+    A nested dict carries no thread of its own, so it inherits the nearest
+    ancestor's — which is how a cid finds the issue it belongs to.
+    """
     if not index_doc["ok"]:
         return [], {"name": "index", "label": index_doc["path"] or "index.json",
                     "ok": False, "scanned": 0, "problem": index_doc["problem"]}
@@ -104,54 +115,112 @@ def index_matches(index_doc: dict, query: str, which: list[str]
     repo, number = issuekey.split_key(query)
     rows: list[dict] = []
     scanned = 0
-    for name in _tables(raw):
-        table, _problem = index_mod.table(raw, name)
-        for key, rec in sorted((table or {}).items()):
-            if not isinstance(rec, dict):
-                continue
-            scanned += 1
-            hit = _record_hit(name, str(key), rec, query, repo, number, which)
-            if hit:
-                rows.append(hit)
+    cids = 0
+    for node in index_mod.walk(raw):
+        scanned += 1
+        if number is not None:
+            cids += sum(1 for value in _cid_candidates(node)
+                        if _int_or_none(value) is not None)
+        hit = _record_hit(node, query, repo, number, which)
+        if hit:
+            rows.append(hit)
+    rows = _collapse(rows)
     return rows, {"name": "index", "label": index_doc["path"], "ok": True,
-                  "scanned": scanned, "problem": ""}
+                  "scanned": scanned, "cids": cids, "problem": ""}
 
 
-def _cid_candidates(rec: dict) -> list:
-    """Every comment id one record carries: the named fields and the list."""
+def _collapse(rows: list[dict]) -> list[dict]:
+    """One row per (thread, table) for an issue hit; cid hits stay as they are.
+
+    Searching ``81`` matched 52 records — four assignments, thirteen routes and
+    every frame — so a raw list answers 「这张单在哪」 with a wall of its own
+    rows. The question is which issues carry the number, so the issue axis
+    collapses to one row per thread that also names the tables it appeared in.
+    A cid or session hit is a specific place and keeps its own row.
+    """
+    out: list[dict] = []
+    by_thread: dict[str, dict] = {}
+    for row in rows:
+        if row["axes"] == ["issue"] and row["thread"]:
+            kept = by_thread.get(row["thread"])
+            if kept is None:
+                kept = dict(row, tables=[row["table"]], newest=_epoch(row["at"]))
+                by_thread[row["thread"]] = kept
+                out.append(kept)
+                continue
+            if row["table"] not in kept["tables"]:
+                kept["tables"].append(row["table"])
+            moment = _epoch(row["at"])
+            if moment > kept["newest"]:
+                kept["at"], kept["at_local"] = row["at"], row["at_local"]
+                kept["newest"] = moment
+            continue
+        out.append(dict(row, tables=[row["table"]]))
+    return out
+
+
+def _epoch(stamp) -> float:
+    """Sortable instant; a stamp that will not parse sorts before every other."""
+    moment = timefmt.instant(stamp)
+    return moment.timestamp() if moment else float("-inf")
+
+
+def _cid_candidates(node) -> list:
+    """Every comment id one node carries: its fields, its list, and its key.
+
+    ``delivery_cids`` is a list of ids; the record's key carries one too when it
+    has the engine's ``<thread>|<cid>`` shape. ``last_comment_id`` lives only on
+    ``issues`` rows, which is where 41 of the 152 unreachable ids were.
+    """
+    rec = node.rec
     values = [rec.get(field) for field in CID_FIELDS]
-    return values + list(rec.get("delivery_cids") or [])
+    values.append(rec.get("last_comment_id"))
+    values.append(index_mod.key_comment_id(node.key))
+    values.extend(list(rec.get("delivery_cids") or []))
+    return values
 
 
-def _tables(raw: dict) -> list[str]:
-    """Every table in the document, so a new one is searched without an edit."""
-    return [name for name, value in sorted(raw.items()) if isinstance(value, dict)]
+def _record_hit(node, query: str, repo: str, number: int | None,
+                which: list[str]) -> dict | None:
+    """``None``, or one match row saying which axes it hit on.
 
-
-def _record_hit(name: str, key: str, rec: dict, query: str, repo: str,
-                number: int | None, which: list[str]) -> dict | None:
-    """``None``, or one match row saying which axes it hit on."""
-    thread = str(rec.get("thread") or key)
+    An ``issue`` hit needs a node that **names** the issue: its own ``thread``
+    field, a top-level table keyed by the thread, or an ``issue`` number field on
+    such a node. Without that floor the nested entries of an issue
+    (``needs_person[3]``) would each report 「这张单」 again, turning one match
+    into a page of them. A ``cid`` hit has no such restriction — reading nested
+    records is the whole point.
+    """
     hit_axes = []
-    if "issue" in which and number is not None:
-        on_thread = (issuekey.split_key(thread)[1] == number
-                     or _int_or_none(rec.get("issue")) == number)
-        if on_thread:
-            hit_axes.append("issue")
-        elif repo and issuekey.split_key(thread)[0] != repo:
-            return None
+    if "issue" in which and number is not None and _names_issue(node, number, repo):
+        hit_axes.append("issue")
     if ("cid" in which and number is not None
-            and any(_int_or_none(item) == number for item in _cid_candidates(rec))):
+            and any(_int_or_none(item) == number for item in _cid_candidates(node))):
         hit_axes.append("cid")
-    if "session" in which and query and query in str(rec.get("session_key") or ""):
+    if ("session" in which and query
+            and query in str(node.rec.get("session_key") or "")):
         hit_axes.append("session")
     if not hit_axes:
         return None
-    return {"where": "index", "table": name, "thread": thread,
-            "at": str(rec.get("at") or rec.get("updated_at") or ""),
-            "at_local": timefmt.local(rec.get("at") or rec.get("updated_at")),
-            "cid": _int_or_none(rec.get("comment_id")),
-            "axes": hit_axes, "key": key, "excerpt": _excerpt(name, rec)}
+    at = node.rec.get("at") or node.rec.get("updated_at") or node.rec.get("t") or ""
+    return {"where": "index", "table": node.table, "thread": node.thread,
+            "at": str(at), "at_local": timefmt.local(at),
+            "cid": _int_or_none(node.rec.get("comment_id")
+                                or index_mod.key_comment_id(node.key)),
+            "axes": hit_axes, "key": node.path, "path": node.path,
+            "excerpt": _excerpt(node.table, node.rec)}
+
+
+def _names_issue(node, number: int, repo: str) -> bool:
+    """Whether this node is *about* issue ``number`` rather than inside one."""
+    named = node.own_thread or (node.path.count("/") == 1 and
+                                index_mod.thread_of(node.key))
+    if not named:
+        return _int_or_none(node.rec.get("issue")) == number and bool(node.own_thread)
+    key_repo, key_number = issuekey.split_key(named)
+    if repo and key_repo != repo:
+        return False
+    return key_number == number
 
 
 def ledger_matches(root: Path, doc: dict, cfg, query: str, which: list[str]
@@ -198,14 +267,14 @@ def _skipped(problems: list[dict]) -> str:
 
 def _excerpt(name: str, rec: dict) -> str:
     """A short reading of the record, from the fields that mean something."""
-    if name == "routes":
+    if name == "routes" or name == "supervisor_routes":
         pieces = [f"verdict={rec.get('verdict') or '?'}"]
         if rec.get("refused"):
             pieces.append("被拒")
         if rec.get("ok") is False:
             pieces.append("未送出")
         return "，".join(pieces)
-    for field in ("text", "detail", "status", "verdict", "kind", "note"):
+    for field in ("reason", "text", "detail", "status", "verdict", "kind", "note"):
         value = str(rec.get(field) or "")
         if value:
             return value[:160]

@@ -214,12 +214,18 @@ def frame_events(name: str, table: dict, thread: str) -> list[dict]:
 
 
 def _kind_of(name: str, rec: dict) -> tuple[str, str]:
-    """``(kind, reading)`` — what this record did, in the page's vocabulary."""
+    """``(kind, reading)`` — what this record did, in the page's vocabulary.
+
+    A4 asks for 「结果（ok／refused／verdict）」 on every row, so each branch reads
+    the outcome fields its table actually has. ``pm_frames`` carries
+    ``refused``/``ok``/``undeliverable`` and **not** ``verdict``: reading only
+    ``exception`` here drew 66 of the live table's 174 refused frames as ordinary
+    deliveries (QA 7289855004 P1-1).
+    """
     if name == "routes":
         verdict = str(rec.get("verdict") or "")
         reading = f"verdict={verdict or '?'}" if verdict else "无 verdict"
-        if rec.get("refused"):
-            reading += "，被拒"
+        reading += _outcome(rec)
         if rec.get("permanent"):
             reading += "，已标永久"
         return "route", reading
@@ -228,10 +234,33 @@ def _kind_of(name: str, rec: dict) -> tuple[str, str]:
         reading = "例外帧" if rec.get("exception") else "结论帧"
         if rec.get("undeliverable"):
             reading += "，投不出"
-        return kind, reading
+        return kind, reading + _outcome(rec)
     if str(rec.get("source") or "") == "at" or str(rec.get("kind") or "") == "at_question":
-        return "at_question", "AT 问卷帧"
-    return "release", "QA 结论已投递"
+        return "at_question", "AT 问卷帧" + _outcome(rec, on_write=True)
+    return "release", "QA 结论" + _outcome(rec, on_write=True)
+
+
+def _outcome(rec: dict, *, on_write: bool = False) -> str:
+    """``，被拒`` / ``，未送出`` / ``，已投递`` from the outcome fields.
+
+    One implementation for the four tables, because the wording is the answer to
+    「这一帧送到了吗」 and four spellings would let a reader compare apples to
+    oranges between rows.
+
+    ``on_write`` is for the two tables that record **only** a frame that landed
+    (``release_frames``/``at_frames`` are written after the dispatch succeeds —
+    see ``Engine._mark_release``): they carry no ``ok`` field at all, and reading
+    that absence as 「结果未记录」 would throw away the one fact their existence
+    already states. Any other record that carries none of the three fields says
+    so rather than borrowing a neighbour's verdict.
+    """
+    if rec.get("refused"):
+        return "，被拒"
+    if rec.get("ok") is True:
+        return "，已投递"
+    if rec.get("ok") is False:
+        return "，未送出"
+    return "，已投递（帧只在投递成功后写入）" if on_write else "，结果未记录"
 
 
 def _reconcile_events(thread: str, rec: dict) -> list[dict]:

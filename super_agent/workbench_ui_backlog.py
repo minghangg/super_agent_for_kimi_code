@@ -38,9 +38,12 @@ from . import workbench_index as index_mod
 #: which still leaves a route or an ``updated_at`` behind every round it runs.
 IDLE_STALL_S = 24 * 3600
 
-#: The forums that stamp a thread. ``close_reconcile`` is keyed by the thread
-#: itself rather than carrying a ``thread`` field, which is why it is read apart.
-WITNESS_TABLES = ("routes", "pm_frames", "release_frames")
+#: Tables whose records stamp a thread and therefore witness activity. Every one
+#: of them carries ``thread`` except ``close_reconcile``, which is keyed by the
+#: thread itself; ``assignments`` is read apart because the question there is
+#: 「这一条更新过没有」 rather than 「这条单更新过没有」.
+WITNESS_TABLES = ("routes", "pm_frames", "release_frames", "supervisor_routes",
+                  "at_frames", "pm_verdicts", "at_verdicts")
 
 
 def backlog(insp: dict, *, now: datetime | None = None) -> dict:
@@ -95,26 +98,56 @@ def backlog(insp: dict, *, now: datetime | None = None) -> dict:
 
 
 def witnesses_of(raw: dict) -> dict[str, list[dict]]:
-    """``thread -> [{at, source}]`` from every table that stamps a thread."""
+    """``thread -> [{at, source}]`` from every witness in the document.
+
+    Three routes in, because three shapes exist and each was missed by a reader
+    that only looked at one:
+
+    * a table whose records carry ``thread`` (routes, frames, verdicts, …);
+    * ``close_reconcile``, keyed by the thread, stamping ``checked_at``;
+    * **every other assignment on the same thread** — the QA return's P1-2: an
+      issue that changed worker keeps an old ``cancelled`` row and a new one, so
+      judging one row by its own ``updated_at`` reported 28 of 62 live
+      assignments as stalled while the engine was routing that thread daily.
+
+    ``needs_person_resolved`` is deliberately **not** a witness: it is keyed
+    ``<thread>|<cid>`` and records a *resolution by a person*, which says the
+    opposite of activity — a thread whose entries have all been resolved is one
+    nobody is working on.
+    """
     out: dict[str, list[dict]] = {}
     for name in WITNESS_TABLES:
         table, _problem = index_mod.table(raw, name)
         for rec in index_mod.records(table or {}):
-            thread = str(rec.get("thread") or "")
+            thread = index_mod.thread_of(rec.get("thread"))
             if thread:
                 out.setdefault(thread, []).append(
                     {"at": str(rec.get("at") or ""), "source": name})
     table, _problem = index_mod.table(raw, "close_reconcile")
     for key, rec in sorted((table or {}).items()):
         if isinstance(rec, dict) and rec.get("checked_at"):
-            out.setdefault(key, []).append(
-                {"at": str(rec.get("checked_at")), "source": "close_reconcile"})
+            thread = index_mod.thread_of(key)
+            if thread:
+                out.setdefault(thread, []).append(
+                    {"at": str(rec["checked_at"]), "source": "close_reconcile"})
+    table, _problem = index_mod.table(raw, "assignments")
+    for rec in index_mod.records(table or {}):
+        thread = index_mod.thread_of(rec.get("thread"))
+        if thread:
+            out.setdefault(thread, []).append(
+                {"at": str(rec.get("updated_at") or ""),
+                 "source": "assignments"})
     return out
 
 
 def row(rec: dict, witnesses: dict, now: datetime) -> dict:
-    """One assignment, with its newest witness and how long it has been quiet."""
-    thread = str(rec.get("thread") or "")
+    """One assignment, with its newest witness and how long it has been quiet.
+
+    ``last_activity_source`` names **which** witness won, so a reader can tell
+    「这条 assignment 自己更新过」 from 「同一张单上有别的活动」. The second case is
+    the one that stops a re-worker thread from reading as stalled.
+    """
+    thread = index_mod.thread_of(rec.get("thread"))
     candidates = [{"at": str(rec.get("updated_at") or ""), "source": "updated_at"}]
     candidates.extend(witnesses.get(thread) or [])
     best, best_at = "", None

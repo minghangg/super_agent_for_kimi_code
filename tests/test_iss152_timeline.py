@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import unittest
 import urllib.error
@@ -578,6 +579,239 @@ class TestPageRules(_Bench):
         page = self.page("81")
         self.assertIn('method="get"', page)
         self.assertNotIn('name="t"', page)
+
+
+class TestReturnedP0Links(_Bench):
+    """QA 7289855004 P0-1: an internal link must survive the ``#``.
+
+    ``#`` is the fragment delimiter, so ``?issue=owner/repo#81`` arrives as
+    ``?issue=owner/repo`` plus a fragment the server never sees. Measured on the
+    live ledger: 3 of 3 thread links on ``/search`` landed on 「既不是单号」.
+    """
+
+    def test_the_switch_link_encodes_the_hash(self):
+        from urllib.parse import urlsplit
+
+        from super_agent import workbench_ui_query as query_mod
+        from super_agent.workbench_ui_timeline import target
+        from super_agent.workbench_ui_timeline_page import _issue_switch
+
+        html = _issue_switch({"threads": ["o/r#81", "o/s#81"]})
+        href = html.split('href="', 1)[1].split('"', 1)[0]
+        parts = urlsplit(href)
+        self.assertEqual(parts.fragment, "", "片段非空 ⇒ 浏览器把单号丢了")
+        self.assertEqual(parts.path, "/timeline")
+        self.assertEqual(target(query_mod.value(parts.query, "issue")),
+                         {"issue": 81, "thread": "o/r#81", "problem": ""})
+
+    def test_every_thread_link_in_the_three_pages_encodes_the_hash(self):
+        """The whole surface, not the one call site the report happened to cite."""
+        server, token = self.serve()
+        for path in ("/timeline?issue=81", "/search?q=81", "/projects/demo"):
+            status, body = self.get(server, path, token=token)
+            self.assertEqual(status, 200, path)
+            # Only the links that carry a thread: the skip link is ``#content``
+            # by design, and the nav carries no query at all.
+            for href in re.findall(r'href="([^"]*issue=[^"]*)"', body):
+                self.assertNotIn("#", href, f"{path} 的 href 里出现裸 #：{href}")
+
+    def test_a_thread_link_is_followable(self):
+        """Follow it: the page it lands on is the timeline, not a refusal."""
+        server, token = self.serve()
+        status, body = self.get(server, "/search?q=81", token=token)
+        href = next(item for item in re.findall(r'href="([^"]*issue=[^"]*)"', body))
+        status, landed = self.get(server, href, token=token)
+        self.assertEqual(status, 200)
+        self.assertIn("owner/demo#81", landed)
+        self.assertNotIn("既不是单号", landed)
+
+    def test_the_project_detail_links_its_threads(self):
+        """P2: 「时间线从项目视图点进去」 — the ````#`` encoded, one per row."""
+        server, token = self.serve()
+        status, body = self.get(server, "/projects/demo", token=token)
+        self.assertEqual(status, 200)
+        self.assertIn("issue=owner%2Fdemo%2381", body)
+
+
+class TestReturnedP0SearchDepth(_Bench):
+    """QA 7289855004 P0-2: 152 of 678 local cids were unreachable.
+
+    The ids live in three shapes — a record's field, a list inside a record
+    (``issues[…].needs_person[]``), and a table key (``<thread>|<cid>``) — and a
+    reader that only looked at top-level fields found none of the last two.
+    """
+
+    def nested(self) -> dict:
+        index = json.loads(json.dumps(INDEX))
+        index["issues"] = {THREAD: {
+            "last_comment_id": 5100,
+            "needs_person": [{"at": "2026-11-20T02:00:00+00:00",
+                              "comment_id": 5200,
+                              "reason": "[user] 拍板"}],
+        }}
+        index["needs_person_resolved"] = {
+            f"{THREAD}|5300": {"at": "2026-11-20T03:00:00+00:00",
+                               "by": "operator", "state": "resolved"}}
+        self.write_index(index)
+        return index
+
+    def test_a_comment_id_inside_a_list_is_found(self):
+        self.nested()
+        view = workbench_ui_search.search(self.inspection(), "5200")
+        self.assertEqual(view["counts"]["cid"], 1)
+        self.assertEqual(view["matches"][0]["thread"], THREAD,
+                         "嵌套记录要继承所在单的 thread")
+        self.assertIn("needs_person", view["matches"][0]["path"])
+
+    def test_a_last_comment_id_is_found(self):
+        self.nested()
+        view = workbench_ui_search.search(self.inspection(), "5100")
+        self.assertEqual(view["counts"]["cid"], 1)
+        self.assertEqual(view["matches"][0]["table"], "issues")
+
+    def test_a_comment_id_in_a_table_key_is_found(self):
+        self.nested()
+        view = workbench_ui_search.search(self.inspection(), "5300")
+        self.assertEqual(view["counts"]["cid"], 1)
+        self.assertEqual(view["matches"][0]["thread"], THREAD)
+
+    def test_the_scout_comment_id_of_the_live_ledger_is_reachable(self):
+        """The exact id #152 had to cite: ``7252925671`` (scout report)."""
+        self.nested()
+        view = workbench_ui_search.search(self.inspection(), "7252925671")
+        self.assertEqual(view["counts"]["cid"], 0, "本测试仓里没有这个 cid")
+        view = workbench_ui_search.search(self.inspection(), "5200")
+        self.assertEqual(view["counts"], {"issue": 0, "cid": 1})
+
+    def test_every_cid_in_the_ledger_is_reachable_by_search(self):
+        """Collect every int under a cid-shaped key, then search each one."""
+        index = self.nested()
+        index["assignments"]["asg_81_worker_1"]["delivery_cids"] = [5400, 5401]
+        self.write_index(index)
+        wanted = [5100, 5200, 5300, 5400, 5401]
+        for cid in wanted:
+            view = workbench_ui_search.search(self.inspection(), str(cid))
+            self.assertGreaterEqual(view["counts"]["cid"], 1, f"cid {cid} 搜不到")
+
+    def test_an_issue_search_reports_one_row_per_issue(self):
+        """Four assignments + routes + frames are one answer, not twelve."""
+        view = workbench_ui_search.search(self.inspection(), "81")
+        self.assertEqual(len(view["matches"]), 1)
+        self.assertEqual(view["matches"][0]["thread"], THREAD)
+        self.assertIn("assignments", view["matches"][0]["tables"])
+        self.assertIn("routes", view["matches"][0]["tables"])
+
+    def test_the_scan_count_is_reported_and_covers_nested_records(self):
+        self.nested()
+        view = workbench_ui_search.search(self.inspection(), "5200")
+        source = next(item for item in view["sources"] if item["name"] == "index")
+        self.assertGreater(source["scanned"], 0)
+        self.assertGreater(source["cids"], 0, "要报扫到多少个 cid，否则 0 命中说不清")
+
+
+class TestReturnedP1Frames(_Bench):
+    """QA 7289855004 P1-1: 66 of 174 live PM frames are ``refused``."""
+
+    def frames(self, **fields) -> str:
+        index = json.loads(json.dumps(INDEX))
+        index["pm_frames"]["pm:owner/demo#81:1004"].update(fields)
+        self.write_index(index)
+        return self.page("81")
+
+    def test_a_refused_frame_says_it_was_refused(self):
+        self.assertIn("结论帧，被拒", self.frames(refused=True, ok=False))
+
+    def test_a_delivered_frame_says_it_was_delivered(self):
+        self.assertIn("结论帧，已投递", self.frames(refused=False, ok=True))
+
+    def test_a_frame_that_was_never_sent_says_so(self):
+        self.assertIn("结论帧，未送出", self.frames(refused=False, ok=False))
+
+    def test_a_record_with_no_outcome_field_is_not_called_delivered(self):
+        index = json.loads(json.dumps(INDEX))
+        for key in ("ok", "refused"):
+            index["pm_frames"]["pm:owner/demo#81:1004"].pop(key, None)
+        self.write_index(index)
+        page = self.page("81")
+        self.assertIn("结果未记录", page)
+        self.assertNotIn("结论帧，已投递", page)
+
+    def test_a_route_verdict_and_its_outcome_both_show(self):
+        page = self.page("81")
+        self.assertIn("verdict=pass", page)
+        self.assertIn("verdict=blocked，被拒", page)
+
+
+class TestReturnedP1Backlog(_Bench):
+    """QA 7289855004 P1-2: an old assignment on a live thread is not stalled."""
+
+    NOW = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+
+    def two_rows(self, *, newer_activity: bool) -> dict:
+        """The live row is quiet; a *sibling* assignment on the same thread is not.
+
+        That is QA's case exactly: a thread that changed worker keeps a closed row
+        and an open one, and judging the open row by its own ``updated_at`` alone
+        reported 28 of 62 live assignments as stalled.
+        """
+        index = json.loads(json.dumps(INDEX))
+        index["assignments"] = {
+            "asg_live": {**index["assignments"]["asg_81_worker_1"],
+                         "id": "asg_live", "role": "qa", "status": "working",
+                         "updated_at": "2026-11-10T00:00:00+00:00"},
+            "asg_peer": {**index["assignments"]["asg_81_worker_1"],
+                         "id": "asg_peer", "status": "cancelled",
+                         "updated_at": ("2026-11-30T12:00:00+00:00"
+                                        if newer_activity
+                                        else "2026-11-09T00:00:00+00:00")},
+        }
+        self.write_index(index)
+        return workbench_ui_timeline.backlog(self.inspection(), now=self.NOW)
+
+    def row(self, view: dict, aid: str) -> dict:
+        for project in view["projects"]:
+            for item in project["rows"]:
+                if item["id"] == aid:
+                    return item
+        raise AssertionError(f"{aid} 不在积压里")
+
+    def test_the_live_thread_keeps_the_old_row_out_of_the_stalled_list(self):
+        item = self.row(self.two_rows(newer_activity=True), "asg_live")
+        self.assertFalse(item["stalled"])
+        self.assertEqual(item["last_activity_source"], "assignments")
+
+    def test_the_control_case_still_reports_a_stall(self):
+        """Without the newer row the same thread really is quiet."""
+        item = self.row(self.two_rows(newer_activity=False), "asg_live")
+        self.assertTrue(item["stalled"])
+
+    def test_a_frame_on_another_table_also_witnesses(self):
+        """``pm_verdicts`` and ``supervisor_routes`` carry ``thread`` too."""
+        index = json.loads(json.dumps(INDEX))
+        index["assignments"]["asg_81_worker_1"].update(
+            {"status": "working", "updated_at": "2026-11-10T00:00:00+00:00"})
+        index["pm_verdicts"] = {THREAD: {
+            "at": "2026-11-30T09:00:00+00:00", "comment_id": 1004,
+            "issue": 81, "state": "ready", "thread": THREAD}}
+        self.write_index(index)
+        item = self.row(workbench_ui_timeline.backlog(self.inspection(),
+                                                     now=self.NOW),
+                        "asg_81_worker_1")
+        self.assertEqual(item["last_activity_source"], "pm_verdicts")
+        self.assertFalse(item["stalled"])
+
+    def test_a_resolution_is_not_activity(self):
+        """``needs_person_resolved`` says a person closed the ask, not that work moved."""
+        index = json.loads(json.dumps(INDEX))
+        index["assignments"]["asg_81_worker_1"].update(
+            {"status": "working", "updated_at": "2026-11-10T00:00:00+00:00"})
+        index["needs_person_resolved"] = {f"{THREAD}|1001": {
+            "at": "2026-11-30T09:00:00+00:00", "by": "operator", "state": "resolved"}}
+        self.write_index(index)
+        item = self.row(workbench_ui_timeline.backlog(self.inspection(),
+                                                     now=self.NOW),
+                        "asg_81_worker_1")
+        self.assertNotEqual(item["last_activity_source"], "needs_person_resolved")
 
 
 class TestRouting(_Bench):

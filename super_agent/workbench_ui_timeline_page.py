@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import html
 
+from . import workbench_ui_query as query_mod
 from .workbench_ui_page import kv, page, query_form, table, warnings
 from .workbench_ui_projects_page import UNKNOWN, refusal
 
@@ -66,7 +67,7 @@ def _issue_switch(view: dict) -> str:
     if len(threads) < 2:
         return ""
     links = "".join(
-        f'<li><a href="/timeline?issue={html.escape(thread)}">'
+        f'<li><a href="{html.escape(query_mod.timeline_href(thread))}">'
         f"{html.escape(thread)}</a></li>" for thread in threads)
     return f'<p class="hint">同一个号出现在多个仓库，点一个：</p><ul>{links}</ul>'
 

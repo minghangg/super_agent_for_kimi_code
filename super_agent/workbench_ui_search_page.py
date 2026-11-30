@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 
+from . import workbench_ui_query as query_mod
 from .workbench_ui_page import page, query_form, table, warnings
 from .workbench_ui_projects_page import UNKNOWN, refusal
 
@@ -55,7 +56,7 @@ def _match_table(matches: list[dict]) -> str:
     rows = []
     for item in matches:
         thread = item.get("thread") or ""
-        link = (f'<a href="/timeline?issue={html.escape(thread)}">'
+        link = (f'<a href="{html.escape(query_mod.timeline_href(thread))}">'
                 f"{html.escape(thread)}</a>" if thread else
                 f'<span class="none">{UNKNOWN}</span>')
         rows.append([html.escape(item["at_local"] or item["at"]),
