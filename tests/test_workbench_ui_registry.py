@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import threading
 import unittest
 from pathlib import Path
@@ -159,21 +160,29 @@ class TheNav(unittest.TestCase):
         This is what replaces the old ``KeyError``: the mistake moved from "one
         argument missing" to "a name that is not in the table", so that is the
         shape the pin has to take.
+
+        **Every** page module is scanned, not the one that happened to be open:
+        ``here=`` is passed from ``workbench_ui_page``, ``workbench_ui_home_page``
+        and ``workbench_ui_projects_page``, and a pin over the first alone left
+        two thirds of the call sites unguarded (#150 QA P1, cid 7271622775).
         """
         names = {row.name for row in registry.ENTRIES}
-        tree = ast.parse((ROOT / "super_agent" / "workbench_ui_page.py").read_text(
-            encoding="utf-8"))
+        modules = sorted((ROOT / "super_agent").glob("workbench_ui_*page*.py"))
+        self.assertGreaterEqual(len(modules), 3, [m.name for m in modules])
         seen = set()
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            for keyword in node.keywords:
-                if keyword.arg != "here" or not isinstance(keyword.value, ast.Constant):
+        for path in modules:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
                     continue
-                seen.add(keyword.value.value)
-                self.assertIn(keyword.value.value, names,
-                              f"here={keyword.value.value!r} 不在注册表里")
-        self.assertTrue(seen, "页面模块里应当至少出现一次 here=")
+                for keyword in node.keywords:
+                    if keyword.arg != "here" or not isinstance(keyword.value, ast.Constant):
+                        continue
+                    seen.add(keyword.value.value)
+                    self.assertIn(keyword.value.value, names,
+                                  f"{path.name}: here={keyword.value.value!r} 不在注册表里")
+        self.assertEqual(seen, {row.name for row in registry.ENTRIES if row.title},
+                         "每个有导航项的页面都应当传自己的 here=")
 
     def _title(self, name: str) -> str:
         for _, title, row_name in registry.nav():
@@ -199,11 +208,16 @@ class AddingAPage(unittest.TestCase):
             self.addCleanup(cache.stop)
 
     def test_the_new_row_is_served_over_http(self):
-        """A real request, not a table read: the handler asks per request.
+        """Real requests, not table reads: the handler asks per request.
 
         The old ``_render`` was an ``if name ==`` chain, so a page whose row
         existed but whose branch did not answered the *last* page instead — a
         wrong page with a 200, which no table assertion would catch.
+
+        The 404 check reads the ``<li><code>`` items, **not** the whole body:
+        the nav in that same body carries every page link, so a bare ``assertIn``
+        passed even when ``serve.ROUTES`` was forced to ``()`` (#150 QA P1, cid
+        7271622775).
         """
         self._with_probe()
         # Assembled from parts so the privacy gate does not read this as a
@@ -225,7 +239,12 @@ class AddingAPage(unittest.TestCase):
         self.assertEqual(json.loads(body), {"ok": True})
         status, body = page_support.get(f"{base}/nope?t={token}")
         self.assertEqual(status, 404)
-        self.assertIn("/zzprobe", body.decode("utf-8"))
+        listed = re.findall(r"<li><code>(.*?)</code></li>", body.decode("utf-8"))
+        self.assertIn("/zzprobe", listed, "404 的路由列表要含新加的行")
+        self.assertIn("/api/zzprobe.json", listed)
+        self.assertEqual(len(listed), len(registry.routes(
+            patterns=workbench_ui_serve.PATTERNS,
+            tail=workbench_ui_serve.TAIL)))
 
     def test_the_new_row_reaches_the_published_names(self):
         self._with_probe()

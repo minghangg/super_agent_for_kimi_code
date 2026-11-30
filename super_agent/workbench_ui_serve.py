@@ -66,10 +66,12 @@ PATTERNS = paths_mod.PATTERNS
 TAIL = paths_mod.TAIL
 
 
-#: Derived once from the one table: the 404 body's list and the names a caller
-#: may want without importing the registry. **The registry is the truth**; the
-#: handler asks it per request rather than consulting these, so a later row
-#: cannot make the gate and the 404 page disagree.
+#: What the service answers, derived from the one table. **The registry is the
+#: truth**: these three are the published snapshot for a caller that wants the
+#: names without reaching into the registry, and the handler asks the registry
+#: per request instead of consulting them — including the 404 body, which must
+#: list a row added after import or it would tell a visitor the opposite of what
+#: the gate just decided (#150 QA P1, cid 7271622775).
 ROUTES = registry.routes(patterns=PATTERNS, tail=TAIL)
 PAGES = registry.pages()
 JSONS = registry.jsons()
@@ -216,7 +218,8 @@ class _Handler(BaseHTTPRequestHandler):
         if name is not None:
             self._json(200, view_mod.verify_package(self.server.inspection(), name))
             return
-        self._html(404, page_mod.render_not_found(list(ROUTES)))
+        self._html(404, page_mod.render_not_found(
+            list(registry.routes(patterns=PATTERNS, tail=TAIL))))
 
     def do_HEAD(self):
         if self._refuse_host():
