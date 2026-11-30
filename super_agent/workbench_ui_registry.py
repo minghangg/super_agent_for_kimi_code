@@ -74,6 +74,12 @@ ENTRIES = (
     Entry("/search", "search", "搜索", "/api/search.json",
           "workbench_ui_search:search_view",
           "workbench_ui_search_page:render_search", True),
+    Entry("/events", "events", "事件流", "/api/events.json",
+          "workbench_ui_events:events_view",
+          "workbench_ui_events_page:render_events", True),
+    Entry("/audit", "audit", "操作审计", "/api/audit.json",
+          "workbench_ui_audit:audit_view",
+          "workbench_ui_audit_page:render_audit"),
 )
 
 

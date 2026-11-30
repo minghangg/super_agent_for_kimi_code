@@ -40,7 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 #: because a recomputed expectation would agree with any mistake.
 #:
 #: ``/health`` and ``/api/health.json`` were appended in 批 2, and ``/timeline``,
-#: ``/backlog`` and ``/search`` (with their APIs) in #152. That edit is the point
+#: ``/backlog`` and ``/search`` (with their APIs) in #152. ``/events`` and
+#: ``/audit`` (with their APIs) joined in #153. That edit is the point
 #: of the criterion, not an exemption from it: the list may only **grow by a row
 #: that a later batch registered**, never lose a path, and a path that disappears
 #: is still red. A subset comparison would have accepted exactly the regression
@@ -49,10 +50,12 @@ PUBLISHED_BEFORE = (
     "/", "/deployment", "/projects", "/projects/<项目短名>", "/config",
     "/config/write",
     "/backups", "/health", "/timeline", "/backlog", "/search",
+    "/events", "/audit",
     "/api/inspect.json", "/api/overview.json", "/api/home.json",
     "/api/config.json", "/api/config/write.json",
     "/api/backups.json", "/api/projects.json", "/api/health.json",
     "/api/timeline.json", "/api/backlog.json", "/api/search.json",
+    "/api/events.json", "/api/audit.json",
     "/api/backups/<包名>/verify.json",
 )
 
