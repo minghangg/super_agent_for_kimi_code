@@ -108,10 +108,14 @@ def workbench_line() -> list[str]:
     A root that cannot be resolved produces the refusal text instead of a guessed
     path: the rule exists because a wrong root is worse than no answer.
     """
-    from . import workbench_root, workbench_service
+    from . import agent_config, workbench_root, workbench_service
 
     try:
-        root, source = workbench_root.resolve_root(None)
+        # Through the loader, not ``resolve_root(None)``: the short call knew
+        # nothing about the two written keys, so ``doctor`` reported "not
+        # configured" for a deployment the engine was using (QA 7276291136 P0 —
+        # measured: ``autostart`` resolved while this line said «未解析»).
+        root, source = agent_config.root()
     except workbench_root.WorkbenchRootMissing as exc:
         return [f"workbench unresolved ({exc})"]
     # ``data``/``state``/``trash`` are the layout the重设计 §2 names; deriving

@@ -194,6 +194,115 @@ class Greps(unittest.TestCase):
         self.assertIn("src.lwa_root()", source)
 
 
+class EveryCallerAgrees(_Base):
+    """QA 7276291136 P0: one question, four callers, one answer.
+
+    ``doctor`` used to call ``workbench_root.resolve_root(None)`` — a chain with no
+    configuration keys in it — so a deployment the engine was happily using showed
+    as "not configured" to the operator reading ``doctor``. The three cases below
+    are the three layers a deployment can be declared in, each asked through all
+    four entry points, because a divergence is invisible when only one is tested.
+    """
+
+    def cross_check(self) -> dict:
+        """The four answers, as strings, from the **same** configuration."""
+        from super_agent import cli_workbench, workbench_service
+
+        doctor = cli_workbench.workbench_line()[0]
+        inspect = workbench_service.inspect(None)
+        return {
+            "lwa_root": str(agent_config.lwa_root()),
+            "root": str(agent_config.root()[0]),
+            "doctor": doctor,
+            "inspect": str(((inspect.get("evidence") or {}).get("root")) or ""),
+        }
+
+    def assert_all_name(self, wb: Path) -> None:
+        answers = self.cross_check()
+        expected = str(wb.resolve())
+        for name, answer in answers.items():
+            self.assertIn(expected, answer, f"{name} 的答案里没有 {expected}")
+        self.assertNotIn("unresolved", answers["doctor"])
+
+    def test_env_layer(self) -> None:
+        self.write({})
+        self.env(str(self.root / "env-wb"))
+        self.assert_all_name(self.root / "env-wb")
+
+    def test_neutral_key_layer(self) -> None:
+        """The key the documentation now names must be *read*, not just accepted."""
+        self.write({"engine": {"workbench_root": str(self.root / "env-wb")}})
+        self.env(None)
+        self.assert_all_name(self.root / "env-wb")
+        self.assertEqual(agent_config.root()[1], "named")
+
+    def test_retired_key_layer(self) -> None:
+        """The P0 case: this is the shape production is in today."""
+        self.write({"engine": {"lwa_root": str(self.root / "legacy-wb")}})
+        self.env(None)
+        self.assert_all_name(self.root / "legacy-wb")
+
+    def test_the_report_names_the_retired_key(self) -> None:
+        """P2-2: printing ``$SAFKC_WORKBENCH`` for a root that came from the key
+        is the same error as the P0, one layer down."""
+        self.write({"engine": {"lwa_root": str(self.root / "legacy-wb")}})
+        self.env(None)
+        note, _stderr = self.call(autostart.source_note)
+        # The note says "retired key name" and recommends the variable; what it
+        # must **not** say is that the variable is where this root came from.
+        self.assertIn("旧键名", note)
+        self.assertNotEqual(note, "$SAFKC_WORKBENCH")
+
+
+class RelativeValues(_Base):
+    """QA 7276291136 P1-3: a relative value must not follow the working directory.
+
+    ``agent_config`` used to return the text verbatim and let
+    ``workbench_root.anchor_for_value`` anchor it at the **checkout**. Resolving it
+    inside the declared layer anchored it at the process's cwd instead, so one
+    configuration file answered two ways depending on where the command was typed.
+    """
+
+    def test_a_relative_value_is_handed_on_verbatim(self) -> None:
+        self.write({"engine": {"lwa_root": "new_workbench"}})
+        self.env(None)
+        root, _stderr = self.call(agent_config.lwa_root)
+        self.assertEqual(root, "new_workbench")
+
+    def test_the_answer_does_not_depend_on_the_working_directory(self) -> None:
+        import os
+
+        self.write({"engine": {"workbench_root": "new_workbench"}})
+        self.env(None)
+        before = os.getcwd()
+        try:
+            os.chdir(self.root)
+            here = agent_config.lwa_root()
+            os.chdir(self.root.parent)
+            there = agent_config.lwa_root()
+        finally:
+            os.chdir(before)
+        self.assertEqual(here, there)
+        self.assertEqual(here, "new_workbench")
+
+
+class WarningOnce(_Base):
+    """One command says a migration once, however many callers ask.
+
+    Measured before the fix: ``doctor`` asked the loader for the root twice and the
+    reader saw the same sentence twice inside one screen.
+    """
+
+    def test_one_answer_one_line(self) -> None:
+        from super_agent import workbench_root_declared
+
+        self.write({"engine": {"lwa_root": str(self.root / "legacy-wb")}})
+        self.env(None)
+        workbench_root_declared._reset_said()
+        _root, stderr = self.call(lambda: [agent_config.root(), agent_config.root()])
+        self.assertEqual(stderr.count("旧键名"), 1)
+
+
 class Service(_Base):
     """``inspect``/``doctor`` owe the reader a ``source``, and the page a neutral name."""
 

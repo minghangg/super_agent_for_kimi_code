@@ -134,23 +134,26 @@ declared_text = declared_mod.declared_text
 declared_warning = declared_mod.declared_warning
 declared_or_warn = declared_mod.declared_or_warn
 legacy_warning = declared_mod.legacy_warning
-shadowed_warning = declared_mod.shadowed_warning
+named_warning = declared_mod.named_warning
 resolve_of = declared_mod.resolve_of
 text_of = declared_mod.text_of
 
 
-def resolve_root(override=None, *, env=None, inferred=None, legacy=None,
-                 checkout=None) -> tuple[Path, str]:
-    """``(root, source)`` -- ``argument``, ``env``, ``legacy`` or ``inferred``.
+def resolve_root(override=None, *, env=None, inferred=None, named=None,
+                 legacy=None, checkout=None) -> tuple[Path, str]:
+    """``(root, source)`` -- ``argument``, ``env``, ``named``, ``legacy`` or
+    ``inferred``.
 
     ``inferred`` is a *candidate* the caller already has evidence for (it runs
     :func:`infer_from_runtime` itself, because only it knows where the runtime
     root is). Passing ``None`` means "no evidence", not "look harder".
 
-    ``legacy`` is the old key's text, passed by the caller that may read it
-    (see :func:`declared_root`). It sits **after** the environment on purpose:
-    the variable is the deployment's current answer, the old key is what it used
-    to be called (#147 判据 1).
+    ``named`` and ``legacy`` are the two written keys' texts, passed by the
+    caller that may read them (see :func:`super_agent.workbench_root_declared`).
+    The environment sits **before** both on purpose, and the neutral name before
+    the retired one: the variable is the answer a deployment gives today, the
+    neutral key is what the documentation now says to write, and the retired key
+    is only what it used to be called (#147 判据 1).
 
     ``checkout`` is unused by the decision and kept out of the signature on
     purpose: a checkout is not a workbench, and accepting it would invite the
@@ -159,7 +162,7 @@ def resolve_root(override=None, *, env=None, inferred=None, legacy=None,
     explicit = normalize(override)
     if explicit:
         return Path(explicit).resolve(), "argument"
-    declared, source = declared_root(env=env, legacy=legacy)
+    declared, source = declared_root(env=env, named=named, legacy=legacy)
     if declared is not None:
         return declared, source
     if inferred is not None and has_markers(Path(inferred)):
