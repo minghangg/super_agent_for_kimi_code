@@ -165,7 +165,11 @@ class SessionRootFromConfig(BriefBase):
         self.assertNotIn("pm-demo -> session_pmdemo", text)
 
     def test_missing_lwa_root_says_where_to_declare_it(self):
-        """A workbench root is declared, not derived - and the hint says which."""
+        """A workbench root is declared, not derived - and the hint says which.
+
+        #147: the hint names ``$SAFKC_WORKBENCH``, because a new deployment
+        should not have to learn what our previous workbench was called.
+        """
         self.cfg = config.load(None, {
             "role": "supervisor",
             "github": {"source": "none"},
@@ -173,7 +177,7 @@ class SessionRootFromConfig(BriefBase):
         })
         out = brief_mod.build_brief(self.cfg, self.store)
         text = brief_mod.render(out, limits=brief_mod.Limits())
-        self.assertIn("engine.lwa_root", text)
+        self.assertIn("SAFKC_WORKBENCH", text)
 
     def test_the_roster_follows_the_configured_root_not_a_sibling(self):
         """Cross-contamination guard, kept from the old ``wb_root`` branch.

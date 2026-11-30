@@ -181,6 +181,33 @@ def _projecttable(projects: dict) -> str:
 
 
 # --------------------------------------------------------------------- config
+def _restart(restart: dict) -> str:
+    """The restart block above the declarations (#147 item 21).
+
+    Colour, a word, and the two facts: whether the document is newer than the
+    process, and whether the process runs this checkout's ``HEAD``. The sentence
+    is always present — the fact that no configuration edit takes effect without
+    a restart does not depend on the snapshot being readable — and a missing
+    snapshot adds 「无法判断」 instead of quietly reading as 「不用重启」.
+    """
+    notes = [str(note) for note in (restart.get("notes") or []) if str(note).strip()]
+    level = "ok"
+    if restart.get("restart_pending") is True:
+        level = "warn"
+    elif restart.get("restart_pending") is None or restart.get("known") is False:
+        level = "unknown"
+    if restart.get("commit_comparison") == "different":
+        level = "warn" if level == "ok" else level
+    cls, word = {"ok": ("state--ok", "正常"),
+                 "warn": ("state--warn", "需要留意"),
+                 "unknown": ("state--unknown", "无法判断")}[level]
+    items = "".join(f"<li>{html.escape(note)}</li>" for note in notes) or "<li></li>"
+    return (f'<section class="block {cls}" aria-labelledby="restart">'
+            f'<h2 id="restart">重启后才能生效'
+            f'<span class="state">（{word}）</span></h2>'
+            f"<ul>{items}</ul></section>")
+
+
 def render_config(view: dict) -> str:
     if not view.get("ok"):
         return page("配置（脱敏）", _refusal(view), here="config")
@@ -188,6 +215,7 @@ def render_config(view: dict) -> str:
     if view.get("document_problem"):
         body.append(warnings([view["document_problem"]], level="配置"))
     body.append("<h2>声明项</h2>")
+    body.append(_restart(view.get("restart") or {}))
     body.append(kv([(name, value or "(未配置)") for name, value in view["fields"]]))
     body.append('<p class="hint">路径一律相对工作台根；token 只显示来源，不显示值。</p>')
     body.append("<h2>项目</h2>")

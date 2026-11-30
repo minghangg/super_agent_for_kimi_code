@@ -92,6 +92,11 @@ DEFAULTS = _keys.DEFAULTS
 TOKEN_ENV = "github.token_env"
 TOKEN_FILE = "github.token_file"
 
+#: The pre-#147 key name for the workbench root. Read only as a fallback and only
+#: through :func:`lwa_root` / :func:`root`, which say WARN when it answers; the
+#: string lives here because this is the one module allowed to name a private key.
+_LEGACY_ROOT_KEY = "engine.lwa_root"
+
 
 class AgentConfigError(ConfigError):
     """The private config exists but cannot be used; the path is in the message.
@@ -222,9 +227,18 @@ def allowlist_file() -> str:
     return path_rules.declared(get("github.allowlist_file"))
 
 
+#: The retired key's value — the only reader of that name, by design (#147).
+_legacy_root = lambda: path_rules.declared(get(_LEGACY_ROOT_KEY))
+
+
 def root() -> tuple[Path, str]:
-    """``(workbench root, source)``; the rule lives in ``workbench_root``."""
-    return _workbench_root.resolve_root()
+    """``(workbench root, source)``; the rule lives in ``workbench_root``.
+
+    ``source`` is ``argument``/``env``/``legacy``/``inferred``. A deployment that
+    has not migrated answers ``legacy`` (#147), which is how a caller printing the
+    source can say why the environment is not the one being used.
+    """
+    return _workbench_root.resolve_of(_legacy_root, key=_LEGACY_ROOT_KEY)
 
 
 def _shared_root() -> Path | None:
@@ -302,13 +316,13 @@ def charter_root() -> str:
 
 
 def lwa_root() -> str:
-    """The declared workbench checkout root (``engine.lwa_root``), or ``""``.
+    """The workbench root, ``$SAFKC_WORKBENCH`` first -- or ``""`` when unset (#147).
 
-    Routed into ``cfg`` by :func:`overrides` (#140): readable here but never
-    reaching ``cfg`` is why ``brief`` printed "not found" for a root the
-    deployment had declared.
+    The ordering, both WARN sentences and when to speak live in
+    :mod:`super_agent.workbench_root_declared`, so ``brief`` and ``autostart``
+    cannot drift into three chains.
     """
-    return path_rules.declared(get("engine.lwa_root"))
+    return _workbench_root.text_of(_legacy_root, key=_LEGACY_ROOT_KEY)
 
 
 def legacy_state_dir() -> str:

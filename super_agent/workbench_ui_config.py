@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 
 from . import agent_config, agent_config_view, allowlist
+from . import workbench_ui_restart
 
 #: Files read to describe one deployment's projects. The overlay narrows the
 #: tracked table; it is not a second project list (:data:`allowlist.OVERLAY_FIELDS`).
@@ -147,6 +148,9 @@ def config_table(insp: dict) -> dict:
         "projects": projects(root, doc, Path(ev["config_path"])),
         "models": models(doc, problem),
         "document_problem": problem,
+        # #147 item 21: the restart fact lives in its own module, so this file
+        # keeps listing declarations and does not grow a second subject.
+        "restart": workbench_ui_restart.restart_state(insp),
     }
 
 

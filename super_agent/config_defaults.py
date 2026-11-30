@@ -89,6 +89,13 @@ DEFAULTS: dict = {
         # playbooks). Independent of where the session stream lives, and
         # **declared only** (#140): "" = no workbench root, never inferred from
         # a directory name.
+        #
+        # #147: ``workbench_root`` is the name to write. ``lwa_root`` is the
+        # same fact under our previous workbench's name -- kept, never removed
+        # (a deployment still reads it) and marked deprecated in the docs, so
+        # removing it waits for the migration ticket that confirms nobody uses
+        # it. Both are accepted; the environment wins over either.
+        "workbench_root": "",
         "lwa_root": "",
         # ISS-79: the session console (``sess.py``). Declared here so the path
         # stops being assembled from a directory name; "" = the assembled

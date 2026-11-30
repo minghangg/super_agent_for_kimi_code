@@ -230,9 +230,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="byte cap (default 8192)")
     p_brief.add_argument("--preview-chars", type=cli_options.non_negative_int, default=120,
                          help="per-item text clip (default 120)")
-    p_brief.add_argument("--lwa", default=None,
-                         help="workbench checkout root (default: engine.lwa_root; "
-                              "there is no directory-name guess)")
+    p_brief.add_argument("--lwa", "--workbench-root", dest="lwa", default=None,
+                         help="workbench root (default: $SAFKC_WORKBENCH, then the "
+                              "deprecated key; no directory-name guess)")
     p_brief.add_argument("--full", action="store_true",
                          help="no cap: every item, nothing dropped")
     p_brief.set_defaults(func=cli.cmd_brief)

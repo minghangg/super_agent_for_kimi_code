@@ -66,9 +66,16 @@ def overrides(src) -> dict:
     console = src.dispatch_console()
     if console:
         engine.setdefault("dispatch", {})["console"] = console
-    lwa = src.lwa_root()
-    if lwa:
-        engine["lwa_root"] = lwa
+    # #147: the neutral name. The old key is the same fact under our previous
+    # workbench's name; mapping it into the report is how a page comes to print a
+    # word a new deployment has no reason to know. It stays readable from the
+    # file (a --config file keeps its own value; nothing here removes or
+    # rewrites a declared key), but it is no longer what this projection emits.
+    # The value comes from the loader's own entry point, so the ordering lives
+    # in one place rather than being repeated here.
+    root = src.lwa_root()
+    if root:
+        engine["workbench_root"] = root
     # #140 QA 7222834246: a top-level key, mapped at the top level. Every
     # reader builds its cfg from this dict, so leaving it out made the declared
     # pre-migration root invisible to all of them.

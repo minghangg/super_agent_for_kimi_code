@@ -336,28 +336,39 @@ def _ps_literal(text: str) -> str:
 
 
 def resolve_root(override: str | None = None) -> Path:
-    """The workbench root: ``engine.lwa_root``, and nothing else.
+    """The workbench root: ``--root``, then ``$SAFKC_WORKBENCH``, then the old key.
+
+    One chain (#147), delegated to :func:`super_agent.agent_config.root` so this
+    command, ``brief`` and ``inspect`` cannot answer differently. The old key
+    name still works and says WARN when it is what answered; a deployment that
+    has not migrated keeps working, and the message tells it what to set instead.
 
     No parents-chain search and no fallback. Deriving it from this checkout's
     ancestors cannot work -- the workbench is a sibling directory, never an
     ancestor -- and a rule that finds nothing on the machine it ships on is not
-    a rule. ``brief._lwa_root`` already treats ``engine.lwa_root`` as the
-    declared answer to this same question (ISS-79), so a second derivation here
-    would be a second answer to one question.
+    a rule.
     """
-    from . import agent_config
+    from . import agent_config, workbench_root
 
     if override:
         root = Path(os.path.expanduser(override)).resolve()
     else:
-        raw = str(agent_config.get("engine.lwa_root") or "").strip()
-        if not raw:
+        try:
+            root, source = agent_config.root()
+        except workbench_root.WorkbenchRootMissing:
             raise AutostartError(
-                "工作台根未配置：agent.json 缺 engine.lwa_root；无法生成计划任务 Action。\n"
-                '  写法示例：{ "engine": { "lwa_root": "D:/github/<工作台>" } }')
-        root = Path(os.path.expanduser(raw)).resolve()
+                "工作台根未配置：$SAFKC_WORKBENCH 未设。\n"
+                '  设环境变量：setx SAFKC_WORKBENCH "D:/github/<工作台>"\n'
+                "  或跑：safkc init --root D:/github/<工作台>") from None
+        if source == "legacy":
+            root_note = f"（来自旧键名，建议改用 ${workbench_root.WORKBENCH_ENV}）"
+        else:
+            root_note = f"（来自 ${workbench_root.WORKBENCH_ENV}）"
+        if not root.is_dir():
+            raise AutostartError(f"工作台根不存在：{root}{root_note}")
+        return root
     if not root.is_dir():
-        raise AutostartError(f"工作台根不存在：{root}（来自 engine.lwa_root）")
+        raise AutostartError(f"工作台根不存在：{root}（来自 --root）")
     return root
 
 
@@ -822,7 +833,7 @@ def register(part: str, *, apply: bool, root: Path) -> int:
         display, _argv = register_action(root, one)
         print(f"[autostart] 部件     {one}")
         print(f"[autostart] 任务名   {name}（来自 agent.json: autostart.tasks）")
-        print(f"[autostart] 工作台   {root}（engine.lwa_root）")
+        print(f"[autostart] 工作台   {root}（$SAFKC_WORKBENCH）")
         print(f"[autostart] 启动脚本 {script_path(root)}")
         print(f"[autostart] Action   {display}")
         print("[autostart] Trigger  AtLogOn")
@@ -859,7 +870,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--part", default="all", choices=list(PARTS) + ["all"],
                         help="--verify 只查这些部件（default all）")
     parser.add_argument("--script", default=None,
-                        help="--verify 读这个启动脚本（默认从 engine.lwa_root 推导）")
+                        help="--verify 读这个启动脚本（默认从工作台根推导）")
     parser.add_argument("--task-name", default=None,
                         help="--verify 查这个任务名（默认 agent.json: autostart.tasks）")
     parser.add_argument("--pid", action="append", type=int, default=None,
@@ -869,8 +880,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "用来构造本机不存在的状态）")
     parser.add_argument("--process-filter", default="wss_bus|decide_watch",
                         help="--verify 选进程的正则（default wss_bus|decide_watch）")
-    parser.add_argument("--lwa-root", default=None,
-                        help="工作台根（默认 agent.json: engine.lwa_root）")
+    # Two spellings, one destination (#147): ``--lwa-root`` is what scripts and
+    # the previous charters type, and a new deployment should not have to learn
+    # our old workbench's name to point at its own.
+    parser.add_argument("--lwa-root", "--workbench-root", dest="lwa_root",
+                        default=None,
+                        help="工作台根（默认 $SAFKC_WORKBENCH；旧键仍兼容）")
     return parser
 
 

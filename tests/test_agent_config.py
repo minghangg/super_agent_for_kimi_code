@@ -134,19 +134,20 @@ class OverrideMappingTest(_Isolated):
     def test_declared_lwa_root_reaches_the_caller(self):
         """#140: a declared workbench root must arrive, not just be readable.
 
-        ``agent_config.get("engine.lwa_root")`` answered the right path while
-        ``overrides()`` never mapped it, so ``brief`` saw no workbench root and
-        said "not found" on every run.
+        #147 renames the fact, not the delivery: the value still reaches ``cfg``
+        and ``brief`` still sees it filled, under the neutral name. The old key
+        is what a deployment wrote, the reported key is what a page prints.
         """
         self.write({"engine": {"lwa_root": str(self.root / "wb")}})
         cfg = config.load(overrides=agent_config.overrides())
-        self.assertEqual(Path(cfg["engine"]["lwa_root"]),
+        self.assertEqual(Path(cfg["engine"]["workbench_root"]),
                          (self.root / "wb").resolve())
 
     def test_absent_lwa_root_injects_nothing(self):
         """An empty string would replace a ``--config`` file's own value."""
         self.write({})
-        self.assertNotIn("lwa_root", agent_config.overrides().get("engine") or {})
+        self.assertNotIn("workbench_root",
+                         agent_config.overrides().get("engine") or {})
 
 
 class EnvironmentLayerTest(_Isolated):

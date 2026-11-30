@@ -151,25 +151,42 @@ def _strict_json(path: Path):
 
 
 def _lwa_root(cfg: dict, override: str | None) -> Path | None:
-    """Workbench checkout root: where the charter and its playbooks live.
+    """Workbench root: where the charter and its playbooks live.
 
-    Declared, never derived (#140). ``engine.lwa_root`` (or ``--lwa``) is the
-    answer; when neither is set this returns ``None`` and section 1 says so.
-    The old derivation read the session stream's parent and required it to be
-    named ``state``, which made the answer depend on a directory *name*: as
-    soon as a deployment put its runtime root in ``data`` the condition was
-    false for every run and the role section went quietly empty.
+    Two declared layers, one ordering (#147): ``--lwa`` when the operator typed
+    it, then whatever :func:`super_agent.agent_config.lwa_root` resolved --
+    ``$SAFKC_WORKBENCH`` first, the old key name second. That value reaches this
+    ``cfg`` through ``agent_config.overrides()``, so this function reads the
+    loader's answer instead of resolving a second time; the ordering, the WARN
+    and the key name all stay in the one module allowed to name a private key.
+
+    Never derived (#140): the old derivation read the session stream's parent and
+    required it to be *named* ``state``, so a deployment that moved its runtime
+    root to ``data`` lost its role section silently.
 
     A workbench root is a different fact from a runtime root - one holds
-    documents, the other holds state - so it has to be declared once instead of
-    inferred from the other.
+    documents, the other holds state - so it is declared once.
+
+    ``None`` means "nobody declared one", and section 1 says so; it is not a
+    prompt to look harder.
     """
     if override:
         return Path(override).expanduser().resolve()
-    declared = str(((cfg or {}).get("engine") or {}).get("lwa_root") or "").strip()
-    if declared:
-        return Path(os.path.expanduser(declared)).resolve()
-    return None
+    from . import agent_config
+
+    engine_cfg = (cfg or {}).get("engine") or {}
+    # ``workbench_root`` is the neutral name (#147); the old name is the same
+    # value, still populated by ``agent_config.overrides`` so a reader that has
+    # not migrated keeps working. Neither is resolved twice: the loader already
+    # applied "env first, old key second".
+    for key in ("workbench_root", "lwa_root"):
+        declared = str(engine_cfg.get(key) or "").strip()
+        if declared:
+            return Path(os.path.expanduser(declared)).resolve()
+    # A ``cfg`` assembled without ``overrides`` carries neither name; ask the one
+    # module that owns the ordering rather than repeating it here.
+    declared = agent_config.lwa_root()
+    return Path(declared).resolve() if declared else None
 
 
 def _classify(reason: str, markers=None) -> int:
@@ -186,7 +203,7 @@ def _classify(reason: str, markers=None) -> int:
 def _role_items(root: Path | None, role: str) -> list[Item]:
     if root is None:
         return [Item("role", PRIORITY_SKELETON,
-                     "未找到工作台根目录（设 --lwa 或配置 engine.lwa_root）")]
+                     "未找到工作台根目录（设 --lwa 或 $SAFKC_WORKBENCH）")]
     wanted = [
         f"assistants/{role}.md",
         "playbooks/workflow_12steps.md",

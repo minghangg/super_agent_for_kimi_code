@@ -21,6 +21,12 @@ The three layers, in order -- argument, then ``$SAFKC_WORKBENCH``, then the
   under the runtime root, and workbench markers in the candidate -- and the
   caller must still say WARN. No evidence, no answer: :class:`WorkbenchRootMissing`.
 
+A fourth layer sits between the variable and the inference: the retired key name
+a deployment still writes. It is the same fact under an older name, so it is a
+*declared* layer rather than a derived one, and its ordering with the variable —
+plus the sentences a migration owes — live in
+:mod:`super_agent.workbench_root_declared` (#147).
+
 Nothing in this module returns a default directory. A wrong root is not a
 degraded run: every path below it follows, and the engine would write a
 deployment's state into this checkout.
@@ -28,9 +34,9 @@ deployment's state into this checkout.
 from __future__ import annotations
 
 import hashlib
-import os
 from pathlib import Path
 
+from . import workbench_root_declared as declared_mod
 from .config import ConfigError
 
 #: This package's parent directory. Recomputed here rather than imported from
@@ -38,8 +44,14 @@ from .config import ConfigError
 #: kind of coupling that later turns into an import-order bug.
 CHECKOUT = Path(__file__).resolve().parents[1]
 
-#: ``$SAFKC_WORKBENCH``: the private workbench directory.
-WORKBENCH_ENV = "SAFKC_WORKBENCH"
+#: ``$SAFKC_WORKBENCH``: the private workbench directory. Defined in the declared
+#: module (where the ordering lives) and re-exported so every existing caller
+#: keeps reading it from here.
+WORKBENCH_ENV = declared_mod.WORKBENCH_ENV
+
+#: ``""``-when-empty, ``~``-expanded: re-exported from the declared module, which
+#: owns the two spellings of "not configured".
+normalize = declared_mod.normalize
 
 #: The private-file schema this checkout knows how to read.
 SCHEMA_VERSION = 1
@@ -71,12 +83,6 @@ class WorkbenchRootMissing(ConfigError):
     and a refusal because a fallback would be a wrong answer: the cwd is not a
     workbench, and this checkout is not the deployment.
     """
-
-
-def normalize(raw) -> str:
-    """``""`` when nothing was given, else the ``~``-expanded text."""
-    text = str(raw or "").strip()
-    return os.path.expanduser(text) if text else ""
 
 
 def has_markers(candidate: Path) -> bool:
@@ -120,13 +126,31 @@ def infer_from_runtime(session_root, *, checkout=None) -> Path | None:
     return None
 
 
-def resolve_root(override=None, *, env=None, inferred=None,
+#: The declared layers live in :mod:`super_agent.workbench_root_declared` (#147):
+#: one ordering, one set of sentences. Re-exported so a caller that already
+#: imports this module keeps one import and does not grow a second chain.
+declared_root = declared_mod.declared_root
+declared_text = declared_mod.declared_text
+declared_warning = declared_mod.declared_warning
+declared_or_warn = declared_mod.declared_or_warn
+legacy_warning = declared_mod.legacy_warning
+shadowed_warning = declared_mod.shadowed_warning
+resolve_of = declared_mod.resolve_of
+text_of = declared_mod.text_of
+
+
+def resolve_root(override=None, *, env=None, inferred=None, legacy=None,
                  checkout=None) -> tuple[Path, str]:
-    """``(root, source)`` -- source is ``argument``, ``env`` or ``inferred``.
+    """``(root, source)`` -- ``argument``, ``env``, ``legacy`` or ``inferred``.
 
     ``inferred`` is a *candidate* the caller already has evidence for (it runs
     :func:`infer_from_runtime` itself, because only it knows where the runtime
     root is). Passing ``None`` means "no evidence", not "look harder".
+
+    ``legacy`` is the old key's text, passed by the caller that may read it
+    (see :func:`declared_root`). It sits **after** the environment on purpose:
+    the variable is the deployment's current answer, the old key is what it used
+    to be called (#147 判据 1).
 
     ``checkout`` is unused by the decision and kept out of the signature on
     purpose: a checkout is not a workbench, and accepting it would invite the
@@ -135,10 +159,9 @@ def resolve_root(override=None, *, env=None, inferred=None,
     explicit = normalize(override)
     if explicit:
         return Path(explicit).resolve(), "argument"
-    environ = os.environ if env is None else env
-    from_env = normalize(environ.get(WORKBENCH_ENV))
-    if from_env:
-        return Path(from_env).resolve(), "env"
+    declared, source = declared_root(env=env, legacy=legacy)
+    if declared is not None:
+        return declared, source
     if inferred is not None and has_markers(Path(inferred)):
         return Path(inferred).resolve(), "inferred"
     raise WorkbenchRootMissing(

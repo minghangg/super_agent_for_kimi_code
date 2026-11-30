@@ -110,6 +110,12 @@ def validate(cfg: dict) -> dict:
     lwa_root = (cfg.get("engine") or {}).get("lwa_root", "")
     if lwa_root is not None and not isinstance(lwa_root, str):
         raise ConfigError("engine.lwa_root must be a path string (or empty)")
+    # #147: the neutral spelling of the same fact. Both are accepted so a
+    # ``--config`` file written against either name validates; neither is
+    # rewritten here, because "the key is renamed" is a migration, not a rule.
+    workbench_root = (cfg.get("engine") or {}).get("workbench_root", "")
+    if workbench_root is not None and not isinstance(workbench_root, str):
+        raise ConfigError("engine.workbench_root must be a path string (or empty)")
     console_path = (cfg.get("engine") or {}).get("session_console_path", "")
     if console_path is not None and not isinstance(console_path, str):
         raise ConfigError("engine.session_console_path must be a path string (or empty)")

@@ -130,7 +130,10 @@ class RootSourceTest(_Base):
         rc, out, err = self.run_main(["--verify"])
         self.assertEqual(rc, 2)
         self.assertEqual(out, "")
-        self.assertIn("engine.lwa_root", err)
+        # #147: the refusal names the variable a new deployment should set. The
+        # old key is what the deployment may already have, not what to write next.
+        self.assertIn("SAFKC_WORKBENCH", err)
+        self.assertNotIn("lwa", err.lower())
 
     def test_missing_directory_is_rc2(self) -> None:
         self.configure({"lwa_root": str(self.root / "nope")})
@@ -157,7 +160,7 @@ class RootSourceTest(_Base):
         self.configure({"lwa_root": ""})
         rc, _out, err = self.run_main(["--verify"])
         self.assertEqual(rc, 2)
-        self.assertIn("engine.lwa_root", err)
+        self.assertIn("SAFKC_WORKBENCH", err)
 
 
 class TokenTest(unittest.TestCase):
