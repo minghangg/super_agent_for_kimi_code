@@ -8,7 +8,8 @@ that the markup keeps the three rules the rest of the page is held to (one
 
 The distinction matters because the two fail differently: a service bug writes
 the wrong bytes, a page bug renders a confident-looking empty table. The second
-is the one nobody notices, which is why 判据 (M2) — 「拉取失败 ⇒ 显示原因，不许
+is the one nobody notices, which is why the model-list criterion —
+「拉取失败 ⇒ 显示原因，不许
 显示空列表」 — is a page case here.
 """
 from __future__ import annotations
@@ -146,7 +147,7 @@ class TestHonestFailures(_Base):
     """An unreadable source is a sentence, never an empty table."""
 
     def test_a_failed_catalog_shows_the_reason(self):
-        """判据 (M2): 拉取失败 ⇒ 显示原因，不许显示空列表 (the #148 rule)."""
+        """拉取失败 ⇒ 显示原因，不许显示空列表 (the #148 rule)."""
         from super_agent import workbench_ui_config_view as cv
 
         out = cv.models({}, root=self.root, catalog=object())
