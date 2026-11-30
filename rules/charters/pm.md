@@ -90,10 +90,12 @@ python -m super_agent.pm_router --packet <packet.json> --event <事件> \
 
 | 内容 | 形式 | 例 |
 |---|---|---|
-| **目标单** | Issue 号 | `#143` |
+| **目标单＋项目键** | Issue 号＋issue 所在项目键 | `#143`（项目 `laike_work_with_agent`） |
 | **原文位置** | 路径或 cid | `见 Issue 正文`／`见 cid 7238042871` |
-| **前置评论** | cid 列表 | `必读 cid 7238017744、7238042871` |
+| **前置评论** | cid 列表＋**预填的取法命令** | `必读 cid 7238017744`，取法：`issue_cli comments --project <键> --issue <n> --grep … --full` |
 | **角色边界** | 一句 | `不改 legal/，不 push` |
+
+**项目键必带（2026-12-01，worker 找 cid 花 3 分钟 20+ 轮触发）**：worker 的 cwd 是**代码仓**，issue 在**另一个仓**——短令不给项目键，它拿着 cid 也不知道往哪查。三件套缺一不可：`#<n>`＋项目键＋预填的 comments 命令。cwd 与 issue 仓的关系写一句（「issue 在项目 X，与你 cwd 无关」）。
 
 **禁止**：
 
@@ -105,8 +107,10 @@ python -m super_agent.pm_router --packet <packet.json> --event <事件> \
 **正确范例**：
 
 ```
-处理 #143。原文见 Issue 正文，必读 cid 7238017744（追加范围）与 7238042871（派单）。
-边界：不改 legal/，不 push。
+处理 #143（项目 laike_work_with_agent，评论都在那个仓，与你 cwd 无关）。原文见 Issue 正文。
+必读 cid 7238017744（追加范围）与 7238042871（派单），取法：
+python -m super_agent.issue_cli comments --project laike_work_with_agent --issue 143 --grep 追加 --full
+边界：不改 legal/，不 push。cwd 是代码仓，只改代码。
 ```
 
 **错误范例**（会丢内容）：
