@@ -1061,54 +1061,6 @@ def cmd_bind(args, ctx) -> int:
     return 0
 
 
-def cmd_show(args, ctx) -> int:
-    repo = _repo(args.project, ctx.projects)
-    out = _call("GET", f"/repos/{repo}/issues/{args.issue}", **ctx.call) or {}
-    print(f"#{out.get('number')} [{out.get('state')}] {out.get('title')}")
-    print("labels:", ", ".join(str(x.get("name")) for x in out.get("labels", [])) or "-")
-    body = (out.get("body") or "").strip()
-    print(body[: args.chars] + ("…" if len(body) > args.chars else ""))
-    return 0
-
-
-def cmd_comments(args, ctx) -> int:
-    """List an issue's comments as one line each: time, cid, first line.
-
-    Exists because hunting a cid with repeated full-body fetches is the
-    slowest possible read (2026-12-01: a worker burned 20+ turns on it).
-    ``--grep`` filters on the body, ``--last`` caps the count, ``--full``
-    prints matching bodies instead of one-liners.
-    """
-    repo = _repo(args.project, ctx.projects)
-    rows = _call("GET", f"/repos/{repo}/issues/{args.issue}/comments?per_page=100",
-                 **ctx.call) or []
-    if args.grep:
-        rows = [r for r in rows if args.grep in (r.get("body") or "")]
-    if args.last:
-        rows = rows[-args.last:]
-    for r in rows:
-        first = (r.get("body") or "").strip().splitlines()
-        head = (first[0] if first else "")[:100]
-        print(f"{(r.get('created_at') or '')[:16]} {r.get('id')} {head}")
-        if args.full:
-            print((r.get("body") or "")[: args.chars])
-            print("---")
-    print(f"({len(rows)} comments)")
-    return 0
-
-
-def cmd_list(args, ctx) -> int:
-    repo = _repo(args.project, ctx.projects)
-    rows = _call("GET", f"/repos/{repo}/issues?state={args.state}&per_page={args.limit}",
-                 **ctx.call)
-    for row in _rows(rows):
-        if "pull_request" in row:
-            continue
-        labels = ",".join(str(x.get("name")) for x in row.get("labels", [])) or "-"
-        print(f"#{row['number']:>4} [{labels}] {row['title'][:70]}")
-    return 0
-
-
 # -------------------------------------------------------------------- entry
 class _Ctx:
     """Everything a command needs, resolved once.
@@ -1274,6 +1226,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-short-sid", action="store_true", dest="allow_short_sid",
                    help="逃生门：明知是残号也照登记（会打 WARN）")
     p.set_defaults(func=cmd_bind)
+
+    from . import issue_cli_query as _q  # 懒导入：query 模块反向 import 本模块的 helpers
+    cmd_show, cmd_comments, cmd_list = _q.cmd_show, _q.cmd_comments, _q.cmd_list
 
     p = sub.add_parser("comments", help="列评论：时间 cid 首行（找 cid 用这条，别翻全文）")
     common(p)
