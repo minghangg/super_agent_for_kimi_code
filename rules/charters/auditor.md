@@ -31,7 +31,7 @@
 ## 3. 什么时候跑
 
 - 每完成一批（或每 5 次收口）跑一次；任务书末行写 `audit?`。
-- 由 <supervisor> 派单：`python -m super_agent.dispatch_cli --session <auditor_id>`，任务书给「批次＋文件路径列表」。
+- 由 <supervisor> 派单：`python -m super_agent.dispatch_cli --session <auditor_id> --task "<批次＋文件路径列表>"`。
 - <supervisor> 拿到后只做三件事：**采纳（立规/改规）、记 backlog、丢弃并写理由**。
 
 ## 4. 产出

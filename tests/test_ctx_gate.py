@@ -348,6 +348,47 @@ class CliMapping(Fixture):
         self.assertIn("--self-test: 35/35 通过", proc.stdout)
 
 
+class HelpText(unittest.TestCase):
+    """``--help`` must not crash: argparse %-formats every help string.
+
+    A literal ``%`` inside ``help=`` reaches ``self._get_help_string(action) %
+    params`` and raises ``ValueError: unsupported format character``. The
+    offending string here described the 90% hard cap, so the one command a
+    reader runs first -- ``--help`` -- was the one that died (measured
+    2026-12-01, #167 QA r2). ``dispatch_cli`` already escaped its own copy as
+    ``%%``; this class pins the same rule for this module.
+    """
+
+    def test_help_exits_zero_and_prints_usage(self):
+        proc = subprocess.run([sys.executable, "-m", "super_agent.ctx_gate",
+                               "--help"], cwd=str(ROOT), capture_output=True,
+                              text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("usage:", proc.stdout)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_the_percent_sign_still_reaches_the_reader(self):
+        """Escaping the format is not permission to drop the character."""
+        proc = subprocess.run([sys.executable, "-m", "super_agent.ctx_gate",
+                               "--help"], cwd=str(ROOT), capture_output=True,
+                              text=True, timeout=120)
+        self.assertIn("90%", proc.stdout)
+
+    def test_a_bare_percent_in_help_still_crashes(self):
+        """Counter-example: the defect is in argparse, so show it is real.
+
+        Without this, "help works" would be unfalsifiable -- a --help that
+        never formatted anything would pass just as well.
+        """
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--force", action="store_true",
+                            help="显式越过门禁（≥90% 仍拒）")
+        with self.assertRaises(ValueError):
+            parser.parse_args(["--help"])
+
+
 class Neutrality(unittest.TestCase):
     def test_source_has_no_private_literals_or_private_imports(self):
         text = Path(ctx_gate.__file__).read_text(encoding="utf-8")

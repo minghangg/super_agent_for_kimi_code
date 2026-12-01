@@ -22,12 +22,15 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from super_agent import agent_config, charters, dispatch_cli
+
+ROOT = Path(__file__).resolve().parent.parent
 
 # Assembled from fragments on purpose: the gate scans this file too, and the
 # point of the check below is that the *shipped* paths carry no workbench name.
@@ -292,6 +295,8 @@ class RunnableCommands(unittest.TestCase):
               "python tools/" + "sess.py",
               "dispatch" + ".py --session")
 
+    MODULE_CALL = re.compile(r"python -m (super_agent\.[a-z_]+)", re.IGNORECASE)
+
     def test_no_shipped_rule_names_a_command_that_cannot_run(self):
         roots = [Path(charters.__file__).resolve().parents[1] / "rules"]
         bad = {}
@@ -309,6 +314,60 @@ class RunnableCommands(unittest.TestCase):
 
         for module in ("super_agent.ctx_gate", "super_agent.dispatch_cli"):
             self.assertIsNotNone(util.find_spec(module), module)
+
+    def _modules_named_by_rules(self) -> set[str]:
+        root = Path(charters.__file__).resolve().parents[1] / "rules"
+        found = set()
+        for f in sorted(root.rglob("*.md")):
+            found.update(self.MODULE_CALL.findall(f.read_text(encoding="utf-8")))
+        return found
+
+    def test_every_module_named_by_the_rules_actually_answers(self):
+        """#167 QA r2: ``importable`` is not ``runnable``, and the gap is silent.
+
+        ``python -m super_agent.X`` on a module with no ``if __name__`` guard
+        exits **0 and prints nothing** -- the shell reports success and the
+        reader learns nothing. That is the same defect as the missing entry
+        point (a command that does not do what the rule promises), just wearing
+        a success code, so the judge is the signature rather than "does the file
+        exist": rc=0 with empty output is a silent no-op, whatever the reason.
+
+        Measured 2026-12-01 on the round-1 tree: ``pm_dispatch_cli`` had no
+        guard, so the two ``pm.md`` rows pointed at a command that printed 0
+        bytes. Nothing in the old version of this class could see that.
+        """
+        import subprocess
+        import sys
+
+        silent = {}
+        for module in sorted(self._modules_named_by_rules()):
+            proc = subprocess.run([sys.executable, "-m", module, "--help"],
+                                  capture_output=True, text=True, cwd=str(ROOT),
+                                  timeout=120)
+            out = proc.stdout + proc.stderr
+            if proc.returncode == 0 and not out.strip():
+                silent[module] = "rc=0, no output"
+        self.assertEqual(
+            silent, {},
+            "these rules name a module that exits 0 without saying anything: "
+            f"{silent}")
+
+    def test_the_silent_no_op_is_recognised(self):
+        """Counter-example: the judge above must fire on a known-bad module.
+
+        ``super_agent.pm_dispatch_cli`` ships a parser builder and no guard, so
+        it stays the fixture for this defect until something gives it a CLI.
+        """
+        import subprocess
+        import sys
+
+        proc = subprocess.run([sys.executable, "-m", "super_agent.pm_dispatch_cli",
+                               "--help"], capture_output=True, text=True,
+                              cwd=str(ROOT), timeout=120)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual((proc.stdout + proc.stderr).strip(), "",
+                         "if this module gained a CLI, point the fixture at "
+                         "another guardless module instead of dropping the check")
 
 
 class CrossReferences(unittest.TestCase):

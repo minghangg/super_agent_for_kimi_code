@@ -61,11 +61,13 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 
 **长命助手的 60/75 规则不变**（≥60% 由 <supervisor> 判交接、≥75% 强制交接），但注意：
 **派单门禁会先拦**——`steward` 是固定键，复用本会话派单时
-`python -m super_agent.ctx_gate` / `python -m super_agent.dispatch_cli --session` 会在 ≥60% 直接拒派（rc=4），
+`python -m super_agent.dispatch_cli --session` 会在 ≥60% 直接拒派（rc=4），
 轮不到「<supervisor> 判」。所以到 60% 就该主动报 <supervisor> 换血，别等到被门禁挡住。
+自测够不够格交班用 `python -m super_agent.ctx_gate --name steward`：**rc=4 或 5 即该换血**，
+rc=0 是放行（ctx 未知时也会放行并在输出里写明）。
 
 触发：当日 `state/ledger.jsonl` ≥30 行／任务书末行 `handoff?`／<supervisor> 说你跑题／
-**`ctx_gate.py --name steward` 返回 4 或 5**。
+**`python -m super_agent.ctx_gate --name steward` 返回 4 或 5**。
 动作：写 `state/asst_handoff/steward_<YYYYMMDD-HHmm>.md`（已验证／未验证／下一步），交新任 steward，旧会话归档。
 
 上面这些数字是**默认值**，部署可在 `agent.json` 的 `ctx_gate.thresholds` 里改；含义、配置写法与非法值处置见 `docs/ctx_gate.md`（#173）。改线不改判定顺序。

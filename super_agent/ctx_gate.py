@@ -485,7 +485,8 @@ def main(argv=None) -> int:
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--id", dest="sid", help="目标会话 sid")
     g.add_argument("--name", dest="name", help="sessions 表里的键名")
-    ap.add_argument("--force", action="store_true", help="显式越过门禁（≥90% 仍拒）")
+    ap.add_argument("--force", action="store_true",
+                    help="显式越过门禁（≥90%% 仍拒）")
     ap.add_argument("--operator", default=os.environ.get("AGENT_ROLE", ""),
                     help="谁在用 --force（记进 ledger）")
     ap.add_argument("--role", default=os.environ.get("AGENT_ROLE", "pm"), help="记录用的角色")
