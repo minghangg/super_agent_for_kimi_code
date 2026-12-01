@@ -20,11 +20,17 @@ so a broken index is a repairable condition, and :func:`load` reports it instead
 of silently starting from an empty list (that would append a fresh batch to a
 history that is still on disk).
 
-Retention is **recorded, never enforced**. §7 closes with "自动删除不在本单开放，
-清理永远另走清单和授权", and the artifact design (``05-artifact-recycle-bin``)
-gives the two policy names used here: ``scratch`` 7 days, ``evidence`` 30 days,
-``pinned`` never. ``expires_at`` is therefore informational — nothing in this
-repository reads it to delete anything.
+Retention is **recorded here, enforced elsewhere** (#161). §7 closes with "自动删除
+不在本单开放，清理永远另走清单和授权", and the artifact design
+(``05-artifact-recycle-bin``) gives the two policy names used here: ``scratch``
+7 days, ``evidence`` 30 days, ``pinned`` never.
+
+Since #161 the record has a consumer, but not in this module:
+:mod:`super_agent.workbench_archive_prune` reads it to list expired batches and,
+after per-batch confirmation, deletes one. This file still holds **no delete
+call** — it writes the index, including the ``deleted_at`` stamp the pruner
+takes *before* removing anything, because that order is what makes a half-done
+prune visible instead of silent.
 """
 from __future__ import annotations
 
@@ -53,8 +59,13 @@ DEFAULT_POLICY = {"issues": "evidence", "artifacts": "scratch"}
 
 #: The keys one batch entry may carry. Anything else in a hand-written index is
 #: dropped on the next write, which keeps the file's shape reviewable.
+#:
+#: ``deleted_at`` (#161) is here rather than added later by a prune module's own
+#: writer: :func:`append` rebuilds every row from this tuple, so a key missing
+#: from it is dropped on the next archive — a deleted batch would reappear as
+#: live. One list, one shape.
 ENTRY_KEYS = ("archive_id", "kind", "source", "target", "files", "bytes",
-              "sha256", "created_at", "retention", "manifest")
+              "sha256", "created_at", "retention", "manifest", "deleted_at")
 
 
 def index_path(root) -> Path:
@@ -88,27 +99,44 @@ def load(root) -> tuple[dict, str]:
 def entry(*, archive_id: str, kind: str, source: str, target: str,
           files: int, total_bytes: int, sha256: str, created_at: str,
           retention: dict, manifest: str) -> dict:
-    """One batch entry, in the only shape the index may hold."""
+    """One batch entry, in the only shape the index may hold.
+
+    ``deleted_at`` is written as ``None`` rather than left absent: the entry's
+    field set is what #81 asserts an index holds, and a key that appears only
+    after a prune would make "not deleted" and "written by an older version"
+    the same bytes. ``None`` means "still here", which is the truth at archive
+    time.
+    """
     return {"archive_id": archive_id, "kind": kind, "source": source,
             "target": target, "files": int(files), "bytes": int(total_bytes),
             "sha256": sha256, "created_at": created_at,
-            "retention": retention, "manifest": manifest}
+            "retention": retention, "manifest": manifest, "deleted_at": None}
 
 
-def retention_for(kind: str, policy=None) -> dict:
+def retention_for(kind: str, policy=None, *, doc: dict | None = None) -> dict:
     """The retention record for one batch; ``policy`` defaults per kind.
 
     ``expires_at`` counts from the archive's own creation, because the Issue's
     close time is not an input of this operation. The artifact design dates
     retention from the later of "last used" and "Issue closed"; recording the
-    archive time is the conservative stand-in, and since nothing deletes on this
-    field yet, an early date can only ever be inspected, not acted on.
+    archive time is the conservative stand-in.
+
+    ``doc`` is the workbench's own document (#161): a configured
+    ``retention.<policy>`` becomes the recorded day count, so a batch archived
+    under a 1-day policy says 1 rather than the built-in 30. Absent or
+    unconfigured, the shipped table answers — an archive is not where a
+    configuration typo should first surface, and ``config.validate`` has already
+    refused one at load time.
     """
+    from . import workbench_retention
+
     name = str(policy or "").strip() or DEFAULT_POLICY.get(kind, "evidence")
     if name not in RETENTION_DAYS:
         raise ValueError(f"保留策略只能是 {', '.join(sorted(RETENTION_DAYS))}，"
                          f"实际 {name!r}")
-    return {"policy": name, "days": RETENTION_DAYS[name]}
+    return {"policy": name,
+            "days": workbench_retention.table(doc or {}).get(name,
+                                                             RETENTION_DAYS[name])}
 
 
 def stamp(now: float) -> str:
@@ -132,6 +160,32 @@ def append(root, row: dict) -> Path:
     atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=1,
                                        sort_keys=True) + "\n")
     return path
+
+
+def mark_deleted(root, archive_id: str, *, at: str) -> Path:
+    """Stamp ``deleted_at`` on one batch and write the index back (#161).
+
+    Written **before** any file is removed (硬判据 4): the stamp is the only
+    record that survives a crash between the mark and the ``rmtree``, and a
+    prune that deleted files without leaving a trace would make the next reader
+    treat a missing batch as "never archived".
+
+    Refuses an unknown id rather than appending a stub: a stamp on a batch the
+    index does not have would be a claim about nothing, and the caller's
+    confirmation was for a specific id.
+    """
+    doc, problem = load(root)
+    if problem:
+        raise ValueError(problem)
+    rows = doc.get("batches") or []
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("archive_id")) == archive_id:
+            row["deleted_at"] = at
+            path = index_path(root)
+            atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=1,
+                                               sort_keys=True) + "\n")
+            return path
+    raise ValueError(f"索引里没有批次 {archive_id!r}：拒绝为不存在的批次打删除标记")
 
 
 def write_manifest(row: dict, files: list[dict], *, batch: Path,
@@ -181,4 +235,4 @@ def _empty() -> dict:
 
 __all__ = ["DEFAULT_POLICY", "ENTRY_KEYS", "FORMAT_VERSION", "INDEX_REL",
            "MANIFEST_NAME", "RETENTION_DAYS", "append", "entry", "index_path",
-           "load", "retention_for", "stamp", "write_manifest"]
+           "load", "mark_deleted", "retention_for", "stamp", "write_manifest"]

@@ -27,9 +27,22 @@ from pathlib import Path
 
 
 def cmd_archive_scan(args) -> int:
-    """``archive-scan``: list candidates, and write the plan only on success."""
+    """``archive-scan``: list candidates, or the expired batches with ``--expired``.
+
+    ``--expired`` (#161) is a **different subject on the same command name**: not
+    "what would archive" but "what has outlived its window". It is a flag rather
+    than a fourth command because #161 names it that way, and reading is what
+    ``archive-scan`` already means — the deletion is a separate command precisely
+    so this one stays read-only.
+    """
     from . import workbench_service
 
+    if getattr(args, "expired", False):
+        from .cli_retention import render_archive_scan
+
+        out = workbench_service.archive_scan_expired(
+            root=getattr(args, "root", None))
+        return render_archive_scan(out, as_json=bool(getattr(args, "json", False)))
     out = workbench_service.archive_scan(
         getattr(args, "kind", None), root=getattr(args, "root", None),
         source=getattr(args, "source_dir", None))
@@ -99,7 +112,7 @@ def render_apply(out: dict, *, as_json: bool = False) -> int:
     print(f"  snapshot={ev['snapshot']}")
     print(f"  index={ev['index']}")
     print(f"  retention={ev['retention']['policy']} "
-          f"days={ev['retention']['days']}（只记录，不执行删除）")
+          f"days={ev['retention']['days']}（只记录；到期清单见 archive-scan --expired）")
     for warn in out["warnings"]:
         print(f"WARN {warn}", file=sys.stderr)
     return 0
@@ -158,6 +171,9 @@ def register(sub, cli_options) -> None:
                             "own live directory under the root)")
     p_asc.add_argument("--plan-out", default=None,
                        help="write the plan here for archive-apply --plan")
+    p_asc.add_argument("--expired", action="store_true",
+                       help="list archive batches past their retention window "
+                            "instead of candidates (read-only; #161)")
     p_asc.add_argument("--json", action="store_true",
                        help="machine-readable result")
     p_asc.set_defaults(func=cmd_archive_scan)

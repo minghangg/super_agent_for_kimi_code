@@ -284,12 +284,16 @@ backup_verify = workbench_backup.backup_verify
 migration_preview = workbench_migration.migration_preview
 migration_apply = workbench_migration.migration_apply
 
-#: Same pattern for archive (里程碑 2b-2, §7): §3 keeps every operation in this
-#: one service, and the file that grows per archive feature is
-#: :mod:`super_agent.workbench_archive`, not this facade.
+#: Same pattern for archive (里程碑 2b-2, §7), plus #161's retention pair — the
+#: only calls here that delete an archived batch or a backup package.
 archive_scan = workbench_archive.archive_scan
 archive_apply = workbench_archive.archive_apply
+archive_scan_expired = workbench_archive.archive_scan_expired
+archive_prune = workbench_archive.archive_prune
+backup_plan = workbench_backup.backup_plan
+backup_prune = workbench_backup.backup_prune
 
-__all__ = ["CONFIG_REL", "DIRS", "REQUIRED_DIRS", "archive_apply", "archive_scan",
-           "backup_create", "backup_verify", "init", "inspect", "migration_apply",
+__all__ = ["CONFIG_REL", "DIRS", "REQUIRED_DIRS", "archive_apply", "archive_prune",
+           "archive_scan", "archive_scan_expired", "backup_create", "backup_plan",
+           "backup_prune", "backup_verify", "init", "inspect", "migration_apply",
            "migration_preview", "validate"]

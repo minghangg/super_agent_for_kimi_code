@@ -79,6 +79,19 @@ DEFAULTS: dict = {
     # ``ledger_split`` is the one with no ``store`` twin: the ledger is the
     # statistics source, so it is split by month, never rotated or trimmed.
     "logs": {},
+    # #161: how long an archived batch is kept, per policy. Deliberately
+    # **empty**: the shipped numbers live in ``workbench_archive_index``
+    # (7/30/None) and matter only as the fallback -- a default here would be
+    # copied into every batch's recorded retention and outrank a deployment's
+    # own value. Absent key = "not configured, use the built-in table".
+    # ``retention.pinned`` accepts only ``null``: a pin with a day count is a
+    # deletable pin (``workbench_retention.problem`` refuses it).
+    "retention": {},
+    # #161: the backup packages' size cap and how they may be pruned. Empty for
+    # the same reason as ``retention``: no cap is the honest default for a fresh
+    # install, and ``manual_confirm`` is the only mode this code implements.
+    #   {"max_total_gb": 20, "prune_mode": "manual_confirm"}
+    "backup": {},
     "engine": {
         # Event-type allowlist: which event types the fast path reads.
         # The project/issue/action allowlist is a different dimension and lives

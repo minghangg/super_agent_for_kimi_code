@@ -17,14 +17,13 @@ rejected at load time because M0 grants no session-creation path.
 """
 from __future__ import annotations
 
-from . import timefmt
-from .config_defaults import DEFAULTS
-
 import copy
 import json
 import os
 from pathlib import Path
 
+from . import timefmt
+from .config_defaults import DEFAULTS
 
 MODES = ("observe", "assist")
 SOURCES = ("none", "fixture", "live")
@@ -112,6 +111,15 @@ def validate(cfg: dict) -> dict:
     if not isinstance(stale, (int, float)) or stale <= 0:
         raise ConfigError("store.outbox_stale_s must be a positive number")
     _validate_logs(cfg)
+    # #161: the two retention sections. Optional (an absent one means the
+    # shipped numbers), refused when they look configured and cannot be
+    # honoured -- a policy name nothing implements, a `pinned` with a day count,
+    # or a prune mode that would auto-delete a backup.
+    from . import workbench_retention
+
+    retention_problem = workbench_retention.problem(cfg)
+    if retention_problem:
+        raise ConfigError(retention_problem)
     allow = (cfg.get("engine") or {}).get("allowlist")
     if not isinstance(allow, list) or not all(isinstance(x, str) for x in allow):
         raise ConfigError("engine.allowlist must be a list of event type strings")

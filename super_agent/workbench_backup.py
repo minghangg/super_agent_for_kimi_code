@@ -15,7 +15,12 @@ resolves the root and enforces "a package path is required".
 """
 from __future__ import annotations
 
-from . import workbench_backup_create, workbench_backup_verify, workbench_root
+from . import (
+    workbench_backup_create,
+    workbench_backup_prune,
+    workbench_backup_verify,
+    workbench_root,
+)
 from .workbench_result import result
 
 
@@ -47,4 +52,24 @@ def backup_verify(path) -> dict:
     return workbench_backup_verify.verify(path)
 
 
-__all__ = ["backup_create", "backup_verify"]
+def backup_plan(root=None) -> dict:
+    """List the packages over the size cap (#161); see ``workbench_backup_prune``."""
+    try:
+        resolved, _source = workbench_root.resolve_root(root)
+    except workbench_root.WorkbenchRootMissing as exc:
+        return result("backup_prune", ok=False, code="root_missing",
+                      errors=[str(exc)])
+    return workbench_backup_prune.plan(root=resolved)
+
+
+def backup_prune(root=None, *, names=None, confirm: bool = False) -> dict:
+    """Delete the named over-cap packages; see ``workbench_backup_prune``."""
+    try:
+        resolved, _source = workbench_root.resolve_root(root)
+    except workbench_root.WorkbenchRootMissing as exc:
+        return result("backup_prune", ok=False, code="root_missing",
+                      errors=[str(exc)])
+    return workbench_backup_prune.prune(root=resolved, names=names, confirm=confirm)
+
+
+__all__ = ["backup_create", "backup_plan", "backup_prune", "backup_verify"]

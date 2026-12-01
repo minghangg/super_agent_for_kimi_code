@@ -129,12 +129,21 @@ def apply(plan) -> dict:
                                 "residual": residual, "partial": True},
                       errors=_cap(["归档后对账：" + line for line in residual]))
     created_at = workbench_archive_index.stamp(time.time())
+    from . import workbench_retention
+
+    doc, config_problem = workbench_retention.document(root)
+    if config_problem:
+        return result("archive_apply", ok=False, code="config_unreadable",
+                      evidence={"batch": str(batch), "snapshot": snapshot["path"]},
+                      errors=[(f"{config_problem}：读不出保留策略就无法记录正确的期限，"
+                               "批次内容在盘上，索引未写")])
     row = workbench_archive_index.entry(
         archive_id=archive_id, kind=kind, source=str(source),
         target=str(batch), files=len(files),
         total_bytes=sum(int(row["bytes"]) for row in files),
         sha256=_batch_digest(files), created_at=created_at,
-        retention=workbench_archive_index.retention_for(kind, plan.get("policy")),
+        retention=workbench_archive_index.retention_for(
+            kind, plan.get("policy"), doc=doc),
         manifest=str(batch / MANIFEST_NAME))
     try:
         workbench_archive_index.write_manifest(row, files, batch=batch,

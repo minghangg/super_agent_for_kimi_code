@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import (
     workbench_archive_apply,
+    workbench_archive_prune,
     workbench_archive_scan,
     workbench_root,
     workbench_trash,
@@ -84,4 +85,31 @@ def archive_apply(plan) -> dict:
     return workbench_archive_apply.apply(plan)
 
 
-__all__ = ["archive_apply", "archive_scan"]
+def archive_scan_expired(*, root=None, now=None) -> dict:
+    """List expired batches (#161); see :mod:`workbench_archive_prune`.
+
+    Root resolution is ``archive_scan``'s rule and its refusal, for the same
+    reason: a listing of this checkout's files under a deployment's name is a
+    wrong answer that looks like a right one.
+    """
+    try:
+        resolved, _source = workbench_root.resolve_root(root)
+    except workbench_root.WorkbenchRootMissing as exc:
+        return result("archive_scan_expired", ok=False, code="root_missing",
+                      errors=[str(exc)])
+    return workbench_archive_prune.scan(root=resolved, now=now)
+
+
+def archive_prune(*, root=None, archive_id=None, confirm: bool = False,
+                  now=None) -> dict:
+    """Delete one expired batch; see :mod:`workbench_archive_prune`."""
+    try:
+        resolved, _source = workbench_root.resolve_root(root)
+    except workbench_root.WorkbenchRootMissing as exc:
+        return result("archive_prune", ok=False, code="root_missing",
+                      errors=[str(exc)])
+    return workbench_archive_prune.prune(root=resolved, archive_id=archive_id,
+                                         confirm=confirm, now=now)
+
+
+__all__ = ["archive_apply", "archive_prune", "archive_scan", "archive_scan_expired"]
