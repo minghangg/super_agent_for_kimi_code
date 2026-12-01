@@ -375,10 +375,88 @@ class Round2Regressions(unittest.TestCase):
                                        "msg": "≥35%", "kind": "one-shot"})
         self.assertIn("refuse-35", probe.binding_blocker(rec))
 
-    def test_bind_is_allowed_after_create_and_after_reuse(self):
-        for word in ("create", "reuse"):
-            rec, _ = self.record(session="", gate={"verdict": word, "code": 0})
-            self.assertEqual(probe.binding_blocker(rec), "", word)
+    def test_create_verdict_allows_either_action(self):
+        rec, _ = self.record(session="", gate={"verdict": "create", "code": 0})
+        for creating in (True, False, None):
+            self.assertEqual(probe.binding_blocker(rec, creating=creating), "",
+                             f"creating={creating}")
+
+    def test_reuse_refuses_create_but_allows_taking_the_live_session(self):
+        """SR r3 (cid 7310618752): ``reuse`` is not "anything goes".
+
+        Taking the existing session is the point of ``reuse``; creating a second
+        one over a live binding is the two-workers failure the gate exists for.
+        """
+        rec, _ = self.record(session="session_" + "c" * 32,
+                             gate={"verdict": "reuse", "code": 0})
+        self.assertEqual(probe.binding_blocker(rec, creating=False), "")
+        self.assertEqual(probe.binding_blocker(rec, creating=None), "")
+        blocked = probe.binding_blocker(rec, creating=True)
+        self.assertIn("不要新建", blocked)
+        self.assertIn("--session <sid> --activated", blocked)
+
+    def test_bind_with_create_is_refused_after_a_reuse_check(self):
+        held = "session_" + "d" * 32
+        rec, path = self.record(session=held, session_created_here=False,
+                                gate={"verdict": "reuse", "code": 0})
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
+             "--create", "--cwd", "."])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             self.assertRaises(pd.Refused) as ctx:
+            pd.cmd_bind(args)
+        self.assertIn("不要新建", str(ctx.exception))
+        self.assertEqual(rec["session"], held)
+        self.assertEqual(rec["step"], "checked")
+
+    def test_bind_taking_the_live_session_after_reuse_is_allowed(self):
+        held = "session_11111111-2222-3333-4444-555555555555"
+        rec, path = self.record(session=held, session_created_here=False,
+                                gate={"verdict": "reuse", "code": 0})
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
+             "--session", held, "--activated"])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_thread_key", return_value="o/r#51"), \
+             mock.patch.object(pd, "_previous_binding", return_value="x"), \
+             mock.patch("super_agent.session_ledger.bind_session", return_value={}), \
+             mock.patch.object(pd, "_cfg", return_value={}), \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(pd.cmd_bind(args), 0)
+        self.assertEqual(rec["session"], held)
+        self.assertFalse(rec["session_created_here"])
+
+    # -- P2-7: every sentence in the refusal must actually work --------------
+    def test_the_blocked_advice_is_executable(self):
+        """SR r3 (cid 7310618752): the hint used to name a move ``back`` refuses.
+
+        The old sentence said "先 back 到 checked", and ``back --to checked`` from
+        ``checked`` raises. A hint that cannot be followed is worse than no hint:
+        the reader concludes the tool is broken, not the state.
+        """
+        rec, _ = self.record(session="session_" + "f" * 32,
+                             gate={"verdict": "blocked", "code": None})
+        message = probe.binding_blocker(rec, creating=True)
+        self.assertIn("back --to created", message)
+        # The advice, executed against the real state machine:
+        self.assertTrue(state.back_plan(dict(rec), "created")["allowed"])
+        # And the move it warns against really is illegal from here.
+        with self.assertRaises(state.StateError):
+            state.back_plan(dict(rec), "checked")
+
+    def test_the_refuse_advice_is_executable(self):
+        rec, _ = self.record(session="session_" + "g" * 32,
+                             gate={"verdict": "refuse-75", "code": 5})
+        message = probe.binding_blocker(rec, creating=True)
+        self.assertIn("back --to created", message)
+        self.assertTrue(state.back_plan(dict(rec), "created")["allowed"])
+
+    def test_no_advice_tells_the_reader_to_back_to_checked_while_checked(self):
+        for word in ("blocked", "refuse-35", "refuse-60"):
+            rec, _ = self.record(session="session_" + "h" * 32,
+                                 gate={"verdict": word, "code": 1})
+            message = probe.binding_blocker(rec, creating=True)
+            self.assertNotIn("back 到 checked", message, word)
 
     # -- P0-3: the same sid gate issue_cli applies ---------------------------
     def test_a_truncated_sid_is_refused_before_it_enters_the_ledger(self):
@@ -425,13 +503,33 @@ class Round2Regressions(unittest.TestCase):
              mock.patch.object(probe.agent_config, "projects_file", return_value=""):
             self.assertEqual(probe.github_only_projects(["a"]), ([], ""))
 
-    # -- P1-5: a relative cwd is anchored at the deployment -------------------
-    def test_a_relative_cwd_is_not_resolved_against_the_callers_directory(self):
-        deploy = Path(self.root) / "deploy"
-        with mock.patch.object(probe, "deployment_root", return_value=deploy):
-            got = probe.absolute_cwd(".")
-        self.assertEqual(Path(got), deploy.resolve())
-        self.assertNotEqual(Path(got), Path.cwd().resolve())
+    # -- P1-5: a relative cwd is refused, never anchored ----------------------
+    def test_a_relative_cwd_is_refused_and_names_project_field_and_value(self):
+        """SR r3: no basis may be guessed -- not the cwd, not the deployment root."""
+        with self.assertRaises(probe.RelativeCwd) as ctx:
+            probe.absolute_cwd(".", "demo")
+        message = str(ctx.exception)
+        self.assertIn("'demo'", message)
+        self.assertIn("'.'", message)
+        self.assertIn("绝对路径", message)
+
+    def test_a_relative_cwd_never_resolves_to_the_process_directory(self):
+        for raw in (".", "./x", "sub/dir"):
+            with self.assertRaises(probe.RelativeCwd):
+                probe.absolute_cwd(raw, "demo")
+
+    def test_the_display_helper_shows_the_refusal_instead_of_a_usable_path(self):
+        """``start`` must not print a directory the dispatcher would refuse."""
+        table = mock.Mock()
+        table.project.return_value = {"repo": "o/r", "cwd": "."}
+        note = probe.cwd_note(table, "demo")
+        self.assertIn("不可用", note)
+        self.assertIn("绝对路径", note)
+
+    def test_the_display_helper_shows_an_absolute_cwd_verbatim(self):
+        table = mock.Mock()
+        table.project.return_value = {"repo": "o/r", "cwd": str(self.root)}
+        self.assertEqual(Path(probe.cwd_note(table, "demo")), Path(self.root))
 
     def test_an_absolute_cwd_passes_through(self):
         given = str(Path(self.root) / "checkout")
@@ -441,14 +539,16 @@ class Round2Regressions(unittest.TestCase):
         with self.assertRaises(LookupError):
             probe.absolute_cwd("")
 
-    def test_an_undeclared_root_refuses_instead_of_guessing_the_cwd(self):
-        missing = pd.agent_config.WorkbenchRootMissing("未声明")
-        with mock.patch.object(pd.agent_config, "root", side_effect=missing), \
-             mock.patch("super_agent.workbench_root.infer_from_runtime",
-                        return_value=None), \
-             self.assertRaises(LookupError) as ctx:
-            probe.deployment_root(self.root, None)
-        self.assertIn("不要把相对 cwd 按调用方当前目录解析", str(ctx.exception))
+    def test_an_undeclared_root_is_irrelevant_because_no_root_is_consulted(self):
+        """The old design asked the workbench for a base; the ruling removed that.
+
+        Kept as a counter-example: a relative value must be refused even when a
+        deployment root *is* available, because consulting it is the guess.
+        """
+        with mock.patch.object(probe.agent_config, "root",
+                               return_value=(Path(self.root), "env")), \
+             self.assertRaises(probe.RelativeCwd):
+            probe.absolute_cwd(".", "demo")
 
     # -- P2-6: one sentence, one place ---------------------------------------
     def test_the_two_readers_of_a_binding_say_the_same_thing(self):

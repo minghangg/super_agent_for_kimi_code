@@ -104,7 +104,7 @@ def cmd_start(args) -> int:
     table = _allowlist(args.allowlist)
     projects = probe.project_names(table)
     if args.list:
-        for line in probe.list_rows(table, _runtime_root(), ROOT):
+        for line in probe.list_rows(table):
             print(line)
         extra, problem = probe.github_only_projects(projects)
         if problem:
@@ -128,7 +128,10 @@ def cmd_start(args) -> int:
               f"，session={record.get('session') or '无'}")
         print("  继续下一步，或用 back 回退；要重来请 back 到 created")
     entry = probe.entry_of(table, args.project)
-    print(f"项目 {args.project}：repo={entry.get('repo')}  cwd={entry.get('cwd')}")
+    # Same call ``--list`` uses (SR r3): what this prints is what ``bind --create``
+    # will pass to the dispatcher, or the refusal that stops it.
+    print(f"项目 {args.project}：repo={entry.get('repo')}"
+          f"  cwd={probe.cwd_note(table, args.project)}")
     print(f"角色 {args.role}；单号 #{int(args.issue)}")
     return EXIT_OK
 
@@ -182,7 +185,7 @@ def cmd_bind(args) -> int:
     record, path = _load_record(args)
     if record["step"] != "checked":
         raise state.StateError(f"bind 之前必须是 checked，当前 {record['step']}")
-    blocker = probe.binding_blocker(record)
+    blocker = probe.binding_blocker(record, creating=bool(args.create))
     if blocker:
         raise Refused(blocker)
     thread = _thread_key(record, _allowlist(args.allowlist))
@@ -253,8 +256,7 @@ def _session_cwd(record: dict, args) -> str:
         return str(Path(args.cwd).expanduser())
     if record["role"] == "worker":
         try:
-            return probe.worker_cwd(_allowlist(args.allowlist), record["project"],
-                                    _runtime_root(), ROOT)
+            return probe.worker_cwd(_allowlist(args.allowlist), record["project"])
         except LookupError as exc:
             raise Refused(str(exc)) from None
     try:

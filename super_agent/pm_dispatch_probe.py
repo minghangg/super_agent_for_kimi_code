@@ -156,7 +156,7 @@ def verdict(role: str, bound: dict, gate: dict | None, gate_error: str = "") -> 
             "reason": f"阻断：{recorded['msg']}（rc={recorded['code']}）"}
 
 
-def binding_blocker(record: dict) -> str:
+def binding_blocker(record: dict, creating: bool | None = None) -> str:
     """Why ``bind`` may not proceed from this record, or ``""``.
 
     ``check`` decides; this is what makes the decision **binding** (QA
@@ -164,25 +164,31 @@ def binding_blocker(record: dict) -> str:
     only looked at ``record["step"]``, so a scheduler could create a second
     session over a live binding while the previous step had just said not to.
 
-    The rule differs by verdict, and the difference matters:
-
-    * ``create`` -- nothing is bound; a new session is the only way forward;
-    * ``reuse`` -- a live binding the gate allows; bind it as-is (``--create``
-      would leave two);
-    * ``blocked`` -- the gate could not answer. Refuse, because the position is
-      occupied: archive it first (``back``) or confirm by hand, then re-``check``;
-    * ``refuse`` -- the gate said no. Same refusal, different sentence: the
-      session is alive but cannot take more work.
+    ``creating`` is the second dimension (SR r3, cid 7310618752): the verdict
+    alone does not say what ``bind`` is about to do. ``reuse`` means the live
+    binding is the one to use -- binding it is right, **creating** over it leaves
+    two workers on one position, which is the failure this gate exists for.
+    ``None`` means "not asking about the action", which keeps the verdict-only
+    question answerable for callers that only have the record.
     """
     verdict_word = str(((record.get("gate") or {}).get("verdict")) or "")
+    held = str(record.get("session") or "")
+    tail = f"（当前绑定 {held[:16]}…）" if held else ""
     # ``refuse`` covers the labelled forms too (``refuse-35``, ``refuse-60``):
     # the gate names the line it applied, and the prefix is what it has in common.
-    occupied = verdict_word == "blocked" or verdict_word.startswith("refuse")
-    if occupied:
-        held = str(record.get("session") or "")
-        tail = f"（当前绑定 {held[:16]}…）" if held else ""
-        return (f"check 的结论是 {verdict_word}{tail}：该位置已被占用。"
-                f"先 back 到 checked 并归档旧会话，或人工确认后重跑 check")
+    if verdict_word == "blocked":
+        return (f"check 的结论是 blocked{tail}：门禁没答上来，位置可能已被占用。"
+                f"先人工确认该会话是不是活的；要重新判定直接再跑 check"
+                f"（check 可重复执行）。要放弃本单记录用 back --to created"
+                f"（back 只能往回走，--to checked 在 checked 状态下非法）")
+    if verdict_word.startswith("refuse"):
+        return (f"check 的结论是 {verdict_word}{tail}：该会话已到上限，不能接新活。"
+                f"要重新判定直接再跑 check（例如上限已回落，check 可重复执行）。"
+                f"要换会话就先 back --to created 撤销本单记录，再重新 start"
+                f"（back 只能往回走，--to checked 在 checked 状态下非法）")
+    if verdict_word == "reuse" and creating:
+        return (f"check 的结论是 reuse{tail}：该位置已有可用会话，**不要新建**。"
+                f"复用请直接 --session <sid> --activated（去掉 --create）")
     return ""
 
 
@@ -198,67 +204,53 @@ def ask_gate(sid: str) -> tuple[dict, str]:
         return {}, str(exc)
 
 
-def deployment_root(runtime_root=None, checkout=None) -> Path:
-    """The workbench root, from the one resolver that owns it.
+class RelativeCwd(LookupError):
+    """A project's ``cwd`` is not absolute. **Never resolved**, only refused.
 
-    ``agent_config.root()`` answers the neutral name (``engine.workbench_root``,
-    ``$SAFKC_WORKBENCH``) and falls back to the retired spelling only when a
-    deployment still writes it -- so this asks once instead of re-deriving an
-    order that ``workbench_root_declared`` already owns.
+    SR ruling r3 (cid 7310618752): ``allowlist.json`` 的项目 ``cwd`` 必须是绝对
+    路径。Every candidate runner-up -- the deployment root, its parent, a
+    checkout guessed from the repo name -- is a guess, and a guess is how the
+    same entry came to name two directories in two rounds. This is the same
+    principle ``agent.session_root`` already follows: unset means refuse, never
+    infer.
 
-    When nothing is declared the runtime root is asked for evidence
-    (``infer_from_runtime`` needs a real ``events.jsonl`` and a workbench
-    marker). No evidence, no answer: this raises rather than returning the
-    process's working directory, because that fallback is the failure being
-    fixed (QA 7309923077 P1-5).
+    ``LookupError`` because the callers already handle "this declaration cannot
+    be used" as one refusal with one exit code; a second exception type would
+    give one missing fact two identities.
     """
-    from super_agent import workbench_root
-    try:
-        declared, _source = agent_config.root()
-    except workbench_root.WorkbenchRootMissing:
-        declared = None
-    if declared is not None:
-        return Path(declared).resolve()
-    inferred = workbench_root.infer_from_runtime(runtime_root, checkout=checkout)
-    if inferred is None:
-        raise LookupError(
-            "无法确定工作台根：allowlist 的 cwd 是相对路径，需要按部署根解析。"
-            "请配 $SAFKC_WORKBENCH 或 agent.json 的 workbench 根，"
-            "不要把相对 cwd 按调用方当前目录解析")
-    return inferred
 
 
-def absolute_cwd(raw: str, runtime_root=None, checkout=None) -> str:
-    """An absolute ``cwd``; a relative one is anchored at the deployment root.
+def absolute_cwd(raw: str, project: str = "") -> str:
+    """The declared ``cwd``, or a refusal naming the project and the value.
 
-    Anchoring is not a convenience: a relative value in a tracked allowlist
-    describes the deployment's layout, and resolving it against the caller's
-    directory makes one entry name two directories. ``dispatch_cli`` calls
-    ``os.path.abspath`` on what it is given, so passing ``"."`` through would put
-    the session wherever the PM happened to run from -- measured as the exact
-    accident the Issue's addendum records.
+    Absolute passes through. Relative raises :class:`RelativeCwd` with the
+    project, the field and the value, plus the fix -- because the reader has to
+    be able to edit the file without going to look up what shape was expected.
     """
-    path = Path(str(raw or "")).expanduser()
-    if not str(raw or "").strip():
-        raise LookupError("cwd 是空值：allowlist 的条目必须声明目录")
-    if path.is_absolute():
-        return str(path)
-    return str((deployment_root(runtime_root, checkout) / path).resolve())
+    text = str(raw or "").strip()
+    label = f"项目 {project!r} 的 allowlist cwd" if project else "allowlist cwd"
+    if not text:
+        raise LookupError(f"{label} 是空值：必须声明一个绝对目录")
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        raise RelativeCwd(
+            f"{label} 不是绝对路径：{text!r}。allowlist 的 cwd 必须是绝对路径"
+            f"（SR 裁定：不解析、不锚定任何基准目录）。请把它改成绝对路径，"
+            f"例如 <该项目的检出根>")
+    return str(path)
 
 
-def worker_cwd(table, project: str, runtime_root=None, checkout=None) -> str:
+def worker_cwd(table, project: str) -> str:
     """The project's ``cwd`` as an absolute directory, or a refusal.
 
-    One function for both readers (``--list`` display and session creation), so
-    what the PM is shown is what the session gets.
+    **One function for both readers** -- ``start``'s summary and ``--list``'s
+    display use the same call, so what the PM is shown is what the session gets
+    (SR r3: ``tools/pm_dispatch.py:131`` must agree with ``--list``).
     """
-    raw = str(entry_of(table, project).get("cwd") or "")
-    if not raw:
-        raise LookupError(f"项目 {project} 在 allowlist 里没有 cwd")
-    return absolute_cwd(raw, runtime_root, checkout)
+    return absolute_cwd(str(entry_of(table, project).get("cwd") or ""), project)
 
 
-def list_rows(table, runtime_root=None, checkout=None) -> list[str]:
+def list_rows(table) -> list[str]:
     """One tab-separated line per project, with the **resolved** cwd.
 
     Shows the answer rather than the declaration (QA 7309923077 P1-5):
@@ -274,9 +266,23 @@ def list_rows(table, runtime_root=None, checkout=None) -> list[str]:
             resolved = "(未声明)"
         else:
             try:
-                resolved = absolute_cwd(raw, runtime_root, checkout)
+                resolved = absolute_cwd(raw, name)
             except LookupError as exc:
-                resolved = f"(解析不出：{exc})"
+                resolved = f"(不可用：{exc})"
         rows.append(f"{name}\t{entry.get('repo', '')}\t{raw}"
                     f"\t→ {resolved}\tmode={entry.get('mode', '')}")
     return rows
+
+
+def cwd_note(table, project: str) -> str:
+    """The ``cwd`` cell for a human: the absolute directory, or why there is none.
+
+    Display only -- it never forwards a value to the dispatcher. The refusal
+    sentence is included rather than swallowed, so ``start`` shows the same fact
+    ``bind --create`` would refuse on instead of printing a path that would not
+    be used.
+    """
+    try:
+        return worker_cwd(table, project)
+    except LookupError as exc:
+        return f"不可用（{exc}）"
