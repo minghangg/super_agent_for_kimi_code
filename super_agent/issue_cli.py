@@ -44,19 +44,15 @@ import argparse
 import datetime as dt
 import json
 import os
-import re
 import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
 
-from . import agent_config
+from . import agent_config, issue_prefix, issue_transport, markers
 from . import allowlist as allowlist_mod
 from . import config as config_mod
 from . import flow as flow_mod
-from . import issue_prefix
-from . import issue_transport
-from . import markers
 from . import role_config as roles_mod
 from . import session_ledger as ledger_mod
 
@@ -181,8 +177,8 @@ def _missing_projects_message(path: Path) -> str:
     candidates = [
         f"--projects-file <路径>（本次尝试：{path}）",
         f"${PROJECTS_ENV}（当前：{os.environ.get(PROJECTS_ENV) or '未设置'}）",
-        f"{agent_config.config_path()} 的 github.projects_file"
-        f"（当前：{agent_config.projects_file() or '未配置'}）",
+        (f"{agent_config.config_path()} 的 github.projects_file"
+        f"（当前：{agent_config.projects_file() or '未配置'}）"),
         f"{agent_config.config_path()} 的 github.projects 内联表（当前：空）",
     ]
     listed = "\n  ".join(f"{i}) {c}" for i, c in enumerate(candidates, 1))
@@ -1055,7 +1051,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="逃生门：明知是残号也照登记（会打 WARN）")
     p.set_defaults(func=cmd_bind)
 
-    from . import issue_cli_query as _q  # 懒导入：query 模块反向 import 本模块的 helpers
+    from . import (
+        issue_cli_query as _q,  # 懒导入：query 模块反向 import 本模块的 helpers
+    )
     cmd_show, cmd_comments, cmd_list = _q.cmd_show, _q.cmd_comments, _q.cmd_list
 
     p = sub.add_parser("comments", help="列评论：时间 cid 首行（找 cid 用这条，别翻全文）")

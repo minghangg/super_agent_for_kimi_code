@@ -62,7 +62,7 @@ def delivery_name(name: str, table: roles_mod.RoleConfig) -> str:
         print(f"  ⚠ --worker-name={text!r} 看起来少了角色前缀。"
               f"引擎用精确相等把交付挂到 assignment，少前缀即 assignment.unmatched。",
               file=sys.stderr)
-        print(f"  ⚠ 正确写法是完整会话键名，例如 wk-ISS-92-dev-20261118。",
+        print("  ⚠ 正确写法是完整会话键名，例如 wk-ISS-92-dev-20261118。",
               file=sys.stderr)
     return text
 
@@ -78,12 +78,12 @@ def already_prefixed(body: str, prefix: str) -> bool:
     """
     first = (body or "").lstrip()
     if prefix.lower() == "[pm]":
-        return bool(re.match(r"\[PM(?::TASK)?\]", first, re.I))
+        return bool(re.match(r"\[PM(?::TASK)?\]", first, re.IGNORECASE))
     if ":" in prefix:
         bare = prefix.split(":", 1)[0].rstrip("]")
-        return bool(re.match(re.escape(bare) + r"[:]", first, re.I))
+        return bool(re.match(re.escape(bare) + r"[:]", first, re.IGNORECASE))
     bare = prefix.rstrip("]")
-    return bool(re.match(re.escape(bare) + r"[:\]]", first, re.I))
+    return bool(re.match(re.escape(bare) + r"[:\]]", first, re.IGNORECASE))
 
 
 def prefix(role: str, worker_name: str | None, table: roles_mod.RoleConfig,

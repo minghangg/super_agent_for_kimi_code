@@ -95,7 +95,7 @@ def toml_load(path: str) -> dict:
                 ) from exc
         try:
             return parser.loads(raw.decode("utf-8-sig"))  # type: ignore[no-any-return]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise CatalogError(f"cannot parse {path}: {exc}") from exc
     return tomllib.loads(raw.decode("utf-8-sig"))
 

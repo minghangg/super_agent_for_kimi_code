@@ -170,3 +170,18 @@ def back_plan(record: dict, to: str) -> dict:
 
 def _now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def open_or_create(root: Path, project: str, issue, role: str) -> tuple[dict, Path, bool]:
+    """``(record, path, created)`` -- resume a run, or start one.
+
+    Resuming rather than overwriting is the point: a PM that runs ``start`` again
+    after a ``check`` must not silently drop back to ``created`` and lose the
+    gate's answer, because the next step reads it.
+    """
+    path = state_path(root, project, issue, role)
+    if path.is_file():
+        return load(path), path, False
+    record = new_record(project, issue, role)
+    save(path, record)
+    return record, path, True

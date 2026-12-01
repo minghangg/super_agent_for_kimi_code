@@ -19,14 +19,16 @@ Run: ``python -m pytest tests/test_pm_dispatch.py -q``
 """
 from __future__ import annotations
 
-import io
 import importlib.util
+import io
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from super_agent import pm_dispatch_ops as ops
+from super_agent import pm_dispatch_probe as probe
 from super_agent import pm_dispatch_state as state
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -81,9 +83,9 @@ class StateMachine(unittest.TestCase):
             state.back_plan(self.record(step="done"), "dispatched")
 
     def test_an_absent_record_is_an_error_not_an_empty_record(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(state.StateError):
-                state.load(Path(tmp) / "absent.json")
+        with tempfile.TemporaryDirectory() as tmp, \
+             self.assertRaises(state.StateError):
+            state.load(Path(tmp) / "absent.json")
 
 
 class RecordRoundTrip(unittest.TestCase):
@@ -123,19 +125,19 @@ class StepOrdering(unittest.TestCase):
     def test_bind_before_check_is_refused(self):
         """The refusal is a StateError; ``main`` is what turns it into rc=4."""
         with mock.patch.object(pd, "_load_record", return_value=(self.rec, self.path)), \
-             mock.patch.object(pd, "_runtime_root", return_value=self.root):
-            with self.assertRaises(state.StateError) as ctx:
-                pd.cmd_bind(self.args)
+             mock.patch.object(pd, "_runtime_root", return_value=self.root), \
+             self.assertRaises(state.StateError) as ctx:
+            pd.cmd_bind(self.args)
         self.assertIn("checked", str(ctx.exception))
 
     def test_main_maps_a_state_error_to_its_own_exit_code(self):
         argv = ["bind", "--project", "demo", "--issue", "11", "--role", "worker",
                 "--session", "session_" + "d" * 32, "--activated"]
+        err = io.StringIO()
         with mock.patch.object(pd, "_load_record", return_value=(self.rec, self.path)), \
-             mock.patch.object(pd, "_runtime_root", return_value=self.root):
-            err = io.StringIO()
-            with redirect_stderr(err), redirect_stdout(io.StringIO()):
-                self.assertEqual(pd.main(argv), pd.EXIT_BAD_STATE)
+             mock.patch.object(pd, "_runtime_root", return_value=self.root), \
+             redirect_stderr(err), redirect_stdout(io.StringIO()):
+            self.assertEqual(pd.main(argv), pd.EXIT_BAD_STATE)
         self.assertIn("状态错", err.getvalue())
 
     def test_a_session_without_the_activated_marker_is_refused(self):
@@ -144,9 +146,9 @@ class StepOrdering(unittest.TestCase):
             ["bind", "--project", "demo", "--issue", "11", "--role", "worker",
              "--session", "session_" + "d" * 32])
         with mock.patch.object(pd, "_load_record", return_value=(self.rec, self.path)), \
-             mock.patch.object(pd, "_runtime_root", return_value=self.root):
-            with self.assertRaises(pd.Refused) as ctx:
-                pd._obtain_session(self.rec, args)
+             mock.patch.object(pd, "_runtime_root", return_value=self.root), \
+             self.assertRaises(pd.Refused) as ctx:
+            pd._obtain_session(self.rec, args)
         self.assertIn("--activated", str(ctx.exception))
 
 
@@ -161,11 +163,11 @@ class CreatedSessionNeedsTheMarker(unittest.TestCase):
 
     def _run(self, stdout, stderr="", rc=0):
         done = mock.Mock(returncode=rc, stdout=stdout, stderr=stderr)
-        with mock.patch.object(pd.subprocess, "run", return_value=done):
-            return pd._dispatch_create(self.rec, ".", self.args)
+        with mock.patch.object(ops.subprocess, "run", return_value=done):
+            return ops.create_session("wk-demo", ".", timeout=60)
 
     def test_a_create_that_exited_zero_without_the_marker_is_refused(self):
-        with self.assertRaises(pd.Refused) as ctx:
+        with self.assertRaises(ops.OpFailed) as ctx:
             self._run("created session_x\n")
         self.assertIn("activated", str(ctx.exception))
 
@@ -176,7 +178,7 @@ class CreatedSessionNeedsTheMarker(unittest.TestCase):
         self.assertEqual(got["sid"], sid)
 
     def test_the_marker_without_a_sid_is_refused(self):
-        with self.assertRaises(pd.Refused) as ctx:
+        with self.assertRaises(ops.OpFailed) as ctx:
             self._run("[dispatch] activated (warm-up turn completed in 5.0s)\n")
         self.assertIn("sid", str(ctx.exception))
 
@@ -201,7 +203,11 @@ class HardConstraintGreps(unittest.TestCase):
             self.assertNotIn(needle, self.source, needle)
 
     def test_temp_files_come_from_tempfile(self):
-        self.assertIn("tempfile.gettempdir()", self.source)
+        """The shell has no temp path; the module that writes one does."""
+        ops_source = (ROOT / "super_agent" / "pm_dispatch_ops.py").read_text(encoding="utf-8")
+        self.assertIn("tempfile.gettempdir()", ops_source)
+        for needle in ("/tmp/", "C:/"):
+            self.assertNotIn(needle, ops_source, needle)
 
 
 class SessionRootKey(unittest.TestCase):
@@ -209,9 +215,9 @@ class SessionRootKey(unittest.TestCase):
 
     def test_the_four_candidates_are_never_used(self):
         from super_agent import session_root
-        with mock.patch("super_agent.agent_config.get", return_value=""):
-            with self.assertRaises(session_root.SessionRootMissing) as ctx:
-                session_root.session_root()
+        with mock.patch("super_agent.agent_config.get", return_value=""), \
+             self.assertRaises(session_root.SessionRootMissing) as ctx:
+            session_root.session_root()
         message = str(ctx.exception)
         self.assertIn("agent.session_root", message)
         self.assertIn("不猜", message)
@@ -249,10 +255,12 @@ class CheckVerdicts(unittest.TestCase):
 
     def _check(self, bound=None, gate=None):
         out = io.StringIO()
+        answer = gate or (lambda sid: ({"verdict": "allow", "code": 0,
+                                        "msg": "放行", "kind": "one-shot"}, ""))
         with mock.patch.object(pd, "_load_record", return_value=(self.rec, self.path)), \
              mock.patch.object(pd, "_thread_key", return_value="o/r#21"), \
-             mock.patch.object(pd, "_bound_sessions", return_value=bound or {}), \
-             mock.patch.object(pd, "_ctx_json", side_effect=gate or (lambda sid: {})), \
+             mock.patch.object(probe, "bound_sessions", return_value=bound or {}), \
+             mock.patch.object(probe, "ask_gate", side_effect=answer), \
              redirect_stdout(out):
             pd.cmd_check(self.args)
         return out.getvalue()
@@ -263,20 +271,19 @@ class CheckVerdicts(unittest.TestCase):
 
     def test_a_passing_gate_means_reuse(self):
         text = self._check({"worker": ("session_" + "1" * 32, "wk-x")},
-                           lambda sid: {"verdict": "allow", "code": 0,
-                                        "msg": "放行", "kind": "one-shot"})
+                           lambda sid: ({"verdict": "allow", "code": 0,
+                                         "msg": "放行", "kind": "one-shot"}, ""))
         self.assertIn("结论：reuse", text)
 
     def test_a_refusing_gate_means_refuse(self):
         text = self._check({"worker": ("session_" + "2" * 32, "wk-x")},
-                           lambda sid: {"verdict": "refuse-35", "code": 8,
-                                        "msg": "≥35%", "kind": "one-shot"})
+                           lambda sid: ({"verdict": "refuse-35", "code": 8,
+                                         "msg": "≥35%", "kind": "one-shot"}, ""))
         self.assertIn("结论：refuse", text)
 
     def test_a_gate_that_cannot_answer_is_blocked_not_create(self):
         """Creating a second worker would leave two on one position."""
-        def boom(_sid):
-            raise pd.Refused("门禁无输出")
-        text = self._check({"worker": ("session_" + "3" * 32, "wk-x")}, boom)
+        text = self._check({"worker": ("session_" + "3" * 32, "wk-x")},
+                           lambda sid: ({}, "门禁无输出"))
         self.assertIn("结论：blocked", text)
         self.assertNotIn("结论：create", text)

@@ -41,9 +41,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import agent_config as agentcfg
-from . import charters
-from . import dispatch_catalog
-from . import session_root
+from . import charters, dispatch_catalog, session_root
 
 DEFAULT_PORTS = (58627, 58628)
 TOKEN_ENV = "KIMI_CODE_SERVER_TOKEN"
@@ -657,7 +655,7 @@ def _sess_verdict(st: int, payload: dict) -> tuple[bool, str]:
     `http_post` 在 4xx/5xx 抛 `DispatchError`，所以走到这里的状态恒为 200；
     仍把它传进去，是因为 HTTP 层判据（`st >= 400` 一律拒）属于同一份契约。
     """
-    from .console import _request_verdict   # noqa: PLC0415  只在该分支需要
+    from .console import _request_verdict
     return _request_verdict(st, payload)
 
 
@@ -1314,8 +1312,8 @@ def main(argv: list[str] | None = None) -> int:
                               "model": model, "effort": effort}, ensure_ascii=False))
         return 0
 
-    marker = args.stop_marker or os.path.join(os.path.abspath(cwd), ".kimi", "tools", "STOP")
-    progress_dir = os.path.join(os.path.abspath(cwd), ".kimi", "tools")
+    args.stop_marker or os.path.join(os.path.abspath(cwd), ".kimi", "tools", "STOP")
+    os.path.join(os.path.abspath(cwd), ".kimi", "tools")
     # 2026-11-09 用户令：STOP 守卫句退役——steer 已能打断当轮（abort/steer 实测成熟），
     # 守卫句成了每份任务书的纯噪音。不再追加；--stop-marker/--no-stop-guard 保留为兼容 no-op，
     # STOP 文件机制仍在（工具脚本可用），但不再是流程要求，也不自动写进任务书。

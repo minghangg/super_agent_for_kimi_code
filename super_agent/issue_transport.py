@@ -104,7 +104,7 @@ def call(method: str, path: str, payload: dict | None = None, *,
     """
     url = f"{API}{path}"
     if dry_run:
-        print(f"[dry-run] {method} {url}  body_keys={list((payload or {}))}")
+        print(f"[dry-run] {method} {url}  body_keys={list(payload or {})}")
         body = str((payload or {}).get("body") or "")
         lines = [line for line in body.splitlines() if line.strip()]
         if lines:
@@ -127,7 +127,7 @@ def call_raw(method: str, path: str, payload: dict | None = None, *,
     """Like :func:`call`, but an HTTP error is returned instead of raised."""
     url = f"{API}{path}" if not str(path).startswith("http") else str(path)
     if dry_run:
-        print(f"[dry-run] {method} {url}  body_keys={list((payload or {}))}")
+        print(f"[dry-run] {method} {url}  body_keys={list(payload or {})}")
         return {"dry_run": True}
     head = headers(env_file, table or _fallback_roles(default_roles))
     if payload is not None:
