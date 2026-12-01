@@ -231,5 +231,56 @@ class DispatchUsesTheTable(unittest.TestCase):
                     "--model", "cb-deepseek-v4.1-flash"])
 
 
+class ProjectWithoutProfileIsRefused(unittest.TestCase):
+    """QA cid 7328983185 P0: the guard existed but nothing could reach it.
+
+    ``dispatch_profile.require_project`` was called only from ``enter``, and
+    ``enter`` runs only when ``--profile`` is given -- exactly the combination
+    the guard exists for skipped it. The dispatch then ran on the global model
+    with no word said, which is the silent mis-model #162 exists to remove.
+
+    Both tests below fail on the pre-fix code: the first because no
+    ``DispatchError`` is raised, the second because the guard would have to be
+    reached from inside the ``--profile`` branch to be reachable at all.
+    """
+
+    def test_project_alone_is_refused_before_any_side_effect(self):
+        with self.assertRaises(D.DispatchError) as caught:
+            D.main(["--task", "x", "--cwd", ".", "--project", "lwa"])
+        self.assertIn("--project 只与 --profile 一起用", str(caught.exception))
+
+    def test_the_refusal_happens_before_the_quota_gate(self):
+        """A parameter error must not be reported as a quota/config problem."""
+        called = []
+        with mock.patch.object(D, "quota_gate", lambda: called.append("quota")),                 self.assertRaises(D.DispatchError):
+            D.main(["--task", "x", "--cwd", ".", "--project", "lwa"])
+        self.assertEqual(called, [], "refused before touching quota or the network")
+
+    def test_project_with_profile_still_works(self):
+        """Counter-example: the guard must not block the supported combination."""
+        from super_agent import dispatch_profile
+        args = type("A", (), {"project": "lwa", "profile": "qa"})()
+        dispatch_profile.require_project(args)   # no raise
+
+    def test_the_guard_is_called_from_the_parameter_face_not_the_profile_branch(self):
+        """A guard reachable only from the branch it guards is not a guard.
+
+        Pinned as source text because the defect was *placement*: the function
+        and its message were correct, and calling it from ``enter`` alone made it
+        dead code for the exact flag combination it names. This test fails if a
+        later edit moves the call back inside ``elif args.profile:``.
+        """
+        import inspect
+
+        from super_agent import dispatch_profile
+        main_src = inspect.getsource(D.main)
+        guard = main_src.index("dispatch_profile.require_project")
+        self.assertLess(guard, main_src.index("quota_gate()"),
+                        "the refusal must land before any quota/config work")
+        self.assertLess(guard, main_src.index("elif args.profile:"),
+                        "the guard must run regardless of which model branch is taken")
+        self.assertIn("project", inspect.getsource(dispatch_profile.require_project))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1237,6 +1237,13 @@ def main(argv: list[str] | None = None) -> int:
             "  --task \"\" 会被 argparse 当成「没给」，那是参数层的问题，不该由调用方绕。")
     if args.activate_only and args.session:
         parser.error("--activate-only is only valid when creating a session")
+    # #162 QA cid 7328983185 P0: ``--project`` without ``--profile`` is a
+    # **parameter** error, so it is refused here with the other argument checks --
+    # before the quota gate, before any file, token or network access. The guard
+    # inside ``dispatch_profile.enter`` was unreachable for exactly this
+    # combination (``enter`` runs only when ``--profile`` is given), so the
+    # dispatch used to run on the global model with no word said.
+    dispatch_profile.require_project(args, DispatchError)
     if args.state_dir:
         _sess_events().apply_state_dir(["--state-dir", args.state_dir])
 
@@ -1258,6 +1265,9 @@ def main(argv: list[str] | None = None) -> int:
         cwd = os.path.abspath(session_root.resolve(args.cwd) or os.getcwd())
     except session_root.SessionRootMissing as exc:
         raise DispatchError(str(exc)) from None
+    # #162 QA cid 7328983185 P0: the guard runs in ``main``'s argument face (the
+    # same call site as the checks above). It is deliberately not repeated here:
+    # two call sites would let one of them drift back to being unreachable.
     # #162: ``--project`` defaults to the project key the session directory
     # already names -- the same basename rule the project-environment pointer
     # uses, so a PM that passes only ``--profile qa`` still gets that project's

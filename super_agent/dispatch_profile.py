@@ -35,10 +35,21 @@ def clash(args) -> str:
     return "/".join(given)
 
 
-def require_project(args) -> None:
-    """``--project`` alone changes nothing, so it is refused rather than ignored."""
-    if not str(getattr(args, "profile", "") or "").strip():
-        raise ProfileError("--project 只与 --profile 一起用；单独给项目名不改变选模型")
+def require_project(args, error=ProfileError) -> None:
+    """``--project`` alone changes nothing, so it is refused rather than ignored.
+
+    The caller must invoke this **before** deciding which model branch to take.
+    It used to be called only from :func:`enter`, which runs solely when
+    ``--profile`` is given -- so the combination this guard exists for (project
+    given, profile absent) skipped the branch entirely and the dispatch ran on
+    the global model with no word said (QA cid 7328983185, P0).
+
+    ``error`` is the caller's exception class for the same reason :func:`enter`
+    takes one: ``DispatchError`` is the dispatcher's contract with its exit code.
+    """
+    if str(getattr(args, "project", "") or "").strip() and not str(
+            getattr(args, "profile", "") or "").strip():
+        raise error("--project 只与 --profile 一起用；单独给项目名不改变选模型")
 
 
 def resolve(role: str, project: str, catalog: dispatch_catalog.Catalog, *,
@@ -83,7 +94,7 @@ def enter(args, catalog: dispatch_catalog.Catalog, error) -> tuple[str, str, str
     and "this project has no override" would otherwise look identical at
     dispatch time -- the silent mis-model this issue exists to remove.
     """
-    require_project(args)
+    require_project(args, error)
     clash_flags = clash(args)
     if clash_flags:
         raise error(f"--profile 与 {clash_flags} 同时给了：模型只能有一个真源。"
