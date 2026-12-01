@@ -33,7 +33,8 @@ class LiveEngine:
     production dispatch path and read what the bus actually received.
     """
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, supervisor_sid: str = "session_supervisor_live",
+                 supervisor_key: str = SUPERVISOR):
         from super_agent import config as cfg_mod
         from super_agent.engine import Engine
         from super_agent.store import Store
@@ -42,7 +43,7 @@ class LiveEngine:
         self.root = root
         (root / "sessions.json").write_text(json.dumps({
             PM: {"id": "session_pm_live"},
-            SUPERVISOR: {"id": "session_supervisor_live"},
+            supervisor_key: {"id": supervisor_sid},
         }), encoding="utf-8")
         cfg = cfg_mod.load(None, {
             "mode": "assist", "github": {"source": "none"},
@@ -52,7 +53,7 @@ class LiveEngine:
         bus.healthz.return_value = {"ok": True}
         bus.inject = self._inject
         self.engine = Engine(cfg, Store(root), None, bus)
-        self.engine._supervisor_sid = lambda index=None: "session_supervisor_live"
+        self.engine._supervisor_sid = lambda index=None: supervisor_sid
         self.engine._sid_archived = lambda sid: False
         self.engine._session_map = lambda path=None: (
             json.loads((root / "sessions.json").read_text(encoding="utf-8")), "")

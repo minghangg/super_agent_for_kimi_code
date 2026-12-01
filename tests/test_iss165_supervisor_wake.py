@@ -264,11 +264,13 @@ class TheRecipientMustBeThisThreadsPm(unittest.TestCase):
         self.assertEqual(detail, "")
 
     def test_no_recipient_leaves_a_person_row(self):
-        # No PM binding and no name at all: the thread has nobody to tell.
+        # The thread has no PM binding, and the title names no live key either:
+        # nobody to tell. (``No Notify`` is a different answer and lives in
+        # ``SilenceIsNotAFailure`` - it must NOT leave a row.)
         (self.root / "sessions.json").write_text(json.dumps(
             {SUPERVISOR: {"id": "session_supervisor_live"}}), encoding="utf-8")
         index = {}
-        body = "[supervisor-6186a44d]-[退回]-[No Notify]-[lwa]-[911] x"
+        body = "[supervisor-6186a44d]-[退回]-[pm-gone-11111111]-[lwa]-[911] x"
         env = envelope.legacy_map(body, repo=REPO, issue=155, cid=911)
         supervisor_signal.wake(self.live.engine, index, KEY, 155,
                                {"id": 911, "body": body,
@@ -276,6 +278,112 @@ class TheRecipientMustBeThisThreadsPm(unittest.TestCase):
         self.assertEqual(self.live.sent, [])
         rows = (index.get("issues", {}).get(KEY) or {}).get("needs_person") or []
         self.assertTrue(rows, "没有收件人必须落一行给人看")
+
+
+class TheDefaultDeploymentAgreesWithEscalation(unittest.TestCase):
+    """Round 4 边界 1: the same author, one answer.
+
+    ``config_defaults`` ships ``supervisor_keys: ["supervisor"]`` - a key with
+    no random tail. Round 3 required a tail, so on that machine ``告警`` called
+    the author real and ``退回`` called it a forgery, and the event log recorded
+    the true author as ``route.supervisor_signal_forged``. The gate now uses
+    ``authored_by`` (sid comparison), the same rule ``_escalation_from_supervisor``
+    applies.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="iss165d_")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        # ``LiveEngine`` writes exactly these two entries; the point of this
+        # class is that the supervisor key is the **bare** ``supervisor`` the
+        # default config ships, with no random tail.
+        self.live = LiveEngine(self.root, supervisor_sid="session_sup",
+                               supervisor_key="supervisor")
+
+    def test_a_bare_supervisor_key_is_recognised(self):
+        self.assertTrue(supervisor_signal.sender_verified(
+            self.live.engine, {"session_key": "supervisor"}))
+
+    def test_the_escalation_rule_answers_the_same_way(self):
+        # The whole point: two routes, two questions, one author.
+        # ``_escalation_from_supervisor`` answers "would this ring its author?"
+        # and it says **True** here - that is the same recognition this gate
+        # must produce, not a disagreement.
+        comment = {"session_key": "supervisor", "body": "x"}
+        self.assertTrue(supervisor_signal.sender_verified(
+            self.live.engine, comment))
+        self.assertTrue(self.live.engine._escalation_from_supervisor(
+            {}, comment), "自环判定认这个作者，唤醒判定必须同样认")
+
+    def test_a_bare_key_delivers_the_frame(self):
+        body = "[supervisor]-[退回]-[" + PM + "]-[lwa]-[970] x"
+        env = envelope.legacy_map(body, repo=REPO, issue=155, cid=970)
+        supervisor_signal.wake(self.live.engine, {}, KEY, 155,
+                               {"id": 970, "body": body,
+                                "session_key": "supervisor"}, env)
+        self.assertEqual(len(self.live.sent), 1,
+                         "默认配置下真 supervisor 必须能投帧")
+        self.assertEqual(self.live.sent[0][1]["sid"], "session_pm_live")
+
+    def test_a_key_of_another_sid_is_still_forged(self):
+        # The sid comparison must not become "any key is fine".
+        self.assertFalse(supervisor_signal.sender_verified(
+            self.live.engine, {"session_key": WORKER}))
+
+    def test_the_title_alone_is_still_not_an_identity(self):
+        # ``authored_by`` is fed ``session_key`` only; the body is never a
+        # fallback, or a worker typing a supervisor title would certify itself.
+        self.assertFalse(supervisor_signal.sender_verified(
+            self.live.engine, {"body": "[supervisor]-[退回]-[pm]-[lwa] x"}))
+
+
+class SilenceIsNotAFailure(unittest.TestCase):
+    """Round 4 边界 2: ``No Notify`` is a decision, not an error.
+
+    ``issue_cli`` documents it as the legal way to say "tell nobody", and
+    ``markers.wants_notify`` is the one rule for it. Round 3 looked it up as a
+    session key, missed, and filed 「某主管点名了错误的会话」 for a deliberate
+    silence - writing 「没有」 as 「出错」.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="iss165n_")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.live = LiveEngine(self.root)
+        self.index = {}
+
+    def _wake(self, notify: str, cid: int = 972):
+        body = line(SUPERVISOR, "退回", notify=notify)
+        env = envelope.legacy_map(body, repo=REPO, issue=155, cid=cid)
+        supervisor_signal.wake(
+            self.live.engine, self.index, KEY, 155,
+            {"id": cid, "body": body, "session_key": SUPERVISOR}, env)
+
+    def test_no_notify_sends_nothing(self):
+        self._wake("No Notify")
+        self.assertEqual(self.live.sent, [])
+
+    def test_no_notify_leaves_no_person_row(self):
+        # The assertion the QA failed on: a decision is not a defect.
+        self._wake("No Notify")
+        rows = (self.index.get("issues", {}).get(KEY) or {}).get(
+            "needs_person") or []
+        self.assertEqual(rows, [], "No Notify 不该在待办队列里留一条")
+
+    def test_no_notify_is_recorded_as_silence(self):
+        self._wake("No Notify")
+        path = self.live.engine.store.events_path
+        kinds = [json.loads(line).get("type") for line in
+                 path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertIn("route.supervisor_signal_silent", kinds)
+        self.assertNotIn("route.supervisor_signal_recipient_refused", kinds)
+
+    def test_a_named_pm_still_delivers(self):
+        # The silence branch must not swallow the normal case.
+        self._wake(PM)
+        self.assertEqual(len(self.live.sent), 1)
 
 
 if __name__ == "__main__":

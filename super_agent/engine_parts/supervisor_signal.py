@@ -76,51 +76,52 @@ def signal(env: dict) -> str:
     return kind if kind in SIGNAL_TYPES else ""
 
 
-def sender_verified(engine, thread: str, comment: dict) -> bool:
-    """Is the **author** a supervisor key, according to the whitelist?
+def sender_verified(engine, comment: dict) -> bool:
+    """Is the **author** the supervisor session, judged the way 告警 is?
 
-    Round 3, SR arbitration cid 7295948198 边界 1. ``classify()`` reads the
-    first line, and a first line is text anyone can type: ``[supervisor-…]-
-    [退回]-…`` got ``supervisor_reject`` no matter who wrote it, and the frame
-    went wherever the title's ``notify`` segment pointed. ``_pm_verified`` and
-    ``_review_verified`` both close this on their own routes; this route had
-    nothing.
+    SR final arbitration cid 7296649746 边界 1. Round 3 asked
+    ``keys_from_map(data, "supervisor")``, which requires a 8-32 char random
+    tail. The default deployment (``config_defaults.py``: ``supervisor_keys:
+    ["supervisor"]``) has a bare ``supervisor`` key, so on that machine the same
+    comment was **self-authored** for ``告警`` and **forged** for ``退回`` - two
+    opposite answers from one engine, and the real author was recorded as a
+    forgery.
 
-    Two facts, both required, neither inferable from the body:
+    The comparison is therefore ``_escalation_from_supervisor``'s
+    (``session_keys.authored_by``): does ``session_key`` resolve to the
+    supervisor's sid? No tail requirement, because the tail guards *guessable
+    key names*, and a name is not what this check reads - it reads what that
+    name resolves to.
 
-    * the comment names its own session (``session_key``, written by the CLI
-      from the calling session, not from the title), and
-    * that name is a supervisor key that passes the same two gates every other
-      role applies - a random tail and "still live" (``keys_from_map``).
-
-    A body that merely *spells* ``[supervisor-x]`` contributes nothing, which
-    is the point (``session_contract.md`` §6: one token per role, so the login
-    and the marker cannot prove an identity).
+    **One deliberate difference from that reference.** ``authored_by`` is fed
+    ``comment["session_key"]`` only; the body is never used as a fallback. The
+    escalation rule falls back to ``[who]`` in the first line because a missed
+    escalation costs a stalled issue, but here the first line is exactly the
+    forgery surface: ``[supervisor-…]-[退回]-…`` typed by a worker would certify
+    itself. No key claimed ⇒ not verified.
     """
-    claimed = str(comment.get("session_key") or "")
+    claimed = str(comment.get("session_key") or "").strip()
     if not claimed:
         return False
-    keys = supervisor_keys(engine)
-    return bool(keys and claimed in keys)
+    return _authored_by(engine, claimed)
 
 
-def supervisor_keys(engine) -> set[str]:
-    """Supervisor keys that pass the random-tail and liveness gates.
+def _authored_by(engine, claimed: str) -> bool:
+    """Does ``claimed`` resolve to this engine's supervisor sid?
 
-    The same two gates ``_pm_session_keys``/``_qa_session_keys`` apply, through
-    the same helper, so a guessable ``supervisor-demo`` or a retired key never
-    counts. A map that cannot be read answers the empty set: "cannot tell" must
-    not become "trust anyone".
+    The rule lives in :func:`session_keys.authored_by`; the map comes from the
+    engine (``_session_map``), which answers ``(data, problem)`` - an unreadable
+    map is "cannot tell", and "cannot tell" must not become "trust anyone".
     """
     from . import session_keys as session_key_mod
 
+    sid = str(engine._supervisor_sid() or "")
+    if not sid:
+        return False
     data, problem = engine._session_map()
     if problem:
-        return set()
-    state = engine._session_state()
-    return session_key_mod.keys_from_map(
-        data, "supervisor", released=state.get("released") or (),
-        sessions=state.get("sessions") or {})
+        return False
+    return session_key_mod.authored_by(data, claimed, sid)
 
 
 def scoped_recipient(engine, thread: str, issue: int, five: dict) -> tuple:
@@ -137,6 +138,12 @@ def scoped_recipient(engine, thread: str, issue: int, five: dict) -> tuple:
     **refused**, not redirected. Redirecting would still deliver a message
     addressed to somebody else, and "the supervisor named a key that is not
     this thread's PM" is itself the thing a person has to look at.
+
+    **"Should this be sent at all" is not this function's question.** ``No
+    Notify`` is answered by ``markers.wants_notify`` in :func:`wake`, one step
+    earlier: keeping the decision there means this function only ever answers
+    "to whom", and a caller cannot forget the rule by asking a narrower
+    question here.
 
     ``state`` is ``"ok"`` (deliverable), ``"refused"`` (named a foreign key) or
     ``"none"`` (this thread has no PM at all).
@@ -189,8 +196,9 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
     Three gates, in the order the cheapest answer comes first:
 
     1. **type** - only ``supervisor_reject``/``supervisor_close`` ask for a wake;
-    2. **author** (:func:`sender_verified`) - the comment must name a live
-       supervisor key with a random tail. A title is text; anyone can type it;
+    2. **author** (:func:`sender_verified`) - the comment must name a session
+       that resolves to the supervisor's sid. A title is text anyone can type,
+       so the title is never read for identity;
     3. **recipient** (:func:`scoped_recipient`) - a named key must be one of
        *this thread's* PM keys, or the message is **refused**, not redirected;
        an unnamed message goes to the thread's PM, and nobody at all is a
@@ -210,7 +218,7 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
     if engine.store.action_attempted(action_id(key, "bus_inject", str(cid))) > 0:
         return "tracked"
 
-    if not sender_verified(engine, thread, comment):
+    if not sender_verified(engine, comment):
         # 边界 1. The whitelist already answered "not attributable"
         # (``from_role=''``); the envelope must not carry a supervisor type on
         # a voice nobody can attribute. This is the same refusal
@@ -222,6 +230,16 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
                       "machine; title-only claim refused"})
         return "tracked"
 
+    if not markers.wants_notify(five):
+        # ``No Notify`` says "tell nobody", and it means it: zero frames **and
+        # no row**. Falling through would either ring the session the title
+        # asked not to ring, or file 「某主管点名了错误的会话」 for a deliberate
+        # silence - writing 「没有」 as 「出错」 (SR cid 7296649746 边界 2).
+        engine.store.log_event({
+            "type": "route.supervisor_signal_silent", "at": _now(),
+            "thread": thread, "comment_id": cid, "kind": kind,
+            "detail": "首行要求不通知（No Notify / 静默动作）"})
+        return "tracked"
     state, sid, detail = scoped_recipient(engine, thread, issue, five)
     if state == "refused":
         # 边界 2: a foreign recipient is refused, never quietly redirected.
@@ -334,5 +352,4 @@ def record_mismatch(engine, env: dict, thread: str, comment: dict,
 
 
 __all__ = ["is_supervisor_sid", "log_path", "named_sid", "record_mismatch",
-           "scoped_recipient", "sender_verified", "signal", "supervisor_keys",
-           "wake"]
+           "scoped_recipient", "sender_verified", "signal", "wake"]
