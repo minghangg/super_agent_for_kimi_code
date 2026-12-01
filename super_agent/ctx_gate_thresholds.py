@@ -21,17 +21,20 @@ Two rules shape the parsing:
 
 * **A missing key is not an error.** Absent section, absent key, partial table:
   each answers the default silently, because "not configured" is the normal
-  state of a fresh clone.
+  state of a fresh clone. A **misspelled** key is a different fact and is not
+  silent: it says the user tried to configure a line the gate never saw.
 * **A wrong value is loud.** A negative number, a number above 1, a string, a
-  ``true``, a table that is not an object, or a pair that crosses over
-  (``pm_warn >= pm_refuse``) all produce a WARN naming the key, the value it
-  read and the default it used. Silently running on a value nobody chose is the
-  failure mode #155 is about.
+  ``true``, a table that is not an object, an unknown key, or a pair that
+  crosses over (``pm_warn >= pm_refuse``) all produce a WARN naming the key, the
+  value it read and the default it used. Silently running on a value nobody
+  chose is the failure mode #155 is about.
 
 Ordering violations take one step further: the whole section falls back to the
 defaults. A pair like ``refuse >= handoff`` has no innocent member -- either
 number could be the typo -- so picking one to keep would leave half a section
-in force and a reader unable to tell which half.
+in force and a reader unable to tell which half. Every declared key is then
+recorded as rejected, so the config page cannot answer "value 0.6, source:
+config" for a file that says 0.80.
 """
 from __future__ import annotations
 
@@ -153,6 +156,16 @@ def _parse(doc: Any = None) -> tuple[dict[str, float], dict[str, str], list[str]
     the gate wants the sentences to print, the page wants to say **which row**
     fell back. Deriving one from the other by matching text would couple the
     renderer to the wording.
+
+    Three kinds of "not what you wrote", all of them loud (#173 QA P1-2/P1-3):
+
+    * a **known key with a bad value** -- that row falls back, the rest stay;
+    * a **crossed pair** -- the whole section falls back, and every declared key
+      is recorded as rejected, because the page must not answer "value 0.6,
+      source: config" for a file that says 0.80;
+    * an **unknown key** -- a typo (`handof`) is not the same fact as "nobody
+      configured this". Ignoring it means the user believes a line is in force
+      when the gate never saw it, which is the silent failure #155 names.
     """
     values = dict(DEFAULTS)
     rejected: dict[str, str] = {}
@@ -164,6 +177,10 @@ def _parse(doc: Any = None) -> tuple[dict[str, float], dict[str, str], list[str]
         problems.append(f"{TABLE_KEY} 应为对象，实际是 {type(table).__name__}；"
                         f"整节按默认值")
         return values, rejected, problems
+    unknown = sorted(str(key) for key in table if key not in NAMES)
+    if unknown:
+        problems.append(f"{TABLE_KEY} 有未识别的键 {', '.join(unknown)}"
+                        f"（可用键：{', '.join(NAMES)}）；已忽略")
     for name in NAMES:
         if name not in table:
             continue
@@ -180,9 +197,13 @@ def _parse(doc: Any = None) -> tuple[dict[str, float], dict[str, str], list[str]
         for low, high, sentence in broken:
             problems.append(f"{TABLE_KEY}：{sentence}（{low}={values[low]:g}，"
                             f"{high}={values[high]:g}）")
-        problems.append(f"{TABLE_KEY}：两项互相约束、无法判定哪一个是笔误，"
-                        f"整节回退默认值")
-        return dict(DEFAULTS), {}, problems
+        whole = (f"{TABLE_KEY}：两项互相约束、无法判定哪一个是笔误，"
+                 f"整节回退默认值")
+        problems.append(whole)
+        for name in NAMES:
+            if name in table:
+                rejected[name] = whole
+        return dict(DEFAULTS), rejected, problems
     return values, rejected, problems
 
 

@@ -91,6 +91,24 @@ class ThresholdParse(unittest.TestCase):
                         problems)
         self.assertTrue(any("整节回退默认值" in line for line in problems), problems)
 
+    def test_an_unknown_key_is_named_rather_than_ignored(self):
+        """A typo is not the same fact as "nobody configured this" (#173 QA P1-3)."""
+        doc = {"ctx_gate": {"thresholds": {"handof": 0.70}}}
+        values, problems = ctx_gate_thresholds.resolve(doc)
+        self.assertEqual(values, ctx_gate_thresholds.DEFAULTS)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("handof", problems[0])
+        self.assertIn("可用键", problems[0])
+        self.assertIn("handoff", problems[0])
+
+    def test_an_unknown_key_does_not_hide_the_valid_ones(self):
+        doc = {"ctx_gate": {"thresholds": {"handof": 0.70,
+                                          "oneshot_refuse": 0.20}}}
+        values, problems = ctx_gate_thresholds.resolve(doc)
+        self.assertEqual(values["oneshot_refuse"], 0.20)
+        self.assertEqual(values["handoff"], 0.75)
+        self.assertTrue(any("handof" in line for line in problems), problems)
+
     def test_an_equal_pair_is_crossed(self):
         values, _ = ctx_gate_thresholds.resolve(
             {"ctx_gate": {"thresholds": {"pm_warn": 0.50, "pm_refuse": 0.50}}})

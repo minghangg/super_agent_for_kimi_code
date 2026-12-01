@@ -138,6 +138,22 @@ class TestRows(_Base):
         self.assertEqual(rows["refuse"]["source"], "默认")
         self.assertIn("refuse=1.5", rows["refuse"]["problem"])
 
+    def test_a_crossed_pair_is_not_reported_as_configured(self):
+        """The whole section fell back, so no row may claim source=配置 (QA P1-2)."""
+        from super_agent import ctx_gate_thresholds
+
+        (self.root / "config" / "agent.json").write_text(json.dumps(
+            {**AGENT, "ctx_gate": {"thresholds": {"refuse": 0.80,
+                                                 "handoff": 0.70}}}),
+            encoding="utf-8")
+        rows = {row["name"]: row for row in self.data()["thresholds"]["rows"]}
+        for name in ("refuse", "handoff"):
+            self.assertEqual(rows[name]["value"],
+                             ctx_gate_thresholds.DEFAULTS[name])
+            self.assertEqual(rows[name]["source"], "默认", name)
+            self.assertIn("整节回退默认值", rows[name]["problem"])
+        self.assertEqual(rows["force_hard"]["source"], "默认")
+
     def test_the_charters_are_listed_from_the_directory(self):
         data = self.data()["charters"]
         self.assertTrue(data["ok"])
