@@ -133,27 +133,69 @@ def verdict(role: str, bound: dict, gate: dict | None, gate_error: str = "") -> 
     Takes the gate's answer rather than fetching it, so the four branches can be
     tested without a server; the caller fetches.
 
-    ``gate`` carries the verdict itself, on every branch (QA 7309923077 P0-2).
-    It used to be ``{}`` when the gate could not answer, so the word existed
-    only in the printed reason and the next step had nothing to read -- a
-    conclusion with no executor is a comment, not a gate.
+    ``gate`` carries the decision at **two** levels, on every branch (QA
+    7309923077 P0-2 wrote the first, QA 7311121399 the second): ``label`` is
+    this module's four-word answer, and ``verdict`` is what
+    :mod:`super_agent.ctx_gate` said in its own vocabulary (``allow``,
+    ``warn``, ``hard-cap``), kept because naming the threshold that fired is
+    useful in the sentence. Only the label has an executor: ``ctx_gate`` never
+    says ``reuse``, so a branch that reads its word cannot match, which is how
+    ``--create`` came to overwrite a live binding.
     """
     sid, _name = bound.get(role, ("", ""))
     if not sid:
         return {"verdict": "create", "reason": "该单没有这一角色的绑定",
-                "gate": {"verdict": "create", "code": 0, "msg": "", "kind": ""}}
+                "gate": {"label": "create", "verdict": "create", "code": 0,
+                         "msg": "", "kind": ""}}
     if gate_error:
         return {"verdict": "blocked", "reason": f"门禁答不出（{gate_error}）；"
                                                f"已有一个绑定，先人工确认它是不是活的",
-                "gate": {"verdict": "blocked", "code": None, "msg": gate_error,
+                "gate": {"label": "blocked", "verdict": "blocked", "code": None,
+                         "msg": gate_error,
                          "kind": ""}}
     recorded = {"verdict": (gate or {}).get("verdict"), "code": (gate or {}).get("code"),
                 "msg": (gate or {}).get("msg"), "kind": (gate or {}).get("kind")}
     if (gate or {}).get("code") == 0:
-        return {"verdict": "reuse", "gate": recorded,
+        return {"verdict": "reuse", "gate": {**recorded, "label": "reuse"},
                 "reason": f"复用：{recorded['kind']} ctx 放行（{recorded['msg']}）"}
-    return {"verdict": "refuse", "gate": recorded,
+    return {"verdict": "refuse", "gate": {**recorded, "label": "refuse"},
             "reason": f"阻断：{recorded['msg']}（rc={recorded['code']}）"}
+
+
+#: ``ctx_gate.verdict()``'s words that mean "this session may take more work".
+ALLOWING_GATE_WORDS = frozenset({"allow", "allow-unknown", "warn", "force-allow"})
+
+
+def gate_label(record: dict) -> str:
+    """The four-word conclusion ``check`` reached, as ``bind`` has to read it.
+
+    ``create`` / ``reuse`` / ``refuse`` / ``blocked`` -- the **label**, never the
+    gate's own vocabulary. "May this bind proceed" is a question about the
+    decision, so the decision is what gets read (SR r4, cid 7311179705).
+
+    Records written before the label existed carry only the gate's word; they
+    are normalised rather than left to match nothing. ``hard-cap`` refuses by
+    conclusion, not by spelling -- it has no ``refuse`` prefix and is the one
+    answer that clears no ``--force``, so ``startswith("refuse")`` used to let
+    it through. A word this function cannot place returns ``blocked``: **fail
+    closed**, since an unreadable conclusion that reads as "go ahead" is the
+    failure this gate exists to stop (``fail_loud.md`` §2.3).
+    """
+    gate = record.get("gate") or {}
+    label = str(gate.get("label") or "")
+    if label:
+        return label
+    word = str(gate.get("verdict") or "")
+    held = str(record.get("session") or "")
+    if word == "blocked":
+        return "blocked"
+    if word == "create" or not held:
+        return "create"
+    if word == "hard-cap" or word.startswith("refuse"):
+        return "refuse"
+    if word in ALLOWING_GATE_WORDS:
+        return "reuse"
+    return "blocked"
 
 
 def binding_blocker(record: dict, creating: bool | None = None) -> str:
@@ -169,24 +211,27 @@ def binding_blocker(record: dict, creating: bool | None = None) -> str:
     binding is the one to use -- binding it is right, **creating** over it leaves
     two workers on one position, which is the failure this gate exists for.
     ``None`` means "not asking about the action", which keeps the verdict-only
-    question answerable for callers that only have the record.
+    question answerable for callers that only have the record. Branches read
+    :func:`gate_label`, never the gate's own word (QA 7311121399 P0-2); the
+    word is quoted in the sentence when there is one, because it names the
+    threshold that fired.
     """
-    verdict_word = str(((record.get("gate") or {}).get("verdict")) or "")
+    label = gate_label(record)
+    word = str(((record.get("gate") or {}).get("verdict")) or "")
+    shown = word or label
     held = str(record.get("session") or "")
     tail = f"（当前绑定 {held[:16]}…）" if held else ""
-    # ``refuse`` covers the labelled forms too (``refuse-35``, ``refuse-60``):
-    # the gate names the line it applied, and the prefix is what it has in common.
-    if verdict_word == "blocked":
+    if label == "blocked":
         return (f"check 的结论是 blocked{tail}：门禁没答上来，位置可能已被占用。"
                 f"先人工确认该会话是不是活的；要重新判定直接再跑 check"
                 f"（check 可重复执行）。要放弃本单记录用 back --to created"
                 f"（back 只能往回走，--to checked 在 checked 状态下非法）")
-    if verdict_word.startswith("refuse"):
-        return (f"check 的结论是 {verdict_word}{tail}：该会话已到上限，不能接新活。"
+    if label == "refuse":
+        return (f"check 的结论是 {shown}{tail}：该会话已到上限，不能接新活。"
                 f"要重新判定直接再跑 check（例如上限已回落，check 可重复执行）。"
                 f"要换会话就先 back --to created 撤销本单记录，再重新 start"
                 f"（back 只能往回走，--to checked 在 checked 状态下非法）")
-    if verdict_word == "reuse" and creating:
+    if label == "reuse" and creating:
         return (f"check 的结论是 reuse{tail}：该位置已有可用会话，**不要新建**。"
                 f"复用请直接 --session <sid> --activated（去掉 --create）")
     return ""

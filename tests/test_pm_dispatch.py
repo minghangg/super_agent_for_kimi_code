@@ -381,50 +381,117 @@ class Round2Regressions(unittest.TestCase):
             self.assertEqual(probe.binding_blocker(rec, creating=creating), "",
                              f"creating={creating}")
 
-    def test_reuse_refuses_create_but_allows_taking_the_live_session(self):
-        """SR r3 (cid 7310618752): ``reuse`` is not "anything goes".
+    # -- P0-2 (r4): what ``ctx_gate`` actually answers ------------------------
+    #
+    # QA 7311121399: the three tests here used to be driven by a hand-written
+    # ``{"verdict": "reuse"}`` -- a shape ``ctx_gate`` can never produce, and
+    # that is why 53 green tests hid an open gate for a whole round. Every case
+    # now goes through a real ``cmd_check`` whose gate answer is one of
+    # ``ctx_gate.verdict()``'s own words, and then through a real ``cmd_bind``.
+    LIVE = "session_11111111-2222-3333-4444-555555555555"
+    NEW = "session_99999999-8888-7777-6666-555555555555"
 
-        Taking the existing session is the point of ``reuse``; creating a second
-        one over a live binding is the two-workers failure the gate exists for.
-        """
-        rec, _ = self.record(session="session_" + "c" * 32,
-                             gate={"verdict": "reuse", "code": 0})
-        self.assertEqual(probe.binding_blocker(rec, creating=False), "")
-        self.assertEqual(probe.binding_blocker(rec, creating=None), "")
-        blocked = probe.binding_blocker(rec, creating=True)
-        self.assertIn("不要新建", blocked)
-        self.assertIn("--session <sid> --activated", blocked)
-
-    def test_bind_with_create_is_refused_after_a_reuse_check(self):
-        held = "session_" + "d" * 32
-        rec, path = self.record(session=held, session_created_here=False,
-                                gate={"verdict": "reuse", "code": 0})
+    def _checked(self, gate_word, code, msg="放行", kind="one-shot"):
+        """A record that has really been through ``cmd_check`` with this answer."""
+        rec, path = self.record(session=self.LIVE, session_created_here=False)
         args = pd.build_parser().parse_args(
-            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
-             "--create", "--cwd", "."])
-        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
-             self.assertRaises(pd.Refused) as ctx:
-            pd.cmd_bind(args)
-        self.assertIn("不要新建", str(ctx.exception))
-        self.assertEqual(rec["session"], held)
-        self.assertEqual(rec["step"], "checked")
-
-    def test_bind_taking_the_live_session_after_reuse_is_allowed(self):
-        held = "session_11111111-2222-3333-4444-555555555555"
-        rec, path = self.record(session=held, session_created_here=False,
-                                gate={"verdict": "reuse", "code": 0})
-        args = pd.build_parser().parse_args(
-            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
-             "--session", held, "--activated"])
+            ["check", "--project", "demo", "--issue", "51", "--role", "worker"])
+        answer = {"verdict": gate_word, "code": code, "msg": msg, "kind": kind}
         with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
              mock.patch.object(pd, "_thread_key", return_value="o/r#51"), \
+             mock.patch.object(probe, "bound_sessions",
+                               return_value={"worker": (self.LIVE, "wk-old")}), \
+             mock.patch.object(probe, "ask_gate", return_value=(answer, "")), \
+             redirect_stdout(io.StringIO()):
+            pd.cmd_check(args)
+        return state.load(path), path
+
+    def _bind(self, rec, path, *extra):
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
+             *extra])
+        made = {"sid": self.NEW, "last": "x", "name": "n"}
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_runtime_root", return_value=self.root), \
+             mock.patch.object(pd, "_thread_key", return_value="o/r#51"), \
              mock.patch.object(pd, "_previous_binding", return_value="x"), \
+             mock.patch.object(ops, "create_session", return_value=made), \
              mock.patch("super_agent.session_ledger.bind_session", return_value={}), \
              mock.patch.object(pd, "_cfg", return_value={}), \
              redirect_stdout(io.StringIO()):
-            self.assertEqual(pd.cmd_bind(args), 0)
-        self.assertEqual(rec["session"], held)
+            return pd.cmd_bind(args)
+
+    def test_reuse_is_decided_from_the_gate_word_ctx_gate_actually_says(self):
+        """``ctx_gate`` says ``allow``/``warn``, never ``reuse``.
+
+        The label is this module's own four-word answer and is written on every
+        branch; reading the gate's word instead is what left ``reuse`` with no
+        executor (SR r4, cid 7311179705).
+        """
+        for word in ("allow", "warn", "allow-unknown"):
+            with self.subTest(gate=word):
+                rec, _ = self.record(session=self.LIVE, session_created_here=False)
+                decided = probe.verdict(
+                    "worker", {"worker": (self.LIVE, "wk")},
+                    {"verdict": word, "code": 0, "msg": "x", "kind": "one-shot"})
+                self.assertEqual((decided["verdict"], decided["gate"]["label"]),
+                                 ("reuse", "reuse"))
+                self.assertEqual(decided["gate"]["verdict"], word,
+                                 "门禁原词仍保留，句子要说清是哪条线")
+                rec["gate"] = decided["gate"]
+                self.assertEqual(probe.binding_blocker(rec, creating=False), "")
+                self.assertIn("不要新建", probe.binding_blocker(rec, creating=True))
+
+    def test_a_real_check_then_create_is_refused_for_every_allowing_gate_word(self):
+        """The round-3 gap, end to end: ``cmd_check`` → ``cmd_bind --create``."""
+        for word in ("allow", "warn"):
+            with self.subTest(gate=word):
+                rec, path = self._checked(word, 0)
+                self.assertEqual(rec["gate"]["label"], "reuse", rec["gate"])
+                with self.assertRaises(pd.Refused) as ctx:
+                    self._bind(rec, path, "--create", "--cwd", ".")
+                self.assertIn("不要新建", str(ctx.exception))
+                self.assertEqual((rec["session"], rec["step"]),
+                                 (self.LIVE, "checked"), f"{word}: 旧绑定不许被覆盖")
+
+    def test_a_real_check_then_taking_the_live_session_is_allowed(self):
+        rec, path = self._checked("allow", 0)
+        self.assertEqual(self._bind(rec, path, "--session", self.LIVE, "--activated"), 0)
+        self.assertEqual(rec["session"], self.LIVE)
         self.assertFalse(rec["session_created_here"])
+
+    def test_hard_cap_is_a_refusal_though_it_starts_with_no_refuse_prefix(self):
+        """``hard-cap`` is rc=6 and clears no ``--force``: the word most worth stopping.
+
+        It reaches ``refuse`` by conclusion, not by spelling -- the old
+        ``startswith("refuse")`` test let it through (QA 7311121399).
+        """
+        rec, path = self._checked("hard-cap", 6, msg="ctx 95% 硬顶")
+        self.assertEqual(rec["gate"]["label"], "refuse")
+        for extra in (("--create", "--cwd", "."),
+                      ("--session", self.LIVE, "--activated")):
+            with self.subTest(action=extra[0]):
+                with self.assertRaises(pd.Refused) as ctx:
+                    self._bind(rec, path, *extra)
+                self.assertIn("hard-cap", str(ctx.exception))
+                self.assertEqual((rec["session"], rec["step"]),
+                                 (self.LIVE, "checked"))
+
+    def test_an_unreadable_label_fails_closed(self):
+        """A conclusion nobody can place must not read as "go ahead"."""
+        rec, _ = self.record(session=self.LIVE, gate={"verdict": "??", "code": 0})
+        self.assertEqual(probe.gate_label(rec), "blocked")
+        self.assertTrue(probe.binding_blocker(rec))
+
+    def test_a_record_from_before_the_label_existed_is_normalised(self):
+        """Round-3 records on disk carry only the gate word; they still decide."""
+        cases = {"allow": "reuse", "warn": "reuse", "hard-cap": "refuse",
+                 "refuse-60": "refuse", "blocked": "blocked", "create": "create"}
+        for word, expected in cases.items():
+            with self.subTest(word=word):
+                rec, _ = self.record(session=self.LIVE,
+                                     gate={"verdict": word, "code": 0})
+                self.assertEqual(probe.gate_label(rec), expected)
 
     # -- P2-7: every sentence in the refusal must actually work --------------
     def test_the_blocked_advice_is_executable(self):
