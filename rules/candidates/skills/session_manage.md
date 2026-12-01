@@ -34,7 +34,7 @@
 ### 2b. ⚠⚠ 归档**不防投喂**（2026-11-02 steward 实测，推翻旧口径）
 
 > **改动时刻**：2026-11-02 21:37（steward，<角色> 批准）。
-> 依据：一次性会话 `session_b9bd4e62` 实跑，见下表与下方记录。
+> 依据：一次性会话 `session_<sid>` 实跑，见下表与下方记录。
 
 **旧口径（错）**：`v2 归档＝安全／能停一切`。
 **实测口径（准）**：`v2 归档`只做两件事——**移出默认列表 + 标 `archived=true`**。它**拦不住后续投喂**。
@@ -48,12 +48,12 @@
 实测记录（2026-11-02，一次性会话）：
 
 ```
-$ python tools/sess.py send session_b9bd4e62-… "归档后测试"
+$ python tools/sess.py send session_<sid>-… "归档后测试"
 queued http=200 ok=True {"status":"running",...}
 # 查 /api/v1/sessions?include_archive=true → archived=True busy=True
 
-$ python .../dispatch.py --session session_b9bd4e62-… --task "只回 OK"
-[dispatch] restored archived session session_b9bd4e62-…
+$ python -m super_agent.dispatch_cli --session session_<sid>-… --task "只回 OK"
+[dispatch] restored archived session session_<sid>-…
 OK
 # 再查 → archived=False          ← 归档被它解除了
 ```

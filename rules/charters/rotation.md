@@ -57,7 +57,7 @@ python -m super_agent.dispatch_cli --session <新sid> --detach --no-activate \
 **第 4 步不可省（用户 2026-11-20 令）**：新会话是用默认模型建的，**换血不得改变模型**——用户可能手工给这个角色调过模型，那个选择是长期决定，不是本次换血的副产品。换血只换会话，不换模型。
 
 - 判据写法：换血前后各读一次 `usage.record.model`，**必须相同**。
-- 模型别名以 `GET /api/v1/models` 返回的 `provider/model` 为准；`cdy2Api-intl` 的正确写法是 `cdy2Api-intl/deepseek-v4.1-flash-sg`（**不是**双写 `cdy2Api-intl/cdy2Api-intl/...`，后者报 `40001 not configured`）。
+- 模型别名以 `GET /api/v1/models` 返回的 `provider/model` 为准；`provider` 的正确写法是 `provider/model-alias`（**不是**双写 `provider/provider/...`，后者报 `40001 not configured`）。
 
 **改模型只有一个入口：`console profile`（2026-12-01，#166）。** 第 4 步以前写的是直接 `POST /sessions/<sid>/profile`，那句话缺两样东西：谁改的（事件流里查不到），以及用哪个命令（照抄 `curl` 的人各写一份）。`console profile` 会记 `session.profile_changed`，参数是 `--model`／`--effort`／`--permission`。
 

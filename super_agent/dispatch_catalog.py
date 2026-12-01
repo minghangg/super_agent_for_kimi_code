@@ -121,9 +121,9 @@ def load(path: str) -> Catalog:
     for alias in sorted(models):
         entry = models[alias]
         provider = entry["provider"]
-        # Prefix-only aliases (e.g. `codebuddy/deepseek-v4.1-flash`, whose
-        # provider is `cdy2Api`) are filed under their declared provider, which
-        # is also the only provider field the server actually persists.
+        # Prefix-only aliases (e.g. `provider/alias`, whose provider is named by
+        # the prefix) are filed under their declared provider, which is also the
+        # only provider field the server actually persists.
         providers.setdefault(provider, []).append(alias)
     return Catalog(providers, models)
 

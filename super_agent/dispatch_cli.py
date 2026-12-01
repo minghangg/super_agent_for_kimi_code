@@ -698,9 +698,9 @@ def reuse_session(base: str, token: str, sid: str) -> str:
 # --- config catalog: read $KIMI_CODE_HOME/config.toml (never the live server) ----
 #
 # The server's own GET /api/v1/config is NOT used for validation: it caches the
-# config it booted with, so a provider added afterwards (e.g. cdy2Api) is live
-# for new sessions but absent from that response. The on-disk file is the source
-# of truth the server itself reads. api_key values are dropped on load.
+# config it booted with, so a provider added afterwards is live for new sessions
+# but absent from that response. The on-disk file is the source of truth the
+# server itself reads. api_key values are dropped on load.
 
 
 def config_path() -> str:
