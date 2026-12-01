@@ -130,11 +130,10 @@ class WssBusConfig:
     state_envs: tuple[str, ...] = ("WSS_BUS_STATE_DIR", "DECIDE_WATCH_STATE_DIR")
     port: int = 0
 
-    #: Byte bound of ``wss_bus_events.jsonl`` before it rotates (#160 moved this
-    #: from the module constant ``EVENTS_MAX_BYTES``). Injected by the launcher
-    #: from ``logs.wss_events_max_bytes``; ``0`` keeps the module default, so an
-    #: embedded caller that never configures it behaves exactly as before.
+    #: Byte bound of ``wss_bus_events.jsonl`` before rotation (#160); ``0`` keeps
+    #: ``EVENTS_MAX_BYTES``, so an unconfigured caller behaves as before.
     events_max_bytes: int = 0
+
 
     supervisor_key: str = "supervisor"
     role_prefixes: tuple[str, ...] = (

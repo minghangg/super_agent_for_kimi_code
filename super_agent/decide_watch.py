@@ -1657,10 +1657,9 @@ def _is_real_delivery(title: str) -> bool:
 
 
 def _ledger_rows() -> list[dict]:
-    """全量台账行（供收据判定）；按 (总大小, 最新 mtime) 缓存，避免每分钟重读。
+    """全量台账行（供收据判定）；按 (段数, 总大小, 最新 mtime) 缓存。
 
-    #160：台账按月切分，只读 ``ledger.jsonl`` 会漏掉往月的行。这里遍历
-    ``ledger_split.family``——归档段在前、当月段在后——一份缓存覆盖全部段。
+    #160：台账按月切分，只读 ``ledger.jsonl`` 会漏掉往月的行。
     """
     parts = ledger_split.family(_delivery_paths()["ledger"].parent)
     if not parts:
@@ -1669,8 +1668,6 @@ def _ledger_rows() -> list[dict]:
         key = (len(parts), sum(p.stat().st_size for p in parts),
                max(p.stat().st_mtime_ns for p in parts))
     except OSError as exc:
-        # 读不到段大小 ⇒ 说不清缓存是否还有效。返回空列表会让「没有收据」与
-        # 「台账读不出」变成同一句话，收据判定会因此永远升级。
         raise DeliveryLedgerError(f"台账段不可读：{exc}") from exc
     cache = _LEDGER_CACHE
     if cache.get("key") == key:
@@ -1679,7 +1676,7 @@ def _ledger_rows() -> list[dict]:
     rows, _bad = ledger_split.read_rows(None, segments=parts, errors=errors)
     if errors and not rows:
         raise DeliveryLedgerError("台账读不出：" + "；".join(errors))
-    _LEDGER_CACHE.update({"key": key, "rows": rows})
+    cache.update({"key": key, "rows": rows})
     return rows
 
 
