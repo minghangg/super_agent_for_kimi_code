@@ -253,7 +253,11 @@ class EveryAction(unittest.TestCase):
             "交接要求", "交接完成", "交接就绪", "已归档", "调试"})
 
     def test_every_action_survives_a_round_trip(self):
-        table = role_config.load()
+        # The builtin table, not the deployment's: #167 项 6 is the same
+        # defect as ``Prefix.setUp`` above -- a round-trip test only proves
+        # the writer and the parser agree, so any table answers it, and the
+        # untracked one makes the answer depend on the machine.
+        table = role_config.load(path="no_such_roles_table.json")
         for action in markers.NOTIFY_ACTIONS:
             with self.subTest(action=action):
                 head = issue_cli._prefix("qa", "qa-x", table, do=action,
@@ -357,3 +361,77 @@ class OnlyQaDeclaresAReview(unittest.TestCase):
         body = "[wk-1]-[完工]-[pm-x]-[lwa] 做完了"
         self.assertIsNotNone(markers.parse_delivery(body))
         self.assertIsNone(markers.parse_review(body))
+
+
+class NoUntrackedTable(unittest.TestCase):
+    """#167 项 6: this suite must answer the same on every machine.
+
+    ``role_config.load()`` with no argument opens ``<checkout>/config/
+    roles.local.json`` -- untracked, and a deployment renames prefixes there
+    (measured 2026-12-01: ``qa.prefix=QQ`` turned ``[QA]`` into ``[QQ]`` in
+    this file). Two groups read it that way; a round-trip test cannot tell,
+    because writer and parser read the same table either way.
+
+    ``SAFKC_ROLES_FILE`` is the documented override, so pushing a deliberately
+    hostile table through it is how this class proves the isolation without
+    needing the deployment's file to exist. The hostile table renames every
+    prefix it can and clears a delivery prefix -- any test still consulting the
+    default path here would answer differently and fail.
+    """
+
+    HOSTILE = {
+        "roles": {
+            "qa": {"prefix": "QQ", "delivery_prefix": None},
+            "worker": {"prefix": "WW"},
+            "scout": {"prefix": "SS"},
+            "supervisor": {"prefix": "Boss"},
+        },
+        "user_agent": "hostile/1",
+    }
+
+    def setUp(self) -> None:
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self._env = os.environ.get(role_config.ROLES_ENV)
+        path = Path(self._tmp.name) / "roles.local.json"
+        path.write_text(json.dumps(self.HOSTILE), encoding="utf-8")
+        os.environ[role_config.ROLES_ENV] = str(path)
+
+    def tearDown(self) -> None:
+        import os
+
+        if self._env is None:
+            os.environ.pop(role_config.ROLES_ENV, None)
+        else:
+            os.environ[role_config.ROLES_ENV] = self._env
+        self._tmp.cleanup()
+
+    def test_the_hostile_table_is_actually_in_effect(self):
+        """Counter-example first: if the override did not take, nothing follows.
+
+        Without this the class would pass on a machine where the variable was
+        ignored, which is the same silence the defect was made of.
+        """
+        self.assertEqual(role_config.load().prefix("qa"), "QQ")
+        self.assertEqual(role_config.load().prefix("worker"), "WW")
+
+    def test_the_builtin_table_ignores_the_override(self):
+        table = role_config.load(path="no_such_roles_table.json")
+        self.assertEqual(table.prefix("qa"), role_config.DEFAULT_PREFIX["qa"])
+
+    def test_the_prefix_group_answers_from_the_builtin_table(self):
+        table = role_config.load(path="no_such_roles_table.json")
+        head = issue_cli._prefix("qa", None, table)
+        self.assertEqual(head, "[" + role_config.DEFAULT_PREFIX["qa"] + "]")
+
+    def test_every_action_round_trips_under_the_hostile_table(self):
+        table = role_config.load(path="no_such_roles_table.json")
+        for action in markers.NOTIFY_ACTIONS:
+            with self.subTest(action=action):
+                head = issue_cli._prefix("qa", "qa-x", table, do=action,
+                                         notify="No Notify", project="lwa")
+                self.assertTrue(markers.parse_five(head)["action_ok"], head)
