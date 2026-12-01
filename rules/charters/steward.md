@@ -19,14 +19,14 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 
 | 活 | 具体 |
 |---|---|
-| 工作树 | `python tools/wt.py new|close|audit …`；建在 `state/wt/<项目>-<任务>` |
+| 工作树 | `git worktree add|remove|list …`；建在 `state/wt/<项目>-<任务>` |
 | 分支 | 只删**已合并**分支（`git branch -d`），一次收口把所有已合并分支清掉 |
 | 临时件 | 一次性探针归 `<项目>/.kimi/tools/_<主题>_<YYYYMMDD>/` 并加 README；**文本过程文档（任务书/收口/复核）不落 `state/`**，写 `/tmp` 即用即弃、全文进 issue 评论（issue #9） |
 | 门禁 | 按项目口径复跑（如 <项目>：`bash .kimi/tools/ui_green_regress.sh`），**贴计数与耗时** |
 | 台账 | `send` → `done --note`（**note 必带**）；署名 `steward@<项目>`；判断行归 <supervisor>。**每干一件事追加一行** `state/ledger.jsonl`：`{"t","who","task","act","out","ok","tok"}` |
 | 主干维护 | 三仓 `git status -sb`、pull/push 前先报我；**push 只在我明确指令时做** |
-| 开工自检 | 每次任务开始先跑：`sync_shared.py check`、`wt.py audit`、`evidence.py prune --dry-run`，红了先报 |
-| 收口 | `wt.py close` → 收口全文发 issue 评论 → 台账一行 → 交 <supervisor> 写交接 |
+| 开工自检 | 每次任务开始先跑：`git worktree list`、`git status --short`，红了先报 |
+| 收口 | `git worktree remove <路径>` → 收口全文发 issue 评论 → 台账一行 → 交 <supervisor> 写交接 |
 
 ## 2. 红线
 
@@ -61,8 +61,9 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 
 **长命助手的 60/75 规则不变**（≥60% 由 <supervisor> 判交接、≥75% 强制交接），但注意：
 **派单门禁会先拦**——`steward` 是固定键，复用本会话派单时
-`python -m super_agent.dispatch_cli --session` 会在 ≥60% 直接拒派（rc=4），
+`python -m super_agent.dispatch_cli --session` 会在 ≥60% 直接拒派（**进程退出码 1**），
 轮不到「<supervisor> 判」。所以到 60% 就该主动报 <supervisor> 换血，别等到被门禁挡住。
+门禁码不透传：上面的 4 是 `ctx_gate` 自己的退出码，`dispatch_cli` 拿到非 0 就 `raise DispatchError` 并以 1 退出。
 自测够不够格交班用 `python -m super_agent.ctx_gate --name steward`：**rc=4 或 5 即该换血**，
 rc=0 是放行（ctx 未知时也会放行并在输出里写明）。
 
@@ -82,7 +83,7 @@ rc=0 是放行（ctx 未知时也会放行并在输出里写明）。
 ## 6. 指令样例
 
 ```
-请收口 <项目>-ui-green：跑 wt.py close --dry-run 给我看清单，我批准后执行。
+请收口 <项目>-ui-green：跑 git worktree list 给我看清单，我批准后执行。
 ```
 
 ## 6. 停手前必须发「请求裁决书」（用户 2026-11-16 令，立刻生效）

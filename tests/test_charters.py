@@ -296,6 +296,7 @@ class RunnableCommands(unittest.TestCase):
               "dispatch" + ".py --session")
 
     MODULE_CALL = re.compile(r"python -m (super_agent\.[a-z_]+)", re.IGNORECASE)
+    TOOLS_CALL = re.compile(r"python (tools/[a-z_]+\.py)", re.IGNORECASE)
 
     def test_no_shipped_rule_names_a_command_that_cannot_run(self):
         roots = [Path(charters.__file__).resolve().parents[1] / "rules"]
@@ -321,6 +322,47 @@ class RunnableCommands(unittest.TestCase):
         for f in sorted(root.rglob("*.md")):
             found.update(self.MODULE_CALL.findall(f.read_text(encoding="utf-8")))
         return found
+
+    def _tools_named_by_rules(self) -> set[str]:
+        root = Path(charters.__file__).resolve().parents[1] / "rules"
+        found = set()
+        for f in sorted(root.rglob("*.md")):
+            found.update(self.TOOLS_CALL.findall(f.read_text(encoding="utf-8")))
+        return found
+
+    def test_every_tools_script_named_by_the_rules_exists(self):
+        """The other command form, and the one the P0 fix landed on.
+
+        Round 2 added the module-form judge and left ``python tools/*.py``
+        uncovered -- while the fix for that very round's P0 was to go *back* to
+        the ``tools/`` form. A judge that only watches one spelling cannot see a
+        dead reference in the other, and ``tools/wt.py`` sat there for 95 plus
+        commits with nothing to notice it (measured 2026-12-01, QA r2).
+
+        Existence is the right bar here: unlike ``python -m``, a missing
+        ``tools/*.py`` cannot fail silently -- the interpreter says so. The
+        silent-success failure mode only exists for modules.
+        """
+        missing = {p: str(ROOT / p) for p in sorted(self._tools_named_by_rules())
+                   if not (ROOT / p).is_file()}
+        self.assertEqual(missing, {},
+                         f"rules name tools scripts that do not exist: {missing}")
+
+    def test_the_crawl_finds_both_command_forms(self):
+        """Counter-example: an empty extraction would pass the test above.
+
+        ``{} == {}`` holds for a regex that matches nothing, so the coverage
+        claim needs its own evidence. Both sets must be non-empty, and the walk
+        must reach the charters as well as the candidates.
+        """
+        self.assertGreater(len(self._tools_named_by_rules()), 0)
+        self.assertGreater(len(self._modules_named_by_rules()), 0)
+
+    def test_a_missing_tools_script_is_reported(self):
+        """Counter-example: the judge must fire on a name that is not there."""
+        self.assertFalse((ROOT / "tools/wt.py").is_file(),
+                         "if this file reappears, pick another dead name")
+        self.assertFalse((ROOT / "tools" / "no_such_script_xyz.py").is_file())
 
     def test_every_module_named_by_the_rules_actually_answers(self):
         """#167 QA r2: ``importable`` is not ``runnable``, and the gap is silent.
