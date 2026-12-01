@@ -117,7 +117,7 @@ class GateFrame(unittest.TestCase):
 
     def test_a_lower_oneshot_line_refuses_earlier(self):
         usage = {"ctx_state": "live", "context_usage": 0.25}
-        gate = lambda: ctx_gate.verdict(  # noqa: E731  one-line probe
+        gate = lambda: ctx_gate.verdict(
             ctx_gate.usage_of(usage), "one-shot")[:2]
         self.assertEqual(gate(), ("allow", 0))
         ctx_gate.reload_thresholds(
@@ -129,7 +129,7 @@ class GateFrame(unittest.TestCase):
             sessions = Path(tmp) / "sessions.json"
             sessions.write_text(json.dumps({"pm-demo": {"id": "s_pm"}}),
                                 encoding="utf-8")
-            probe = lambda: ctx_gate.verdict(  # noqa: E731
+            probe = lambda: ctx_gate.verdict(
                 0.45, "long-lived", sid="s_pm", sessions_path=sessions)[:2]
             self.assertEqual(probe(), ("warn", 0))
             ctx_gate.reload_thresholds(
@@ -176,7 +176,7 @@ class CliWiring(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-c", script, str(cfg), str(sessions),
              str(root / "ledger.jsonl")],
-            cwd=str(ROOT), capture_output=True, text=True)
+            check=False, cwd=str(ROOT), capture_output=True, text=True)
 
     def test_configured_oneshot_line_changes_the_exit_code(self):
         proc = self._run({"schema_version": 1, "ctx_gate": {
