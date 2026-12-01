@@ -705,5 +705,209 @@ class TestBothWritersCountTheSameRows(Bench):
         self.assertEqual(sealed, [10, 10])
 
 
+# ------------------------- QA 7299985708 round-4: every corner of the split path
+class TestTheSplitPathCorners(Bench):
+    """QA 新-a／新-b／新-c, plus the corners around them.
+
+    The pattern this round is meant to break: a fix on the main path that adds a
+    defect on a path nobody re-ran. So every corner of "archive, then empty" is a
+    case here — exhausted retries, a partial read, an unreadable archive, an empty
+    file, a single row, a month boundary, and a bad line that lands mid-window.
+    """
+
+    def _seed(self, count: int = 3) -> Path:
+        for index in range(count):
+            ledger_split.append(self.root, {"t": f"2026-01-0{index + 1}T00:00:00",
+                                            "i": index}, split="monthly")
+        return ledger_split.active_path(self.root)
+
+    # ------------------------------------------------------- 新-a: retries out
+    def test_an_exhausted_swap_leaves_no_row_in_two_places(self):
+        """QA 新-a: the archive is rolled back, so the family does not grow.
+
+        A peer appending on every read never lets the swap converge. The honest
+        answer is an error **and** the disk as it was: before this fix the live
+        file's rows were archived five times over, 3 rows became 17.
+        """
+        live = self._seed()
+        real = Path.read_bytes
+        calls = {"n": 0}
+
+        def patched(path):
+            data = real(path)
+            if path == live and calls["n"] < 6:
+                calls["n"] += 1
+                with open(live, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"t": "2026-01-25T00:00:00",
+                                         "i": f"W{calls['n']}"}) + "\n")
+            return data
+
+        Path.read_bytes = patched
+        try:
+            with self.assertRaises(ledger_split.LedgerSplitError):
+                ledger_split.append(self.root, {"t": "2026-02-01T00:00:00",
+                                                "i": "feb"}, split="monthly")
+        finally:
+            Path.read_bytes = real
+        self.assertFalse((self.root / "ledger-2026-01.jsonl").exists(),
+                         "回退必须撤掉本单新建的归档，0 字节同名档也会挡住下次切分")
+        rows = [row.get("i") for row in ledger_split.read_rows(self.root)[0]]
+        self.assertEqual(rows, [0, 1, 2, "W1", "W2", "W3", "W4", "W5", "W6"],
+                         "当月文件原样保留（含窗口期真实到达的行），归档不重复")
+
+    def test_the_next_split_still_works_after_a_refused_one(self):
+        """The rollback must not poison the name: a retry archives as ``-01``."""
+        live = self._seed(2)
+        real = Path.read_bytes
+        calls = {"n": 0}
+
+        def patched(path):
+            data = real(path)
+            if path == live and calls["n"] < 6:
+                calls["n"] += 1
+                with open(live, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"t": "2026-01-20T00:00:00",
+                                         "i": f"X{calls['n']}"}) + "\n")
+            return data
+
+        Path.read_bytes = patched
+        try:
+            with self.assertRaises(ledger_split.LedgerSplitError):
+                ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                    split="monthly")
+        finally:
+            Path.read_bytes = real
+        result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                     split="monthly")
+        self.assertEqual(result["archived_to"], "ledger-2026-01.jsonl")
+
+    def test_a_refused_swap_keeps_a_backfilled_archive_intact(self):
+        """Rollback cuts the archive back, never rewrites or recreates it."""
+        live = self._seed(2)
+        backfill = self.root / "ledger-2026-01.jsonl"
+        backfill.write_text('{"t":"2026-01-09T00:00:00","i":"OLD"}\n',
+                            encoding="utf-8")
+        before = backfill.read_bytes()
+        real = Path.read_bytes
+        calls = {"n": 0}
+
+        def patched(path):
+            data = real(path)
+            if path == live and calls["n"] < 6:
+                calls["n"] += 1
+                with open(live, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"t": "2026-01-20T00:00:00"}) + "\n")
+            return data
+
+        Path.read_bytes = patched
+        try:
+            with self.assertRaises(ledger_split.LedgerSplitError):
+                ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                    split="monthly")
+        finally:
+            Path.read_bytes = real
+        self.assertEqual(backfill.read_bytes(), before,
+                         "已有归档必须回到入场字节，不是清空也不是保留半截")
+
+    def test_a_partial_read_raises_instead_of_truncating(self):
+        """A short archive write is a refusal, and the live file is untouched."""
+        live = self._seed(3)
+        before = live.read_bytes()
+        real = Path.write_bytes
+
+        def short_write(path, data):
+            real(path, data[:4])
+
+        Path.write_bytes = short_write
+        try:
+            with self.assertRaises(ledger_split.LedgerSplitError):
+                ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                    split="monthly")
+        finally:
+            Path.write_bytes = real
+        self.assertEqual(live.read_bytes(), before)
+        self.assertFalse((self.root / "ledger-2026-01.jsonl").exists(),
+                         "写不完整的归档不得留下同名档")
+
+    # ---------------------------------------------------- 新-b: the bad count
+    def test_a_bad_line_inside_the_window_is_counted(self):
+        """QA 新-b: counting must cover the bytes the archive ends up with."""
+        live = self._seed(3)
+        real = Path.write_bytes
+        state = {"fired": False}
+
+        def hooked(path, data):
+            written = real(path, data)
+            if not state["fired"] and path.name.startswith("ledger-2026-01"):
+                state["fired"] = True
+                with open(live, "a", encoding="utf-8") as fh:
+                    fh.write("THIS IS NOT JSON\n")
+            return written
+
+        Path.write_bytes = hooked
+        try:
+            result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                         split="monthly")
+        finally:
+            Path.write_bytes = real
+        archived = self.root / result["archived_to"]
+        bad_lines = sum(1 for line in archived.read_text(encoding="utf-8").splitlines()
+                        if line.strip() and not line.startswith("{"))
+        self.assertEqual(bad_lines, 1)
+        self.assertEqual(result["bad"], 1, "窗口期坏行必须进 bad，否则调用方少报一条")
+
+    # ------------------------------------------------------------- new-c: OSError
+    def test_an_unreadable_event_segment_is_a_named_refusal(self):
+        """QA 新-c: ``issue_cli`` only catches ``SessionLedgerError``."""
+        (self.root / "events.jsonl").mkdir()
+        cfg = {"engine": {"session_state_dir": str(self.root)}}
+        with self.assertRaises(session_ledger.SessionLedgerError) as caught:
+            session_ledger.emit("session.created", cfg=cfg, sid="session_x")
+        self.assertIn("事件写入失败", str(caught.exception))
+
+    def test_an_unreadable_ledger_is_a_named_refusal(self):
+        """The sibling path: ``ledger()`` must not leak a bare ``OSError``."""
+        (self.root / "ledger.jsonl").mkdir()
+        cfg = {"engine": {"session_state_dir": str(self.root)}}
+        with self.assertRaises(session_ledger.SessionLedgerError) as caught:
+            session_ledger.ledger({"role": "worker"}, cfg=cfg)
+        self.assertIn("台账写入失败", str(caught.exception))
+
+    # ------------------------------------------------------- empty / one row
+    def test_an_empty_live_file_is_not_split(self):
+        live = ledger_split.active_path(self.root)
+        live.write_text("", encoding="utf-8")
+        result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                     split="monthly")
+        self.assertEqual(result["archived_to"], "", "空文件没有月份可归档")
+        self.assertEqual(_row_count(live), 1)
+
+    def test_a_single_row_splits_byte_for_byte(self):
+        live = self._seed(1)
+        before = live.read_bytes()
+        result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                     split="monthly")
+        archived = self.root / result["archived_to"]
+        self.assertEqual(archived.read_bytes(), before)
+        self.assertEqual(_row_count(live), 1)
+
+    def test_the_boundary_row_decides_the_month_not_the_clock(self):
+        """23:59 on the last day and 00:00 on the first land in different files."""
+        live = ledger_split.active_path(self.root)
+        live.write_text('{"t":"2026-01-31T23:59:59","i":"jan"}\n', encoding="utf-8")
+        result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00",
+                                                 "i": "feb"}, split="monthly")
+        self.assertEqual(result["archived_to"], "ledger-2026-01.jsonl")
+        self.assertEqual([row["i"] for row in ledger_split.read_rows(self.root)[0]],
+                         ["jan", "feb"])
+
+    def test_a_row_without_a_timestamp_falls_back_to_today(self):
+        """An unstamped row must not archive as the file's month by accident."""
+        self._seed(1)
+        result = ledger_split.append(self.root, {"i": "no-t"}, split="monthly")
+        self.assertEqual(result["archived_to"], "ledger-2026-01.jsonl")
+        self.assertEqual(_row_count(self.root / "ledger-2026-01.jsonl"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-"""Finishing a split: truncate the live file, or refuse when a row arrived.
+"""Finishing a split: publish the archive, then empty the live file.
 
 Why this module exists (ISS-160 QA 新-1)
 ---------------------------------------
@@ -20,12 +20,23 @@ So the live file is read **again** immediately before truncating:
 The loop is bounded: a peer that keeps writing past :data:`RETRIES` is stuck,
 and stopping with an error is the honest answer.
 
+Rollback on failure (ISS-160 QA 新-a)
+------------------------------------
+The loop appends the rows it sees arriving **as it goes**, and the archive is
+written before the loop starts. When the swap gives up, neither of those may
+stay: the live file is still whole, so an archive holding the same rows puts
+them on disk twice — "history is not lost" was true and the row count grew from
+3 to 17. A failed swap therefore leaves the **archive exactly as it found it**,
+including removing the file it created. If even that fails, the error says the
+two files may overlap and that a human must look before the next split.
+
 It lives outside ``ledger_split`` because that module is about *where* a row
 goes (naming, archives, months) and this one is about *when it is safe to empty
 a file*. Together they crossed the 300 logic-line target.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 #: How many times the file is re-read before giving up. Five is generous for a
@@ -37,16 +48,33 @@ class SwapRefused(RuntimeError):
     """The live file changed in a way that makes truncating it destructive."""
 
 
+def swap(live, target) -> None:
+    """Move ``live`` into ``target`` and empty ``live``.
 
-def truncate_verified(live, payload: bytes, target) -> None:
-    """Empty ``live`` only once it provably holds exactly ``payload``.
-
-    ``target`` is the archive that already holds ``payload``; rows that arrive
-    during the window are appended to it, so the family never loses a line.
-    Raises :class:`SwapRefused` when the live file no longer starts with the
-    archived bytes, and when :data:`RETRIES` is exhausted.
+    Every failure restores ``target`` to its state on entry and then re-raises:
+    a split that did not happen must leave no row in two places.
     """
     live, target = Path(live), Path(target)
+    existed = target.is_file()
+    size = target.stat().st_size if existed else 0
+    try:
+        payload = live.read_bytes()
+        target.write_bytes(payload)
+        written = target.stat().st_size
+        if written != len(payload):
+            raise SwapRefused(
+                f"归档写入不完整：{target.name} 应 {len(payload)} 字节，实为 {written}；"
+                f"当月文件未截断，历史未丢")
+        _drain(live, payload, target)
+    except BaseException as exc:
+        problem = _restore(target, existed, size)
+        if problem:
+            raise SwapRefused(f"{exc}；且{problem}") from None
+        raise
+
+
+def _drain(live: Path, payload: bytes, target: Path) -> None:
+    """Truncate ``live`` once it provably holds exactly ``payload``."""
     for _attempt in range(RETRIES):
         current = live.read_bytes()
         if current == payload:
@@ -63,4 +91,26 @@ def truncate_verified(live, payload: bytes, target) -> None:
         payload += added
     raise SwapRefused(
         f"切分期间 {live.name} 持续被写入，{RETRIES} 次之后仍未稳定；"
-        f"已归档 {len(payload)} 字节，当月文件未截断，历史未丢")
+        f"当月文件未截断，已归档的 {len(payload)} 字节随归档一起回退，历史未丢")
+
+
+def _restore(target: Path, existed: bool, size: int) -> str:
+    """Put ``target`` back the way it was; ``""`` when that worked.
+
+    An archive this swap created is **removed**, not truncated to zero: a
+    zero-byte ``ledger-YYYY-MM.jsonl`` would take the name, and the next split
+    would file the same month under ``-2`` — the duplicate the rollback is
+    there to prevent.
+    """
+    try:
+        if not existed:
+            if target.exists():
+                target.unlink()
+            return ""
+        if target.stat().st_size > size:
+            os.truncate(target, size)
+        return ""
+    except OSError as exc:
+        return (f"归档 {target.name} 回退失败（{type(exc).__name__}: {exc}），"
+                f"可能只剩 {size} 字节前的旧内容；归档与当月文件可能重叠，"
+                f"下次切分前需人工核对")

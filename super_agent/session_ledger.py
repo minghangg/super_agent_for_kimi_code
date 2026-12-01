@@ -205,7 +205,15 @@ def ledger(row: dict, cfg: dict | None = None) -> None:
     line.update(row)
     path = ledger_path(cfg)
     split = log_rotate.limits(cfg)["ledger_split"]
-    result = ledger_split.append(path.parent, line, split=split)
+    try:
+        result = ledger_split.append(path.parent, line, split=split)
+    except OSError as exc:
+        # Named, not bare (#160 QA 新-c, the sibling of the ``emit`` path):
+        # ``issue_cli._ledger`` only catches this type, so a ``PermissionError``
+        # escaping here becomes a traceback after the comment was posted.
+        raise SessionLedgerError(
+            f"台账写入失败：{path}（{type(exc).__name__}: {exc}）；本次行未写入"
+        ) from None
     if result["bad"]:
         print(f"[警告] 台账切分跳过 {result['bad']} 行无法解析的内容"
               f"（旧段 {result['archived_to']}）", file=sys.stderr)
@@ -305,20 +313,29 @@ def emit(event_type: str, *, cfg: dict | None = None, **fields) -> dict:
             payload[key] = value
     path = events_path(cfg)
     limit = log_rotate.event_line_limit(cfg, override=MAX_EVENT_LINES)
-    with _FileLock(path.with_name(LOCK_NAME)):
-        # UTC, not the machine's zone (#144): a bare ``dt.datetime.now()
-        # .astimezone()`` stamps the host offset, and this stream is read
-        # positionally as a time order, so a mixed-offset row lands in the
-        # wrong place. See ``sess_events.validate`` for the same fix.
-        record = {"seq": _last_seq(path) + 1,
-                  "at": dt.datetime.now(dt.timezone.utc).isoformat(
-                      timespec="seconds"),
-                  "type": str(event_type)}
-        record.update(payload)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _rotate_if_needed(path, limit)
-        with open(path, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    try:
+        with _FileLock(path.with_name(LOCK_NAME)):
+            # UTC, not the machine's zone (#144): a bare ``dt.datetime.now()
+            # .astimezone()`` stamps the host offset, and this stream is read
+            # positionally as a time order, so a mixed-offset row lands in the
+            # wrong place. See ``sess_events.validate`` for the same fix.
+            record = {"seq": _last_seq(path) + 1,
+                      "at": dt.datetime.now(dt.timezone.utc).isoformat(
+                          timespec="seconds"),
+                      "type": str(event_type)}
+            record.update(payload)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _rotate_if_needed(path, limit)
+            with open(path, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False,
+                                    sort_keys=True) + "\n")
+    except OSError as exc:
+        # Named, not bare (#160 QA 新-c): ``issue_cli`` and ``at_cli`` catch
+        # :class:`SessionLedgerError`, so a ``PermissionError`` escaping here
+        # becomes a traceback **after** the comment was already posted.
+        raise SessionLedgerError(
+            f"事件写入失败：{path}（{type(exc).__name__}: {exc}）；本次事件未写入"
+        ) from None
     return record
 
 
@@ -329,8 +346,18 @@ def _rotate_if_needed(path: Path, limit: int = MAX_EVENT_LINES) -> None:
     ``store._append_bounded`` uses. Counting physical lines read one more than
     the bound after every rotation — the fresh segment starts with a marker row —
     so a configured 10 stored 9 and the two writers disagreed about one number.
+
+    ``OSError`` is wrapped (#160 QA 新-c): an unreadable segment used to surface
+    as a bare ``PermissionError``, and ``issue_cli`` only catches
+    :class:`SessionLedgerError` — so the traceback arrived *after* the comment had
+    been posted. A count that cannot be read is a refused write, named as one.
     """
-    count = log_rotate.data_rows(path)
-    if count < limit:
-        return
-    log_rotate.rotate(path)
+    try:
+        count = log_rotate.data_rows(path)
+        if count < limit:
+            return
+        log_rotate.rotate(path)
+    except OSError as exc:
+        raise SessionLedgerError(
+            f"事件流轮转失败：{path} 计数 {limit} 行上限时出错"
+            f"（{type(exc).__name__}: {exc}）；本次事件未写入") from None

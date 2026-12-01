@@ -269,6 +269,15 @@ def _archive(root: Path) -> tuple[str, int]:
     The copy is verified before the live file is truncated: a short write must
     not delete history. If the archive cannot be written at all, the live file
     is left untouched and the error propagates.
+
+    **A failed swap leaves the archive as it found it** (#160 QA 新-a): the rows
+    that arrived mid-window are appended while the live file is still whole, so
+    keeping them would put the same rows on disk twice. :func:`ledger_swap.swap`
+    rewinds the archive and, when it created the file, removes it.
+
+    ``bad`` is counted over the archive's **final** bytes (#160 QA 新-b): the
+    unreadable lines that arrive inside the copy window are carried into the
+    archive, and a count taken from the first read under-reported them.
     """
     live = active_path(root)
     old_month = _last_month(live)
@@ -279,21 +288,22 @@ def _archive(root: Path) -> tuple[str, int]:
         old_month = dt.datetime.fromtimestamp(live.stat().st_mtime).strftime("%Y-%m")
     taken = {p.name for p in archives(root)}
     target = root / archive_name(old_month, taken)
-    payload = live.read_bytes()
-    target.write_bytes(payload)
-    if target.stat().st_size != len(payload):
-        raise LedgerSplitError(
-            f"归档写入不完整：{target.name} 应 {len(payload)} 字节，"
-            f"实为 {target.stat().st_size}；当月文件未截断，历史未丢")
     from . import ledger_read
 
-    _rows, problems, _blank = ledger_read.decode(payload, live.name)
-    bad = len(problems)
     try:
-        ledger_swap.truncate_verified(live, payload, target)
+        ledger_swap.swap(live, target)
     except ledger_swap.SwapRefused as exc:
         raise LedgerSplitError(str(exc)) from exc
-    return target.name, bad
+    try:
+        archived = target.read_bytes()
+    except OSError as exc:
+        # The split already happened: say so, or the caller reads this as "the
+        # append failed" and writes the row a second time.
+        raise LedgerSplitError(
+            f"切分已完成（{live.name} 已清空），但重算归档 {target.name} 的坏行数时"
+            f"读不出（{type(exc).__name__}: {exc}）；行未丢，跳过计数未知") from None
+    _rows, problems, _blank = ledger_read.decode(archived, target.name)
+    return target.name, len(problems)
 
 
 def _last_month(live: Path) -> str:
