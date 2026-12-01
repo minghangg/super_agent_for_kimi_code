@@ -447,6 +447,12 @@ def cmd_comment(args, ctx) -> int:
                   cid=str(getattr(args, "cid", "") or ""),
                   session_key=str(getattr(args, "session_key", "") or ""))
     head = body if _already_prefixed(body, pfx) else f"{pfx} {body}"
+    pushed = issue_prefix.five_part_pushed_down(
+        body, do=getattr(args, "do", "") or "")
+    if pushed and not _already_prefixed(body, pfx):
+        # WARN, never a refusal (#174 边界 2): the prefix is already on its way
+        # and the engine will read `[SC] [scout-…]-[交接完成]-…` as discussion.
+        print(pushed, file=sys.stderr)
     head = head.strip()
     # ISS-99: the session key goes on its own line. Inline would put it inside
     # the verdict's anchored tail and hide the marker from the parser.

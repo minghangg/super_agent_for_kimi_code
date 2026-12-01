@@ -47,9 +47,9 @@ NOT_NEEDED = "not_needed"
 FORBIDDEN = "forbidden"
 UNREGISTERED = "unregistered"
 
-#: The four columns #165 wrote, unchanged. ``worker`` here means the **one-shot**
-#: delivery role; the long-lived prefixes read the same cell unless
-#: ``_ASSISTANT_OVERRIDES`` says otherwise (#174).
+#: The four columns #165 wrote. ``worker`` here means the **one-shot** delivery
+#: role; every long-lived prefix reads the column of its family, and the three
+#: rotation cells below say so explicitly (#174).
 _WORKER_CELLS = {
     # ``完工`` is every role's "I finished"; only QA's is a review, and only a
     # non-QA session key is a delivery (``parse_delivery``/``parse_review``
@@ -94,12 +94,23 @@ _WORKER_CELLS = {
     "交接要求": {"supervisor": "rotation_request", "pm": FORBIDDEN,
                  "qa": FORBIDDEN, "worker": FORBIDDEN},
     # ``交接完成`` / ``交接就绪`` are reports **to** the supervisor: the outgoing
-    # assistant says the handoff doc is written, the new one says it is ready.
-    # A PM rotates too (``rotation.md`` §1), so its cell carries the same type.
+    # session says the handoff doc is written, the new one says it is ready.
+    #
+    # A rotation is not the PM family's alone. ``AGENTS.md`` §2 lists the
+    # long-lived roles it covers - ``pm-*`` / ``qa`` / ``qa-*`` / ``scout`` /
+    # ``auditor`` / ``planner`` / ``reviewer`` / ``supervisor*`` - and
+    # ``rotation.md`` §6.1 steps 3 and 6 have the old and new sessions each post
+    # one of these two lines. Leaving ``qa`` at ``NOT_NEEDED`` (#174 round 2,
+    # QA cid 7316251721 P0) meant a QA rotation still produced ``envelope.none``
+    # and rang nobody, which is the defect this issue exists to fix.
+    #
+    # The ``worker`` column carries the reports because every long-lived prefix
+    # reads it. The one-shot ``wk-`` key is excluded by :func:`_resolve`, not by
+    # a second copy of these cells: ``rotation.md`` §8 rotates assistants only.
     "交接完成": {"supervisor": NOT_NEEDED, "pm": "rotation_done",
-                 "qa": NOT_NEEDED, "worker": NOT_NEEDED},
-    "交接就绪": {"supervisor": "rotation_ready", "pm": NOT_NEEDED,
-                 "qa": NOT_NEEDED, "worker": NOT_NEEDED},
+                 "qa": "rotation_done", "worker": "rotation_done"},
+    "交接就绪": {"supervisor": "rotation_ready", "pm": "rotation_ready",
+                 "qa": "rotation_ready", "worker": "rotation_ready"},
     "已归档": {"supervisor": NOT_NEEDED, "pm": NOT_NEEDED, "qa": NOT_NEEDED,
                "worker": NOT_NEEDED},
     # A probe is not work. ``parse_delivery`` reads it as a delivery so a probe
@@ -108,20 +119,31 @@ _WORKER_CELLS = {
              "worker": "delivery"},
 }
 
-#: Cells where a long-lived assistant differs from the one-shot worker. Absent
-#: actions mean "the worker column already answers it": a scout's ``完工`` is a
-#: delivery, its ``退回`` is forbidden, exactly as before.
-_ASSISTANT_OVERRIDES = {
-    "交接完成": "rotation_done",
-    "交接就绪": "rotation_ready",
-}
-
-#: The long-lived prefixes (``sessionkeys.ASSISTANT_PREFIXES``) as roles.
+#: The long-lived prefixes (``sessionkeys.ASSISTANT_PREFIXES``) as roles: the
+#: roles that rotate but read the ``worker`` column. ``qa`` is **not** here and
+#: does not need to be - it has a column of its own, and a second list naming
+#: which roles read a cell is what round 1 got wrong (#174 round 2, QA P0).
 ASSISTANTS = ("scout", "steward", "auditor", "reviewer", "analyst", "planner")
 
 _MATRIX = _WORKER_CELLS
 
 _KINDS = frozenset({NOT_NEEDED, FORBIDDEN, UNREGISTERED})
+
+#: The three envelopes a rotation comment produces (#174). Spelled here so the
+#: one-shot exemption below names the same set the route wakes on.
+ROTATION_TYPES = frozenset({"rotation_request", "rotation_ready",
+                            "rotation_done"})
+
+
+def _is_one_shot(who: str, family: str) -> bool:
+    """Is this key the one-shot ``wk-`` worker rather than a long-lived assistant?
+
+    ``worker`` is the column the assistants read, so "which key is one-shot" has
+    to be answered from the key: ``sessionkeys.role_of`` returns ``wk`` for a
+    ``wk-…`` name and ``scout``/``steward``/… for the long-lived ones.
+    """
+    return family == "worker" and sessionkeys.role_of(str(who or "")) in ("wk",
+                                                                         "worker")
 
 
 def role_name(who: str) -> str:
@@ -138,9 +160,9 @@ def role_name(who: str) -> str:
 def role_family(who: str) -> str:
     """The **column** a session key reads (``supervisor``/``pm``/``qa``/``worker``).
 
-    The six long-lived assistants read the ``worker`` column, which is what
-    keeps #165's 12×4 matrix meaning what it meant; they differ only where
-    ``_ASSISTANT_OVERRIDES`` says so. Identity is :func:`role_name`.
+    Only the exact roles without a column of their own fold into ``worker``,
+    which is what keeps #165's 12×4 matrix meaning what it meant. Identity is
+    :func:`role_name`.
     """
     role = sessionkeys.exact_role(str(who or ""))
     if role in ("supervisor", "pm", "qa"):
@@ -149,15 +171,29 @@ def role_family(who: str) -> str:
 
 
 def _resolve(who: str, action: str) -> str:
-    """The cell for one title: the column's answer, overridden for assistants."""
+    """The cell for one title, read by the role's **column**.
+
+    **There is no per-role override table, and its absence is a rule (#174
+    round 2).** Round 1 kept the 12×4 matrix untouched and let a separate
+    ``_ASSISTANT_OVERRIDES`` map patch the rotation cells for the assistants.
+    That side table covered ``scout``/``steward``/… but not ``qa``, so a QA
+    rotation still read ``not_needed``; adding ``qa`` to it would instead have
+    reverted whatever the matrix said for any role it listed. One table answers
+    which cell speaks, and the one exception below is expressed as the rule it
+    is rather than as a copy of the cells.
+    """
     family = role_family(who)
     if not family:
         return FORBIDDEN
-    exact = sessionkeys.exact_role(str(who or ""))
-    if exact in ASSISTANTS and action in _ASSISTANT_OVERRIDES:
-        return _ASSISTANT_OVERRIDES[action]
     row = _MATRIX.get(action)
-    return UNREGISTERED if row is None else row.get(family, FORBIDDEN)
+    cell = UNREGISTERED if row is None else row.get(family, FORBIDDEN)
+    if cell in ROTATION_TYPES and _is_one_shot(who, family):
+        # ``rotation.md`` §8: a one-shot ``wk-`` worker neither rotates nor hands
+        # off, so its rotation line never had an envelope and must not start
+        # one. Expressed here because it is a fact about the **key**, not about
+        # the action: the same cell is right for every long-lived role.
+        return NOT_NEEDED
+    return cell
 
 
 def classify(who: str, action: str) -> dict:

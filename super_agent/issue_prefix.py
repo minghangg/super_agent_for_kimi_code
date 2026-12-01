@@ -90,6 +90,31 @@ def already_prefixed(body: str, prefix: str) -> bool:
     return bool(re.match(re.escape(bare) + r"[:\]]", first, re.IGNORECASE))
 
 
+def five_part_pushed_down(body: str, *, do: str = "") -> str:
+    """The warning a legacy prefix earns when the body is already a title, else ``""``.
+
+    #174 边界 2. ``prefix()`` has no ``--do`` branch to take when the caller did
+    not pass one, so it returns the bare role marker and the body becomes
+    ``[SC] [scout-…]-[交接完成]-…``. ``parse_delivery`` then matches ``[SC:name]``
+    or ``[SC]`` - never the five-part title hiding one character later - so the
+    comment looks correct and is read as discussion. ``issue_prefix``'s own
+    module docstring calls that hole out; the fix here is to say so at write
+    time instead of leaving the writer to discover it from silence.
+
+    Not a refusal: a WARN only. Plenty of comments legitimately open with a
+    title they are *discussing*, and turning that into an error would create a
+    new way for a legitimate comment to fail.
+    """
+    if str(do or "").strip():
+        return ""
+    five = markers.parse_five(str(body or ""))
+    if five is None:
+        return ""
+    return (f"  ⚠ 正文首行已是五段式（[{five['do']}]），会被裸前缀压住，"
+            f"引擎读不到——改用 --do {five['do']} --notify {five['notify']} "
+            f"--project-key <项目键> 生成首行。")
+
+
 def prefix(role: str, worker_name: str | None, table: roles_mod.RoleConfig,
            *, do: str = "", notify: str = "", project: str = "",
            cid: str = "", session_key: str = "") -> str:

@@ -70,11 +70,44 @@ class TheMatrix(unittest.TestCase):
         self.assertEqual(envelope_actions.classify(PM, "交接完成")["type"],
                          "rotation_done")
 
+    def test_a_qa_rotates_too(self):
+        # #174 round 2, QA cid 7316251721 P0. ``AGENTS.md`` §2 lists ``qa`` among
+        # the long-lived roles, and ``rotation.md`` §6.1 steps 3/6 have the old
+        # and new sessions each post one of these two lines. Both used to read
+        # ``not_needed``, so a QA rotation rang nobody.
+        qa_key = "qa-lwa-standing-601b465e"
+        self.assertEqual(envelope_actions.classify(qa_key, "交接就绪")["type"],
+                         "rotation_ready")
+        self.assertEqual(envelope_actions.classify(qa_key, "交接完成")["type"],
+                         "rotation_done")
+
+    def test_the_pm_reports_ready_as_well_as_done(self):
+        # ``rotation.md`` §6.1 step 3: the outgoing session - a PM included -
+        # announces 交接就绪. Its cell used to have no type at all.
+        self.assertEqual(envelope_actions.classify(PM, "交接就绪")["type"],
+                         "rotation_ready")
+
+    def test_no_role_specific_override_table_can_undo_the_matrix(self):
+        # Round 1's ``_ASSISTANT_OVERRIDES`` covered scout/… but not qa, and
+        # adding qa to it would have reverted whatever the matrix said for it.
+        # The table is gone; a QA verdict stays a review.
+        self.assertFalse(hasattr(envelope_actions, "_ASSISTANT_OVERRIDES"))
+        self.assertEqual(envelope_actions.classify("qa-x", "退回")["type"],
+                         "review")
+
     def test_a_one_shot_worker_still_needs_no_envelope(self):
         # ``rotation.md`` §8: a ``wk-`` worker neither rotates nor hands off.
         info = envelope_actions.classify(WORKER, "交接完成")
         self.assertEqual(info["type"], "")
         self.assertEqual(info["kind"], envelope_actions.NOT_NEEDED)
+
+    def test_the_one_shot_exemption_does_not_leak_to_other_actions(self):
+        # The exemption is scoped to the rotation types; a ``wk-`` worker's
+        # ordinary cells answer exactly as before.
+        self.assertEqual(envelope_actions.classify(WORKER, "完工")["type"],
+                         "delivery")
+        self.assertEqual(envelope_actions.classify(WORKER, "接单")["kind"],
+                         envelope_actions.NOT_NEEDED)
 
     def test_an_assistant_may_not_order_its_own_rotation(self):
         # The same shape as a worker's ``裁决``: one word must not start a rotation.
@@ -161,6 +194,30 @@ class TheFrame(unittest.TestCase):
         body = title(SUPERVISOR, "交接要求", notify=SCOUT)
         self._wake(body, cid=7309741873, session_key=SUPERVISOR)
         self.assertEqual(self.live.sent[0][1]["sid"], "session_scout_live")
+
+    def _wake_as(self, key: str, sid: str, action: str,
+                 cid: int = 7309741890) -> str:
+        sessions = json.loads((self.root / "sessions.json").read_text(
+            encoding="utf-8"))
+        sessions[key] = {"id": sid}
+        (self.root / "sessions.json").write_text(json.dumps(sessions),
+                                                 encoding="utf-8")
+        return self._wake(title(key, action), cid=cid, session_key=key)
+
+    def test_a_qa_rotation_rings_the_supervisor(self):
+        # #174 round 2 P0: ``qa`` is a long-lived role (``AGENTS.md`` §2) and its
+        # rotation posts the same two lines. Both used to leave ``frames=0``.
+        self._wake_as("qa-lwa-standing-601b465e", "session_qa_live",
+                      "交接完成", cid=7309741891)
+        self.assertEqual(self.live.sent[0][1]["sid"],
+                         "session_supervisor_live")
+        self.assertIn("交接完成", self.live.sent[0][1]["text"])
+
+    def test_a_pm_announcing_ready_rings_the_supervisor(self):
+        self._wake_as("pm-lwa-12345678", "session_pm_live", "交接就绪",
+                      cid=7309741892)
+        self.assertEqual(self.live.sent[0][1]["sid"],
+                         "session_supervisor_live")
 
     def test_the_same_comment_is_sent_at_most_once(self):
         self._wake(title(SCOUT, "交接完成"), cid=7309741874)

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import unittest
 
-from super_agent import decide_watch, issue_cli, markers, role_config
+from super_agent import decide_watch, issue_cli, issue_prefix, markers, role_config
 
 # Assembled: the gate scans this file, and a project name written whole
 # is a hit. The shape under test is the hyphens, not this project.
@@ -214,6 +214,43 @@ class ProjectKey(unittest.TestCase):
         # wrong key means nobody is told and nothing reports it.
         from super_agent import issue_cli as I
         self.assertNotIn("super_agent_for_kimi_code", I._load_projects(None))
+
+
+class PushedDownTitle(unittest.TestCase):
+    """#174 边界 2: a bare prefix on an already-titled body is a silent loss.
+
+    ``issue_cli comment --role scout`` without ``--do`` prefixes ``[SC] ``, so the
+    body becomes ``[SC] [scout-…]-[交接完成]-…``. ``parse_delivery`` matches
+    ``[SC]``/``[SC:name]`` and never the title one character later, so the
+    comment looks correct and reads as discussion. The warning is the fix; a
+    refusal would create a new way for a legitimate comment to fail.
+    """
+
+    BODY = "[scout-x-12345678]-[交接完成]-[supervisor-6186a44d]-[lwa]-[1] hi"
+
+    def test_a_titled_body_earns_a_warning(self):
+        line = issue_prefix.five_part_pushed_down(self.BODY)
+        self.assertIn("五段式", line)
+        self.assertIn("--do", line)
+        self.assertIn("--notify", line)
+
+    def test_the_warning_names_the_action_and_recipient(self):
+        line = issue_prefix.five_part_pushed_down(self.BODY)
+        self.assertIn("交接完成", line)
+        self.assertIn("supervisor-6186a44d", line)
+
+    def test_a_plain_body_earns_nothing(self):
+        self.assertEqual(issue_prefix.five_part_pushed_down("普通评论"), "")
+
+    def test_a_caller_that_passed_do_earns_nothing(self):
+        # ``--do`` means the five-part branch ran; nothing was pushed down.
+        self.assertEqual(
+            issue_prefix.five_part_pushed_down(self.BODY, do="交接完成"), "")
+
+    def test_it_warns_rather_than_refuses(self):
+        # A warning must never become an exception: the prefix is still built.
+        table = role_config.load(path="no_such_roles_table.json")
+        self.assertEqual(issue_cli._prefix("scout", None, table), "[SC]")
 
 
 
