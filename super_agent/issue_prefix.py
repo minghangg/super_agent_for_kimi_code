@@ -32,11 +32,15 @@ delivery. That hole is why the five-part branch has no prefix fallback.
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 
-from . import markers
+from . import agent_config, markers
 from . import role_config as roles_mod
+
+#: Variable that may name the project table. Same name the CLI reads.
+PROJECTS_ENV = "SAFKC_PROJECTS_FILE"
 
 
 class Denied(Exception):
@@ -124,3 +128,58 @@ def prefix(role: str, worker_name: str | None, table: roles_mod.RoleConfig,
     if role == "worker":
         raise Denied("worker 角色必须给 --worker-name（拼成 [WK:<任务名>]）")
     return f"[{table.prefix(role)}]"
+
+
+def missing_projects_message(path, default_projects) -> str:
+    """The refusal for an absent project table, listing **every** place it is read.
+
+    (#166) The old message named the file it tried and three ways to supply one,
+    but not the paths the other three resolve to -- so a reader who set
+    ``$SAFKC_PROJECTS_FILE`` in one shell and was now in another could not see
+    which file the variable *would* have named. The candidates are produced by
+    the same functions the loader calls, so they cannot drift from its order.
+
+    Lives here rather than in the CLI for the reason ``worker.md`` §3.1 gives: a
+    new pure function does not go into a file that is already over the target.
+    """
+    candidates = [
+        f"--projects-file <路径>（本次尝试：{path}）",
+        f"${PROJECTS_ENV}（当前：{os.environ.get(PROJECTS_ENV) or '未设置'}）",
+        (f"{agent_config.config_path()} 的 github.projects_file"
+         f"（当前：{agent_config.projects_file() or '未配置'}）"),
+        f"{agent_config.config_path()} 的 github.projects 内联表（当前：空）",
+    ]
+    listed = "\n  ".join(f"{i}) {c}" for i, c in enumerate(candidates, 1))
+    return ("项目表未配置。按这个顺序找，全空才拒：\n  "
+            + listed
+            + f"\n末位默认值是 {default_projects}。")
+
+
+def previous_binding(key: str, bind_role: str, threads: dict | None,
+                     error: str = "") -> str:
+    """One line saying what this position held before, or that it held nothing.
+
+    Three answers, and they are not interchangeable (#166): the thread is absent
+    (never bound), the thread is ``null`` (a writer left a null entry), and the
+    role held a session (it is being overwritten). Without this a rebind silently
+    replaces the record the scheduler reads, and nobody can tell a first bind
+    from the fourth.
+
+    ``threads`` is passed in, not read here: the CLI owns the reading and its
+    ``cfg``. ``error`` carries a read failure so the caller can report it without
+    this function swallowing the exception.
+    """
+    if error:
+        return f"  上一绑定：读不出（{error}）"
+    if threads is None or key not in threads:
+        return "  上一绑定：无（该单从未绑定，本次首次）"
+    entry = threads.get(key)
+    if entry is None:
+        return "  上一绑定：无（该单在 issue_sessions.json 里是 null，本次首次）"
+    if not isinstance(entry, dict):
+        return f"  上一绑定：无（该单记录类型异常：{type(entry).__name__}）"
+    record = entry.get(bind_role)
+    if not isinstance(record, dict):
+        return f"  上一绑定：{bind_role} 无（该单绑定过其他角色）"
+    return (f"  上一绑定：{bind_role} = {str(record.get('session') or '')[:16]}…"
+            f"（{record.get('bound') or '时间未记'}；本次覆盖）")

@@ -44,14 +44,14 @@ import time
 from pathlib import Path
 
 from . import api as kimi_api
-from .session_map_io import read_json
-from . import config as config_mod
 from . import bus as kimi_bus
+from . import config as config_mod
 from . import cron_report as CRON
 from . import direct as kimi_direct
 from . import retired_sids as RS
 from . import sess_events as EV
 from . import wire_probe
+from .session_map_io import read_json
 
 BUSD = kimi_bus
 
@@ -957,7 +957,7 @@ def cmd_pending(args):
     if items is None:
         items = kimi_api.pending_interactions(sid)
         src_kind = "direct"
-    src = f"bus(/pending)" if src_kind == "bus" else "direct(pending_interactions)"
+    src = "bus(/pending)" if src_kind == "bus" else "direct(pending_interactions)"
     if not items:
         print(f"没有待批交互  来源：{src}")
         return 0

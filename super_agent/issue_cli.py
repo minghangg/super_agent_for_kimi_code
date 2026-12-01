@@ -165,28 +165,6 @@ def _full_cfg(arg: str | None = None) -> dict:
     return config_mod.load(path, overrides=overrides) if overrides else config_mod.load(path)
 
 
-def _missing_projects_message(path: Path) -> str:
-    """The refusal for an absent project table, listing **every** place it is read.
-
-    (#166) The old message named the file it tried and three ways to supply
-    one, but not the paths the other two ways resolve to -- so a reader who had
-    set ``$SAFKC_PROJECTS_FILE`` in one shell and was now in another could not
-    see which file the variable *would* have named. The candidates come from
-    the same functions the loader uses, so they cannot drift from the order.
-    """
-    candidates = [
-        f"--projects-file <路径>（本次尝试：{path}）",
-        f"${PROJECTS_ENV}（当前：{os.environ.get(PROJECTS_ENV) or '未设置'}）",
-        (f"{agent_config.config_path()} 的 github.projects_file"
-        f"（当前：{agent_config.projects_file() or '未配置'}）"),
-        f"{agent_config.config_path()} 的 github.projects 内联表（当前：空）",
-    ]
-    listed = "\n  ".join(f"{i}) {c}" for i, c in enumerate(candidates, 1))
-    return ("项目表未配置。按这个顺序找，全空才拒：\n  "
-            + listed
-            + f"\n末位默认值是 {DEFAULT_PROJECTS}。")
-
-
 def _load_projects(arg: str | None = None) -> dict:
     """The project table. Both layers empty -> rc=3 ``Denied`` (#98 反例 1).
 
@@ -202,7 +180,8 @@ def _load_projects(arg: str | None = None) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise Denied(_missing_projects_message(path)) from None
+        raise Denied(issue_prefix.missing_projects_message(
+                path, DEFAULT_PROJECTS)) from None
     except (OSError, ValueError) as exc:
         raise Denied(f"项目表读不出：{path}：{type(exc).__name__}: {exc}") from None
     projects = (data or {}).get("projects") if isinstance(data, dict) else None
@@ -801,37 +780,6 @@ def cmd_labels_init(args, ctx) -> int:
     return 0
 
 
-def _previous_binding(key: str, bind_role: str, cfg: dict | None) -> str:
-    """One line saying what this position held before, or that it held nothing.
-
-    Three answers, and they are not interchangeable (#166):
-
-    * the thread key is absent -- this issue was never bound;
-    * the thread key is ``null`` -- a writer left a null entry, which reads the
-      same as absent to ``bind_role`` but is a different fact on disk;
-    * the role held a session -- it is being overwritten, so say which one.
-
-    Without this, a rebind silently replaces the record the scheduler reads and
-    nobody can tell a first bind from the fourth.
-    """
-    try:
-        threads = ledger_mod.load_issue_sessions(cfg=cfg)
-    except Exception as exc:  # noqa: BLE001  a missing map is "never bound", not a failure
-        return f"  上一绑定：读不出（{type(exc).__name__}: {exc}）"
-    if key not in threads:
-        return "  上一绑定：无（该单从未绑定，本次首次）"
-    entry = threads.get(key)
-    if entry is None:
-        return "  上一绑定：无（该单在 issue_sessions.json 里是 null，本次首次）"
-    if not isinstance(entry, dict):
-        return f"  上一绑定：无（该单记录类型异常：{type(entry).__name__}）"
-    record = entry.get(bind_role)
-    if not isinstance(record, dict):
-        return f"  上一绑定：{bind_role} 无（该单绑定过其他角色）"
-    return (f"  上一绑定：{bind_role} = {str(record.get('session') or '')[:16]}…"
-            f"（{record.get('bound') or '时间未记'}；本次覆盖）")
-
-
 def cmd_bind(args, ctx) -> int:
     """Record which session works on this issue, so closing can archive it.
 
@@ -858,7 +806,12 @@ def cmd_bind(args, ctx) -> int:
     # previous binding for this role is otherwise gone -- and "was this issue
     # ever bound" is the question the next scheduler asks when it decides
     # reuse-or-create. Print it; the ledger keeps the audit trail.
-    previous = _previous_binding(key, args.bind_role, ctx.cfg)
+    try:
+        threads = ledger_mod.load_issue_sessions(cfg=ctx.cfg)
+        previous = issue_prefix.previous_binding(key, args.bind_role, threads)
+    except Exception as exc:  # noqa: BLE001  an unreadable map is "never bound"
+        previous = issue_prefix.previous_binding(
+            key, args.bind_role, None, f"{type(exc).__name__}: {exc}")
     ledger_mod.bind_session(key, args.bind_role, args.session,
                             name=args.name or "", cfg=ctx.cfg)
     try:
