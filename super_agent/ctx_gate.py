@@ -45,11 +45,12 @@ from __future__ import annotations
 
 from .ctx_gate_selftest import run as _run_selftest
 from .ctx_gate_thresholds import DEFAULTS as _THRESHOLD_DEFAULTS
-from .ctx_gate_thresholds import apply as _apply_thresholds
+from .ctx_gate_thresholds import pct as _pct
+from .ctx_gate_thresholds import reload as _reload_thresholds
 from .session_map_io import read_json
 import argparse
+from functools import partial
 import datetime as dt
-import inspect
 import json
 import os
 import sys
@@ -110,21 +111,17 @@ PM_TIERS = {"warn": _THRESHOLD_DEFAULTS["pm_warn"],
 THRESHOLD_HANDOFF = _THRESHOLD_DEFAULTS["handoff"]
 THRESHOLD_FORCE_HARD = _THRESHOLD_DEFAULTS["force_hard"]
 
+# The gate's stable name for the refresh, bound to **this** module object: the
+# rebinding rule lives next door, so this file keeps no threshold behaviour of
+# its own (#173). A partial rather than a wrapper, for the same reason.
+reload_thresholds = partial(_reload_thresholds, sys.modules[__name__])
+
 EXIT_OK = 0
 EXIT_PARAM = 7
 EXIT_REFUSE_35 = 8
 EXIT_REFUSE_60 = 4
 EXIT_REFUSE_75 = 5
 EXIT_HARD_CAP = 6
-
-
-def reload_thresholds(doc=None) -> dict[str, float]:
-    """Refresh the six module-level lines from config; return what is in force.
-
-    The rebinding rule lives in :mod:`ctx_gate_thresholds`; this function is the
-    stable name the package and its tests call.
-    """
-    return _apply_thresholds(sys.modules[__name__], doc)
 
 
 def configure(*, status_provider=None, sessions_path=None,
@@ -248,15 +245,6 @@ def _pm_tiers_apply(sid: str, kind: str, sessions_path) -> bool:
                 and isinstance(rec, dict) and rec.get("id") == sid:
             return True
     return False
-
-
-def _pct(ratio: float) -> str:
-    """A threshold as the percentage its message quotes (``0.75`` -> ``75%``).
-
-    One formatter, because a message that said "≥ 75%" while the gate applied a
-    configured 0.80 would be worse than no number at all (#173).
-    """
-    return f"{ratio * 100:.0f}%"
 
 
 def verdict(usage: float | None, kind: str, force: bool = False,
@@ -514,7 +502,7 @@ def main(argv=None) -> int:
     # 也不读——它的语义是「完全不碰私有配置」，只读路径却读阈值的半套行为正是
     # 这单要消除的那种沉默差异。
     if not args.no_auto:
-        reload_thresholds()
+        _reload_thresholds(sys.modules[__name__])
 
     # 自注入只在 CLI 入口做，且**只补空缺**：调用方已 `configure()` 过的注入
     # 一律保留。库用法（测试、嵌入式调用）与命令行用法因此不会互相踩。

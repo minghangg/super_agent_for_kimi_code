@@ -35,6 +35,7 @@ in force and a reader unable to tell which half.
 """
 from __future__ import annotations
 
+import math
 import sys
 from typing import Any
 
@@ -102,7 +103,7 @@ def _number(raw: Any) -> float | None:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return None
     value = float(raw)
-    if value != value or value < 0 or value > 1:  # NaN, negative, above 1
+    if not math.isfinite(value) or value < 0 or value > 1:
         return None
     return value
 
@@ -124,6 +125,25 @@ def apply(module, doc: Any = None) -> dict[str, float]:
     module.PM_TIERS.update({"warn": values["pm_warn"],
                             "refuse": values["pm_refuse"]})
     return values
+
+
+def pct(ratio: float) -> str:
+    """A threshold as the percentage its message quotes (``0.75`` -> ``75%``).
+
+    One formatter, because a message that said "≥ 75%" while the gate applied a
+    configured 0.80 would be worse than no number at all (#173).
+    """
+    return f"{ratio * 100:.0f}%"
+
+
+def reload(module, doc: Any = None) -> dict[str, float]:
+    """Refresh ``module``'s six lines from config; return what is in force.
+
+    The stable entry point for the gate and its tests: the rebinding rule is
+    :func:`apply`, and keeping the name here means ``ctx_gate`` holds no logic
+    of its own about thresholds.
+    """
+    return apply(module, doc)
 
 
 def _parse(doc: Any = None) -> tuple[dict[str, float], dict[str, str], list[str]]:
