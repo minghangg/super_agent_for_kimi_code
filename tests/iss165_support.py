@@ -14,7 +14,7 @@ from unittest import mock
 REPO = "owner/lwa"
 KEY = f"{REPO}#155"
 SUPERVISOR = "supervisor-6186a44d"
-PM = "pm-lwa-20261201-35075c92"
+PM = "pm-lwa-3f7c1a90"       # scoped by ``lwa``: the thread is owner/lwa
 QA = "qa-lwa-ISS-155"
 WORKER = "wk-165-envelope-20261201-cd767c"
 

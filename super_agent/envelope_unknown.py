@@ -65,16 +65,6 @@ def row(*, at: str, repo: str, issue, cid, who: str, action: str,
             "dedup": actions.mismatch_key(who, action)}
 
 
-def seen(keys, who: str, action: str) -> bool:
-    """Has this ``do + role`` pair already been reported?
-
-    ``keys`` is an iterable of dedup keys (typically the state's own set). One
-    defect, one line: §3's 6d asks for exactly this, and the second copy of the
-    same defect is not new information.
-    """
-    return actions.mismatch_key(who, action) in set(keys or ())
-
-
 def today_rows(path) -> list:
     """Every row already written, oldest first. A missing file is no rows."""
     target = Path(path)
@@ -151,19 +141,6 @@ def append(path, row: dict) -> str:
     return ""
 
 
-def bump(stats: dict) -> None:
-    """Increment ``stats["envelope_mismatch"]`` in place.
-
-    Kept here rather than in ``decide_watch`` because the engine writes this
-    counter and the watcher only reads it; the shape (an int under ``stats``)
-    is the one #163 established, and duplicating the increment would let the two
-    sides disagree about the key.
-    """
-    if not isinstance(stats, dict):
-        return
-    stats[STATS_KEY] = int(stats.get(STATS_KEY) or 0) + 1
-
-
 def count(state: dict):
     """Today's mismatch count from a parsed state file, or ``None`` if unknown."""
     stats = state.get("stats") if isinstance(state.get("stats"), dict) else {}
@@ -229,6 +206,6 @@ def tick(st: dict, now: float, *, paths, stats, date_of, log=None) -> str:
     return problem
 
 
-__all__ = ["LOG_NAME", "STATS_KEY", "append", "bump", "count", "count_today",
+__all__ = ["LOG_NAME", "STATS_KEY", "append", "count", "count_today",
            "expected_type", "is_loud", "row", "should_record", "tick",
            "today_rows", "untrusted_value"]

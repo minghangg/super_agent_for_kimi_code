@@ -57,11 +57,11 @@ def log_path(engine):
     return engine.store.root / unknown_log.LOG_NAME
 
 
-#: The two envelopes whose whole purpose is a wake. Everything else in
-#: ``envelope_actions.WAKE_TYPES`` already had a route before #165 - a delivery
-#: rings through the assignment path, a review through ``_route_review``, a
-#: verdict through ``_on_pm_verdict`` - and re-sending them here would ring the
-#: PM twice for one comment (measured: one AT question produced two payloads).
+#: The two envelopes whose whole purpose is a wake. Every other type already
+#: had a route before #165 - a delivery rings through the assignment path, a
+#: review through ``_route_review``, a verdict through ``_on_pm_verdict`` - and
+#: re-sending them here would ring the PM twice for one comment (measured: one
+#: AT question produced two payloads).
 SIGNAL_TYPES = frozenset({"supervisor_reject", "supervisor_close"})
 
 
@@ -76,21 +76,93 @@ def signal(env: dict) -> str:
     return kind if kind in SIGNAL_TYPES else ""
 
 
-def named_recipient(engine, five: dict) -> str:
-    """The session id the title's ``notify`` segment names, or ``""``.
+def sender_verified(engine, thread: str, comment: dict) -> bool:
+    """Is the **author** a supervisor key, according to the whitelist?
 
-    The supervisor **wrote down** who should hear the return, so that name is
-    tried first. A name that resolves to no session answers ``""`` - "the
-    title named somebody and they are gone" is a different fact from "nobody
-    was named", and the caller's log line keeps the two apart.
+    Round 3, SR arbitration cid 7295948198 边界 1. ``classify()`` reads the
+    first line, and a first line is text anyone can type: ``[supervisor-…]-
+    [退回]-…`` got ``supervisor_reject`` no matter who wrote it, and the frame
+    went wherever the title's ``notify`` segment pointed. ``_pm_verified`` and
+    ``_review_verified`` both close this on their own routes; this route had
+    nothing.
+
+    Two facts, both required, neither inferable from the body:
+
+    * the comment names its own session (``session_key``, written by the CLI
+      from the calling session, not from the title), and
+    * that name is a supervisor key that passes the same two gates every other
+      role applies - a random tail and "still live" (``keys_from_map``).
+
+    A body that merely *spells* ``[supervisor-x]`` contributes nothing, which
+    is the point (``session_contract.md`` §6: one token per role, so the login
+    and the marker cannot prove an identity).
     """
-    key = str((five or {}).get("notify") or "").strip()
-    if not key:
-        return ""
+    claimed = str(comment.get("session_key") or "")
+    if not claimed:
+        return False
+    keys = supervisor_keys(engine)
+    return bool(keys and claimed in keys)
+
+
+def supervisor_keys(engine) -> set[str]:
+    """Supervisor keys that pass the random-tail and liveness gates.
+
+    The same two gates ``_pm_session_keys``/``_qa_session_keys`` apply, through
+    the same helper, so a guessable ``supervisor-demo`` or a retired key never
+    counts. A map that cannot be read answers the empty set: "cannot tell" must
+    not become "trust anyone".
+    """
+    from . import session_keys as session_key_mod
+
+    data, problem = engine._session_map()
+    if problem:
+        return set()
+    state = engine._session_state()
+    return session_key_mod.keys_from_map(
+        data, "supervisor", released=state.get("released") or (),
+        sessions=state.get("sessions") or {})
+
+
+def scoped_recipient(engine, thread: str, issue: int, five: dict) -> tuple:
+    """``(state, sid, detail)`` for the PM this message may be delivered to.
+
+    Round 3, 边界 2. The title's ``notify`` segment is a **request**, not a
+    grant: before this it was looked up in ``sessions.json`` and used as-is, so
+    ``[supervisor-…]-[退回]-[pm-other-…]-…`` delivered into a different
+    project's PM.
+
+    The rule is the SR's, and it is deliberately strict: a name that is not one
+    of *this thread's* PM keys (``_pm_session_keys`` - the list built from the
+    thread binding plus the ``scoped_by`` + random-tail rotation fallback) is
+    **refused**, not redirected. Redirecting would still deliver a message
+    addressed to somebody else, and "the supervisor named a key that is not
+    this thread's PM" is itself the thing a person has to look at.
+
+    ``state`` is ``"ok"`` (deliverable), ``"refused"`` (named a foreign key) or
+    ``"none"`` (this thread has no PM at all).
+    """
+    keys = engine._pm_session_keys(thread)
+    named = str((five or {}).get("notify") or "").strip()
+    if named:
+        if named not in keys:
+            return "refused", "", f"首行 notify 段 {named!r} 不是本线程的 PM 键"
+        sid = named_sid(engine, named)
+        if not sid:
+            return "refused", "", f"首行 notify 段 {named!r} 在本机解析不到会话"
+        return "ok", sid, ""
+    target = engine._pm_target(thread, issue)
+    sid = str(target.get("pm_sid") or "")
+    if not sid:
+        return "none", "", "本线程没有 PM 绑定，首行 notify 段也没点名"
+    return "ok", sid, ""
+
+
+def named_sid(engine, key: str) -> str:
+    """The session id a key name maps to, or ``""`` when the map says nothing."""
     data, problem = engine._session_map()
     if problem:
         return ""
-    entry = data.get(key) or {}
+    entry = data.get(str(key or "").strip()) or {}
     if not isinstance(entry, dict):
         return ""
     return str(entry.get("id") or entry.get("session") or "")
@@ -112,13 +184,22 @@ def is_supervisor_sid(engine, sid: str) -> bool:
 
 def wake(engine, index: dict, thread: str, issue: int, comment: dict,
          env: dict) -> str:
-    """Send the PM one frame for a supervisor signal. Returns the triage state.
+    """Send this thread's PM one frame for a supervisor signal.
 
-    The frame goes on ``event.agent.project_pm`` because that is the SR → PM
-    direction; the recipient is the title's ``notify`` key when it still
-    resolves, else the project's PM (``_pm_target``, the resolver
-    ``_route_review`` also uses). No PM and no named session is a **person's**
-    problem, so it writes a ``needs_person`` row instead of failing quietly.
+    Three gates, in the order the cheapest answer comes first:
+
+    1. **type** - only ``supervisor_reject``/``supervisor_close`` ask for a wake;
+    2. **author** (:func:`sender_verified`) - the comment must name a live
+       supervisor key with a random tail. A title is text; anyone can type it;
+    3. **recipient** (:func:`scoped_recipient`) - a named key must be one of
+       *this thread's* PM keys, or the message is **refused**, not redirected;
+       an unnamed message goes to the thread's PM, and nobody at all is a
+       person's problem.
+
+    A forged title leaves ``route.supervisor_signal_forged`` and **no frame**;
+    a foreign recipient leaves ``route.supervisor_signal_recipient_refused``
+    and a ``needs_person`` row. Both are named events, because "the PM was
+    never woken" must never look like "there was nothing to send".
     """
     kind = signal(env)
     if not kind:
@@ -126,18 +207,33 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
     cid = int(comment.get("id") or 0)
     five = markers.parse_five(str(comment.get("body") or "")) or {}
     key = f"sup_signal:{thread}:{cid}"
-    base = action_id(key, "bus_inject", str(cid))
-    if engine.store.action_attempted(base) > 0:
+    if engine.store.action_attempted(action_id(key, "bus_inject", str(cid))) > 0:
         return "tracked"
 
-    sid = named_recipient(engine, five)
-    target = engine._pm_target(thread, issue)
-    project = str(target.get("project") or "")
-    if not sid:
-        sid = str(target.get("pm_sid") or "")
+    if not sender_verified(engine, thread, comment):
+        # 边界 1. The whitelist already answered "not attributable"
+        # (``from_role=''``); the envelope must not carry a supervisor type on
+        # a voice nobody can attribute. This is the same refusal
+        # ``_pm_verified`` gives an unverified ``[PM]`` verdict.
+        engine.store.log_event({
+            "type": "route.supervisor_signal_forged", "at": _now(),
+            "thread": thread, "comment_id": cid, "kind": kind,
+            "detail": "the comment does not name a live supervisor key of this "
+                      "machine; title-only claim refused"})
+        return "tracked"
+
+    state, sid, detail = scoped_recipient(engine, thread, issue, five)
+    if state == "refused":
+        # 边界 2: a foreign recipient is refused, never quietly redirected.
+        engine.store.log_event({
+            "type": "route.supervisor_signal_recipient_refused", "at": _now(),
+            "thread": thread, "comment_id": cid, "kind": kind,
+            "requested": str(five.get("notify") or ""), "detail": detail})
+        _undeliverable(engine, index, thread, cid,
+                       f"主管{kind}被拒：{detail}", suffix="recipient")
+        return "tracked"
     if is_supervisor_sid(engine, sid):
-        # The only reader would be the author. One event, no frame - the same
-        # answer #140 gave a supervisor's own ``告警``.
+        # The only reader would be the author: the loop #140 closed for ``告警``.
         engine.store.log_event({
             "type": "route.supervisor_signal_self", "at": _now(),
             "thread": thread, "comment_id": cid, "kind": kind,
@@ -146,8 +242,7 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
     text = _signal_text(issue, cid, kind, str(five.get("who") or ""))
     if not sid:
         _undeliverable(engine, index, thread, cid,
-                       "主管退回没有可投递的 PM：首行 notify 段解析不到会话，"
-                       "项目也没有 PM 绑定")
+                       f"主管{kind}没有可投递的 PM：{detail}")
         engine.store.log_event({
             "type": "route.supervisor_signal", "at": _now(), "thread": thread,
             "comment_id": cid, "kind": kind, "dispatched": False,
@@ -156,12 +251,11 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
 
     payload = {"thread": thread, "issue": int(issue), "review_comment_id": cid,
                "verdict": "退回" if kind == "supervisor_reject" else "收口",
-               "signal": kind, "project": project, "sid": sid, "pm_sid": sid,
+               "signal": kind, "sid": sid, "pm_sid": sid,
                "text": text, "exception": True, "at": _now()}
     result = engine._dispatch(engine._route_action(
         thread, issue, cid, payload, "event.agent.project_pm",
-        target_role=str(target.get("target_role") or "pm"),
-        origin_role="supervisor", assignment_id=key))
+        target_role="pm", origin_role="supervisor", assignment_id=key))
     engine.store.log_event({
         "type": "route.supervisor_signal", "at": _now(), "thread": thread,
         "comment_id": cid, "kind": kind, "sid": sid,
@@ -175,17 +269,21 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
     return "tracked"
 
 
-def _undeliverable(engine, index: dict, thread: str, cid: int,
-                   detail: str) -> None:
+def _undeliverable(engine, index: dict, thread: str, cid: int, detail: str,
+                   *, suffix: str = "undeliverable") -> None:
     """One ``needs_person`` row, deduped per ``(thread, cid, reason)``.
 
     Its own reason, not ``route.supervisor_undeliverable``: that row means
     "nobody could tell the supervisor", and folding a **PM**-side miss into it
     would make the two different silences read the same on the brief.
+
+    ``suffix`` separates "there was no recipient" from "the recipient was
+    refused": the first is a deployment gap, the second is somebody naming the
+    wrong session, and one queue entry for both would hide which happened.
     """
     engine._append_needs_person(index, thread, {
         "comment_id": int(cid), "at": _now(),
-        "reason": "route.supervisor_signal_undeliverable[user]",
+        "reason": f"route.supervisor_signal_{suffix}[user]",
         "detail": detail})
 
 
@@ -235,5 +333,6 @@ def record_mismatch(engine, env: dict, thread: str, comment: dict,
     })
 
 
-__all__ = ["is_supervisor_sid", "log_path", "named_recipient",
-           "record_mismatch", "signal", "wake"]
+__all__ = ["is_supervisor_sid", "log_path", "named_sid", "record_mismatch",
+           "scoped_recipient", "sender_verified", "signal", "supervisor_keys",
+           "wake"]

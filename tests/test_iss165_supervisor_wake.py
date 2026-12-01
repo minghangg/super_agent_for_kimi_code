@@ -1,15 +1,24 @@
-"""#165 round 2: the supervisor's return wakes the **PM**, not itself.
+"""#165: the supervisor's return wakes **this thread's PM**, and only a real one.
 
-P0-1 (QA cid 7295283411): the first delivery sent ``退回`` on
-``event.agent.supervisor`` to ``_supervisor_sid()`` - the session that wrote the
-message. ``_route_pm_frame`` is PM → SR by construction; a supervisor's return is
-SR → PM. These tests drive a real ``Engine`` with a fake bus so the direction is
-asserted on what actually left, not on a stand-in's opinion.
+Three rounds, one file, because they are one path:
 
-P0-2 and P1 live in ``test_iss165_envelope_state.py`` (the counter path).
+* **round 2** (QA cid 7295283411 P0-1): the first delivery sent ``退回`` on
+  ``event.agent.supervisor`` to ``_supervisor_sid()`` - the session that wrote
+  the message. ``_route_pm_frame`` is PM → SR by construction; a supervisor's
+  return is SR → PM;
+* **round 3 边界 1** (SR cid 7295948198): the title was trusted. Anyone typing
+  ``[supervisor-…]-[退回]-…`` got a frame, delivered wherever the ``notify``
+  segment pointed;
+* **round 3 边界 2**: that ``notify`` segment was used as a grant rather than a
+  request, so it could name another project's PM.
+
+These tests drive a real ``Engine`` with a fake bus, so the assertions are about
+what actually left the process, not a stand-in's opinion. The counter path
+(``delivery_tick``) lives in ``test_iss165_envelope_state.py``.
 """
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -35,12 +44,19 @@ class TheReturnWakesThePM(unittest.TestCase):
         self.root = Path(tmp.name)
         self.live = LiveEngine(self.root)
         self.index = {}
-        self.body = line(SUPERVISOR, "退回")
+        # The title must name a key that is **this thread's** PM: the scope of
+        # ``owner/lwa#155`` is ``lwa``, and the random tail is what makes the
+        # name a key rather than a guess.
+        self.pm_key = "pm-lwa-3f7c1a90"
+        self.body = line(SUPERVISOR, "退回", notify=self.pm_key)
         self.comment = {"id": 7261087437, "body": self.body}
 
-    def _wake(self, body: str, cid: int = 7261087437) -> str:
+    def _wake(self, body: str, cid: int = 7261087437,
+              session_key: str = SUPERVISOR) -> str:
+        # ``session_key`` is the author's claim, and since round 3 边界 1 it is
+        # what the gate reads - the title alone proves nothing.
         env = envelope.legacy_map(body, repo=REPO, issue=155, cid=cid)
-        comment = {"id": cid, "body": body}
+        comment = {"id": cid, "body": body, "session_key": session_key}
         return supervisor_signal.wake(self.live.engine, self.index, KEY, 155,
                                       comment, env)
 
@@ -61,7 +77,7 @@ class TheReturnWakesThePM(unittest.TestCase):
         self.assertEqual(payload["signal"], "supervisor_reject")
 
     def test_a_close_wakes_the_pm_too(self):
-        self._wake(line(SUPERVISOR, "收口"), 3)
+        self._wake(line(SUPERVISOR, "收口", notify=self.pm_key), 3)
         _event, payload = self.live.sent[0]
         self.assertIn("收口", payload["text"])
 
@@ -77,12 +93,14 @@ class TheReturnWakesThePM(unittest.TestCase):
         self.assertEqual(self.live.sent, [])
 
     def test_no_pm_leaves_a_person_row_and_no_frame(self):
-        (self.root / "sessions.json").write_text("{}", encoding="utf-8")
-        body = "[supervisor-x]-[退回]-[nobody-key]-[lwa]-[6] x"
+        # No PM binding **and** no resolvable named key: nobody to tell.
+        (self.root / "sessions.json").write_text(json.dumps(
+            {SUPERVISOR: {"id": "session_supervisor_live"}}), encoding="utf-8")
+        body = "[supervisor-6186a44d]-[退回]-[nobody-key]-[lwa]-[6] x"
         self._wake(body, 6)
         self.assertEqual(self.live.sent, [])
         rows = (self.index.get("issues", {}).get(KEY) or {}).get("needs_person")
-        self.assertIsNotNone(rows, "无 PM 时必须有给人看的一行，不能静默")
+        self.assertTrue(rows, "无 PM 时必须有给人看的一行，不能静默")
 
 
 class NoDoubleWake(unittest.TestCase):
@@ -137,6 +155,127 @@ class MismatchLog(unittest.TestCase):
         self.assertEqual(envelope_unknown.count_today(self.path, today), 1)
 
 
+
+
+class TheTitleIsNotTheIdentity(unittest.TestCase):
+    """Round 3 边界 1: a title is text; the session key is the claim.
+
+    The forgery the QA reproduced (cid 7295904990) typed a supervisor title from
+    a worker session and got a frame delivered. Every other route already
+    refuses this - ``_pm_verified``, ``_review_verified`` and
+    ``_escalation_from_supervisor`` - and this one had no gate at all.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="iss165f_")
+        self.addCleanup(tmp.cleanup)
+        self.live = LiveEngine(Path(tmp.name))
+
+    def _wake(self, session_key: str, body: str, cid: int = 1) -> str:
+        env = envelope.legacy_map(body, repo=REPO, issue=155, cid=cid)
+        return supervisor_signal.wake(
+            self.live.engine, {}, KEY, 155,
+            {"id": cid, "body": body, "session_key": session_key}, env)
+
+    def test_a_worker_session_writing_a_supervisor_title_sends_nothing(self):
+        self._wake(WORKER, line(SUPERVISOR, "退回"), 900)
+        self.assertEqual(self.live.sent, [])
+
+    def test_the_refusal_is_a_named_event(self):
+        self._wake(WORKER, line(SUPERVISOR, "退回"), 901)
+        path = self.live.engine.store.events_path
+        rows = [json.loads(line) for line in
+                path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        events = [r for r in rows
+                  if r.get("type") == "route.supervisor_signal_forged"]
+        self.assertTrue(events, "伪造必须留一条具名事件，不能静默")
+
+    def test_no_session_key_at_all_sends_nothing(self):
+        # A body-only claim is exactly the shape §6 forbids.
+        body = line(SUPERVISOR, "退回")
+        env = envelope.legacy_map(body, repo=REPO, issue=155, cid=902)
+        supervisor_signal.wake(self.live.engine, {}, KEY, 155,
+                               {"id": 902, "body": body}, env)
+        self.assertEqual(self.live.sent, [])
+
+    def test_a_bare_supervisor_key_without_a_tail_is_refused(self):
+        # ``supervisor-demo`` is guessable; the tail is the credential.
+        self._wake("supervisor", "[supervisor]-[退回]-[pm-lwa]-[lwa]-[903] x", 903)
+        self.assertEqual(self.live.sent, [])
+
+    def test_a_real_supervisor_key_is_accepted(self):
+        # The gate must not block the legitimate case.
+        self._wake(SUPERVISOR, line(SUPERVISOR, "退回", notify=PM), 904)
+        self.assertEqual(len(self.live.sent), 1)
+        self.assertEqual(self.live.sent[0][0], "event.agent.project_pm")
+
+
+class TheRecipientMustBeThisThreadsPm(unittest.TestCase):
+    """Round 3 边界 2: the ``notify`` segment is a request, not a grant."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="iss165r_")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.live = LiveEngine(self.root)
+        # A second project's PM, resolvable but not this thread's.
+        sessions = json.loads((self.root / "sessions.json").read_text(
+            encoding="utf-8"))
+        sessions["pm-other-11111111"] = {"id": "session_pm_other"}
+        (self.root / "sessions.json").write_text(json.dumps(sessions),
+                                                 encoding="utf-8")
+
+    def _wake(self, notify: str, cid: int = 1, index: dict | None = None):
+        body = line(SUPERVISOR, "退回", notify=notify)
+        env = envelope.legacy_map(body, repo=REPO, issue=155, cid=cid)
+        supervisor_signal.wake(
+            self.live.engine, {} if index is None else index, KEY, 155,
+            {"id": cid, "body": body, "session_key": SUPERVISOR}, env)
+
+    def test_a_named_foreign_pm_is_refused_not_redirected(self):
+        # SR cid 7295948198 边界 2: 跨项目 ⇒ 零帧 + 落 needs_person.
+        self._wake("pm-other-11111111", 910)
+        self.assertEqual(self.live.sent, [],
+                         "点名别家 PM 必须零帧，不许改投")
+
+    def test_the_refusal_is_recorded_as_a_person_row(self):
+        index = {}
+        body = line(SUPERVISOR, "退回", notify="pm-other-11111111")
+        env = envelope.legacy_map(body, repo=REPO, issue=155, cid=912)
+        supervisor_signal.wake(
+            self.live.engine, index, KEY, 155,
+            {"id": 912, "body": body, "session_key": SUPERVISOR}, env)
+        rows = (index.get("issues", {}).get(KEY) or {}).get("needs_person") or []
+        self.assertTrue(rows, "被拒的收件人必须落一行")
+        self.assertIn("recipient", rows[0]["reason"])
+
+    def test_a_named_key_that_is_not_a_pm_is_refused(self):
+        state, sid, detail = supervisor_signal.scoped_recipient(
+            self.live.engine, KEY, 155, {"notify": WORKER})
+        self.assertEqual(state, "refused")
+        self.assertEqual(sid, "")
+        self.assertTrue(detail)
+
+    def test_this_threads_named_pm_is_honoured(self):
+        state, sid, detail = supervisor_signal.scoped_recipient(
+            self.live.engine, KEY, 155, {"notify": PM})
+        self.assertEqual(state, "ok")
+        self.assertEqual(sid, "session_pm_live")
+        self.assertEqual(detail, "")
+
+    def test_no_recipient_leaves_a_person_row(self):
+        # No PM binding and no name at all: the thread has nobody to tell.
+        (self.root / "sessions.json").write_text(json.dumps(
+            {SUPERVISOR: {"id": "session_supervisor_live"}}), encoding="utf-8")
+        index = {}
+        body = "[supervisor-6186a44d]-[退回]-[No Notify]-[lwa]-[911] x"
+        env = envelope.legacy_map(body, repo=REPO, issue=155, cid=911)
+        supervisor_signal.wake(self.live.engine, index, KEY, 155,
+                               {"id": 911, "body": body,
+                                "session_key": SUPERVISOR}, env)
+        self.assertEqual(self.live.sent, [])
+        rows = (index.get("issues", {}).get(KEY) or {}).get("needs_person") or []
+        self.assertTrue(rows, "没有收件人必须落一行给人看")
 
 
 if __name__ == "__main__":
