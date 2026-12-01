@@ -69,6 +69,16 @@ DEFAULTS: dict = {
         "max_outbox_lines": 5_000,
         "outbox_stale_s": 300,     # in_flight/uncertain older than this is stuck
     },
+    # #160: rotation bounds for the four streams, in one section a person can
+    # read. Deliberately **empty**: a default value here would outrank a
+    # deployment's existing ``store.max_event_lines`` (``log_rotate.limits``
+    # reads ``logs`` first), so a shipped default would silently override a
+    # setting that works today. Absent key = "fall through to ``store``, then
+    # the built-in default". The four names it accepts:
+    #   events_max_lines, outbox_max_lines, wss_events_max_bytes, ledger_split
+    # ``ledger_split`` is the one with no ``store`` twin: the ledger is the
+    # statistics source, so it is split by month, never rotated or trimmed.
+    "logs": {},
     "engine": {
         # Event-type allowlist: which event types the fast path reads.
         # The project/issue/action allowlist is a different dimension and lives

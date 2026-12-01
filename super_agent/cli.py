@@ -36,6 +36,7 @@ from . import (
     cli_session_view,
     cli_workbench,
     github_source,
+    log_rotate,
     run_guard,
     runloop,
     session_events,
@@ -117,9 +118,10 @@ def _build(args) -> tuple[dict, Store]:
     root, note = path_rules.runtime_root(cfg, args.state_dir)
     if note:
         print(f"WARN {note}", file=sys.stderr)
+    logs = log_rotate.limits(cfg)
     store = Store(root,
-                  max_event_lines=int(store_cfg.get("max_event_lines") or 10_000),
-                  max_outbox_lines=int(store_cfg.get("max_outbox_lines") or 5_000),
+                  max_event_lines=logs["events_max_lines"],
+                  max_outbox_lines=logs["outbox_max_lines"],
                   outbox_stale_s=float(store_cfg.get("outbox_stale_s") or 300),
                   accept_empty_index=bool(getattr(args, "accept_empty_index", False)))
     _apply_index_options(args, store)

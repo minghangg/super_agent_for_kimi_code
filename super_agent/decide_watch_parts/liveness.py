@@ -475,6 +475,10 @@ def _liveness_signal_key(row: dict, exact: dict, by_repo_name: dict) -> tuple | 
     return hit, role
 
 
+class LivenessLedgerError(RuntimeError):
+    """The ledger could not be read, so "no new comment" would be a guess."""
+
+
 def _liveness_last_comment_at(bindings: dict) -> dict:
     """每个 `(thread, role)` 台账里**最近一条评论**的时间戳（epoch 秒）。
 
@@ -483,34 +487,31 @@ def _liveness_last_comment_at(bindings: dict) -> dict:
     `(thread, role)` 交付过」⇒ 首轮直接进 settled 态（正常收尾，不计数不报）。
 
     键是 `(thread, role)` 而非 thread：PM 的评论不能替 worker 播种 settled。
+
+    #160：台账按月切分后要读全部段，否则跨月首轮会把往月交过活的会话当成
+    「从没动过」。段读不出 ⇒ 抛 `LivenessLedgerError`：假装没有存量评论会让
+    健康会话在 N 轮后被误报死亡，这比停一轮巡检更糟。
     """
     exact, by_repo_name = _liveness_thread_index(bindings)
     latest: dict = {}
-    try:
-        with _path("ledger_path", "ledger.jsonl").open(
-                "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if '"comment"' not in line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(row, dict) or row.get("ok") is not True:
-                    continue
-                if str(row.get("act") or "") != "comment":
-                    continue
-                key = _liveness_signal_key(row, exact, by_repo_name)
-                if not key:
-                    continue
-                try:
-                    ts = datetime.fromisoformat(str(row.get("t") or "")).timestamp()
-                except ValueError:
-                    continue
-                if ts > float(latest.get(key) or 0.0):
-                    latest[key] = ts
-    except OSError:
-        pass
+    root = _path("ledger_path", "ledger.jsonl").parent
+    errors: list[str] = []
+    from .. import ledger_split
+
+    for row in ledger_split.iter_rows(ledger_split.family(root), errors=errors):
+        if row.get("ok") is not True or str(row.get("act") or "") != "comment":
+            continue
+        key = _liveness_signal_key(row, exact, by_repo_name)
+        if not key:
+            continue
+        try:
+            ts = datetime.fromisoformat(str(row.get("t") or "")).timestamp()
+        except ValueError:
+            continue
+        if ts > float(latest.get(key) or 0.0):
+            latest[key] = ts
+    if errors:
+        raise LivenessLedgerError("台账读不出：" + "；".join(errors))
     return latest
 
 
@@ -524,22 +525,31 @@ def _liveness_hot_signals(bindings: dict, offset: int) -> tuple[set, int]:
 
     粒度是 `(thread, role)`，不是 thread（P0-②）：同 thread 的 PM 派单书不该让
     worker 的计数清零。`_liveness_signal_key` 认得谁在说话。
+
+    #160：台账按月切分后，**跨月那一刻当月文件从有内容变成不存在**，旧偏移会比
+    新文件大。此时按「文件尾部重置 ⇒ 本轮从 0 读起」处理，`new_offset` 回到新长度，
+    否则这个游标会永远大于文件、之后再不会有任何增量被看见。
     """
     hot: set = set()
     exact, by_repo_name = _liveness_thread_index(bindings)
     path = _path("ledger_path", "ledger.jsonl")
     try:
         size = path.stat().st_size
-    except OSError:
+    except FileNotFoundError:
+        # 当月文件还没建（刚切分完或从未写过）：没有增量，游标归零等待新文件。
+        return hot, 0
+    except OSError as exc:
+        raise LivenessLedgerError(f"台账不可读：{path}（{exc}）") from exc
+    if size < offset:
+        offset = 0                 # 月切分：当月文件是新文件，旧偏移无意义
+    if size == offset:
         return hot, offset
-    if size <= offset:
-        return hot, size if size < offset else offset
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             fh.seek(offset)
             chunk = fh.read(size - offset)
-    except OSError:
-        return hot, offset
+    except OSError as exc:
+        raise LivenessLedgerError(f"台账不可读：{path}（{exc}）") from exc
     for line in chunk.splitlines():
         line = line.strip()
         if not line or '"comment"' not in line:
@@ -658,7 +668,12 @@ def worker_liveness_tick(*, dry: bool = False, port: int = 0,
         except OSError:
             last_off = 0
     seeded = _liveness_last_comment_at(bindings) if first_tick else {}
-    hot, new_off = _liveness_hot_signals(bindings, last_off)
+    try:
+        hot, new_off = _liveness_hot_signals(bindings, last_off)
+    except LivenessLedgerError as exc:
+        # 台账读不出 ⇒ 本轮无法判断「谁有新评论」。按 fail_loud：停下来并写明原因，
+        # 不许当作「没人来过」继续计数——那会把活着的会话按死亡上报。
+        raise LivenessLedgerError(f"活性巡检中止：{exc}") from exc
     alive: set = set()
     sent = 0
     sup = supervisor_sid(supervisor)

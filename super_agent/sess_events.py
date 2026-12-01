@@ -48,7 +48,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config as config_mod
-from . import session_events
+from . import log_rotate, session_events
 from .session_ledger import FULL_SID_RE, SID_SHAPE_HINT, sid_problem
 
 ENV_STATE_DIR = "SESS_EVENTS_STATE_DIR"
@@ -257,14 +257,13 @@ def _count_lines(path: Path) -> int:
 
 
 def _rotate(base: Path) -> None:
-    second = base.with_name(base.name + ".2")
-    first = base.with_name(base.name + ".1")
-    if second.exists():
-        second.unlink()
-    if first.exists():
-        os.replace(first, second)
-    if base.exists():
-        os.replace(base, first)
+    """Hand off to :mod:`super_agent.log_rotate` so the discarded range is recorded.
+
+    Two writers put rows in this file (this module and ``session_ledger.emit``),
+    so the move has to be one implementation: a rotation that dropped rows
+    without saying so is exactly what #160 was filed about.
+    """
+    log_rotate.rotate(base)
 
 
 # ------------------------------------------------------------------ 校验

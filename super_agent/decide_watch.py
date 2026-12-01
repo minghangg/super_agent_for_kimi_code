@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import autostart as autostart
+from . import ledger_split
 from . import markers
 from . import session_health as health_mod
 from . import sessionkeys
@@ -1656,32 +1657,34 @@ def _is_real_delivery(title: str) -> bool:
 
 
 def _ledger_rows() -> list[dict]:
-    """全量台账行（供收据判定）；按 (size, mtime) 缓存，避免每分钟读 11MB。"""
-    p = _delivery_paths()["ledger"]
-    try:
-        stat = p.stat()
-    except OSError:
+    """全量台账行（供收据判定）；按 (总大小, 最新 mtime) 缓存，避免每分钟重读。
+
+    #160：台账按月切分，只读 ``ledger.jsonl`` 会漏掉往月的行。这里遍历
+    ``ledger_split.family``——归档段在前、当月段在后——一份缓存覆盖全部段。
+    """
+    parts = ledger_split.family(_delivery_paths()["ledger"].parent)
+    if not parts:
         return []
+    try:
+        key = (len(parts), sum(p.stat().st_size for p in parts),
+               max(p.stat().st_mtime_ns for p in parts))
+    except OSError as exc:
+        # 读不到段大小 ⇒ 说不清缓存是否还有效。返回空列表会让「没有收据」与
+        # 「台账读不出」变成同一句话，收据判定会因此永远升级。
+        raise DeliveryLedgerError(f"台账段不可读：{exc}") from exc
     cache = _LEDGER_CACHE
-    if cache.get("key") == (stat.st_size, stat.st_mtime_ns):
+    if cache.get("key") == key:
         return cache.get("rows") or []
-    rows: list[dict] = []
-    try:
-        with p.open("r", encoding="utf-8", errors="replace") as fh:
-            for ln in fh:
-                ln = ln.strip()
-                if not ln:
-                    continue
-                try:
-                    rec = json.loads(ln)
-                except ValueError:
-                    continue
-                if isinstance(rec, dict):
-                    rows.append(rec)
-    except OSError:
-        return []
-    _LEDGER_CACHE.update({"key": (stat.st_size, stat.st_mtime_ns), "rows": rows})
+    errors: list[str] = []
+    rows, _bad = ledger_split.read_rows(None, segments=parts, errors=errors)
+    if errors and not rows:
+        raise DeliveryLedgerError("台账读不出：" + "；".join(errors))
+    _LEDGER_CACHE.update({"key": key, "rows": rows})
     return rows
+
+
+class DeliveryLedgerError(RuntimeError):
+    """A ledger segment could not be read, so "no receipt" would be a guess."""
 
 
 _LEDGER_CACHE: dict = {}

@@ -284,15 +284,23 @@ def verdict(usage: float | None, kind: str, force: bool = False,
 
 
 def _ledger(rec: dict, ledger_path: Path | None) -> None:
-    """Append one line; a failed write must never change the decision."""
+    """Append one line; a failed write must never change the decision.
+
+    The append goes through :mod:`super_agent.ledger_split` so this writer and
+    ``session_ledger.ledger`` split the file the same way (#160). Two writers
+    with two policies would put rows in a segment the other never reads, and the
+    statistics that consult this file would silently lose whichever half it
+    did not inspect.
+    """
     if ledger_path is None:
         print("[ctx-gate] ledger 未注入（不阻断）：跳过留痕", file=sys.stderr)
         return
+    from . import ledger_split
+
     try:
         Path(ledger_path).parent.mkdir(parents=True, exist_ok=True)
-        with Path(ledger_path).open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except OSError as exc:
+        ledger_split.append(Path(ledger_path).parent, ledger_split.stamped(rec))
+    except (OSError, ValueError) as exc:
         print(f"[ctx-gate] ledger 写入失败（不阻断）：{exc}", file=sys.stderr)
 
 

@@ -109,22 +109,23 @@ def _latest_ctx(ledger_rows: list[dict], key: str, *, before: float | None,
 
 
 def _ledger_rows(state_root) -> list[dict]:
-    path = Path(state_root) / "ledger.jsonl"
-    rows: list[dict] = []
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(rec, dict):
-                    rows.append(rec)
-    except OSError:
-        return []
+    """Every ledger row, across the monthly parts (#160).
+
+    The ledger is split by month, so reading only ``ledger.jsonl`` would answer
+    "nothing before this month". A segment that cannot be read is **not**
+    dropped: :func:`ledger_split.read_rows` reports it, and this caller turns
+    that into a refusal rather than an empty history — a rotation record whose
+    ``old_ctx`` reads ``""`` because the file was unreadable would be posted as
+    "ctx was unknown", which is a different statement.
+    """
+    from . import ledger_split
+
+    errors: list[str] = []
+    rows = list(ledger_split.iter_rows(ledger_split.family(state_root),
+                                       errors=errors))
+    if errors:
+        raise RotationIncomplete(
+            "台账读不出，换血记录的 ctx 无从取值：" + "；".join(errors))
     return rows
 
 

@@ -24,6 +24,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from . import log_rotate
+
 
 def configure_wss(cfg: dict, store) -> str:
     """Inject the WSS boundary, with **the launcher's** state dir. Returns an error.
@@ -63,12 +65,17 @@ def configure_wss(cfg: dict, store) -> str:
         production = Path(store.root).resolve()
 
     try:
+        limits = log_rotate.limits(cfg)
+    except log_rotate.LogRotateError as exc:
+        return f"日志轮转配置有误：{exc}"
+    try:
         wss_bus.configure(wss_bus.WssBusConfig(
             workspace_root=Path(str(cfg.get("workspace_root") or os.getcwd())).resolve(),
             state_root=Path(store.root).resolve(),
             production_state_root=production,
             sessions_path=sessions_path,
             port=port,
+            events_max_bytes=limits["wss_events_max_bytes"],
             probe_session=_session_probe,
             retired_module=_retired_module(),
         ))

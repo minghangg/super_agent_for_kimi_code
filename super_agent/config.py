@@ -58,6 +58,36 @@ def _read_json(path: Path) -> dict:
     return data
 
 
+def _validate_logs(cfg: dict) -> None:
+    """Check the ``logs`` section without giving it defaults (#160).
+
+    The section is optional on purpose: :mod:`super_agent.log_rotate` falls back
+    to ``store.*`` and then to its own constants, so a deployment that never
+    writes ``logs`` keeps its current rotation exactly. What is checked here is
+    only what would otherwise fail much later, at the first rotation, in the
+    middle of a run: a non-positive bound, a bool dressed as a number, or a
+    ``ledger_split`` spelling nothing implements.
+    """
+    from . import log_rotate
+
+    logs = cfg.get("logs")
+    if logs is None:
+        return
+    if not isinstance(logs, dict):
+        raise ConfigError("logs must be an object")
+    for key in ("events_max_lines", "outbox_max_lines", "wss_events_max_bytes"):
+        if key not in logs:
+            continue
+        value = logs[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 10:
+            raise ConfigError(f"logs.{key} must be an integer >= 10")
+    if "ledger_split" in logs:
+        try:
+            log_rotate.ledger_split(cfg)
+        except log_rotate.LogRotateError as exc:
+            raise ConfigError(str(exc)) from None
+
+
 def validate(cfg: dict) -> dict:
     mode = str(cfg.get("mode") or "").strip()
     if mode not in MODES:
@@ -81,6 +111,7 @@ def validate(cfg: dict) -> dict:
     stale = (cfg.get("store") or {}).get("outbox_stale_s", 300)
     if not isinstance(stale, (int, float)) or stale <= 0:
         raise ConfigError("store.outbox_stale_s must be a positive number")
+    _validate_logs(cfg)
     allow = (cfg.get("engine") or {}).get("allowlist")
     if not isinstance(allow, list) or not all(isinstance(x, str) for x in allow):
         raise ConfigError("engine.allowlist must be a list of event type strings")

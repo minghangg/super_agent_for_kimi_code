@@ -32,10 +32,11 @@ import datetime as dt
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
-from . import session_events
+from . import ledger_split, log_rotate, session_events
 
 EVENTS_NAME = "events.jsonl"
 ISSUE_SESSIONS_NAME = "issue_sessions.json"
@@ -188,13 +189,26 @@ def fixed_session_ids(is_fixed, cfg: dict | None = None) -> dict:
 
 # ------------------------------------------------------------------ writes
 def ledger(row: dict, cfg: dict | None = None) -> None:
-    """Append one ledger row (``t/role/act/repo/issue/ok/note``)."""
+    """Append one ledger row (``t/role/act/repo/issue/ok/note``).
+
+    The file is split by month, never rotated and never trimmed (#160): it is
+    the raw material of the statistics a rotation would delete. The split lives
+    in :mod:`super_agent.ledger_split`, because the ctx gate writes the same
+    file and one of the two copies rotating while the other appended would put
+    rows in a segment nothing reads.
+
+    A split that carried unreadable lines says so on stderr. The caller's own
+    ``except`` still decides what a **failed** write means; this function only
+    refuses to lose the count silently.
+    """
     line = {"t": dt.datetime.now().isoformat(timespec="seconds")}
     line.update(row)
     path = ledger_path(cfg)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    split = log_rotate.limits(cfg)["ledger_split"]
+    result = ledger_split.append(path.parent, line, split=split)
+    if result["bad"]:
+        print(f"[警告] 台账切分跳过 {result['bad']} 行无法解析的内容"
+              f"（旧段 {result['archived_to']}）", file=sys.stderr)
 
 
 class _FileLock:
@@ -290,6 +304,7 @@ def emit(event_type: str, *, cfg: dict | None = None, **fields) -> dict:
         if value is not None:
             payload[key] = value
     path = events_path(cfg)
+    limit = log_rotate.limits(cfg)["events_max_lines"]
     with _FileLock(path.with_name(LOCK_NAME)):
         # UTC, not the machine's zone (#144): a bare ``dt.datetime.now()
         # .astimezone()`` stamps the host offset, and this stream is read
@@ -301,22 +316,22 @@ def emit(event_type: str, *, cfg: dict | None = None, **fields) -> dict:
                   "type": str(event_type)}
         record.update(payload)
         path.parent.mkdir(parents=True, exist_ok=True)
-        _rotate_if_needed(path)
+        _rotate_if_needed(path, limit)
         with open(path, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
     return record
 
 
-def _rotate_if_needed(path: Path) -> None:
+def _rotate_if_needed(path: Path, limit: int = MAX_EVENT_LINES) -> None:
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             count = sum(1 for _ in fh)
-    except OSError:
+    except FileNotFoundError:
+        return                      # no stream yet: nothing to rotate
+    except OSError as exc:
+        # A stream that exists but cannot be counted cannot be bounded. Returning
+        # here would append past the limit silently, which is the defect #160 is about.
+        raise SessionLedgerError(f"事件流计数失败：{path}（{exc}）") from exc
+    if count < limit:
         return
-    if count < MAX_EVENT_LINES:
-        return
-    for level in (2, 1):
-        src = path.with_name(path.name if level == 1 else path.name + ".1")
-        dst = path.with_name(path.name + f".{level}")
-        if src.is_file():
-            os.replace(src, dst)
+    log_rotate.rotate(path)

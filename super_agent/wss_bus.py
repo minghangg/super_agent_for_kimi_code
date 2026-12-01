@@ -130,6 +130,12 @@ class WssBusConfig:
     state_envs: tuple[str, ...] = ("WSS_BUS_STATE_DIR", "DECIDE_WATCH_STATE_DIR")
     port: int = 0
 
+    #: Byte bound of ``wss_bus_events.jsonl`` before it rotates (#160 moved this
+    #: from the module constant ``EVENTS_MAX_BYTES``). Injected by the launcher
+    #: from ``logs.wss_events_max_bytes``; ``0`` keeps the module default, so an
+    #: embedded caller that never configures it behaves exactly as before.
+    events_max_bytes: int = 0
+
     supervisor_key: str = "supervisor"
     role_prefixes: tuple[str, ...] = (
         "steward", "pm", "qa", "worker", "scout", "auditor", "planner", "reviewer")
@@ -581,7 +587,8 @@ def absorb(msg: dict) -> dict | None:
 def _append_event_file(ev: dict) -> None:
     try:
         PATHS.mkdir()
-        if PATHS.events.exists() and PATHS.events.stat().st_size > EVENTS_MAX_BYTES:
+        limit = int(_cfg().events_max_bytes or 0) or EVENTS_MAX_BYTES
+        if PATHS.events.exists() and PATHS.events.stat().st_size > limit:
             _rotate_events()
         with open(PATHS.events, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")

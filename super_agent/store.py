@@ -43,7 +43,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import issuekey
+from . import issuekey, log_rotate
 
 # Test seam: called with the temporary path right before the atomic rename.
 # A test can set this to a callable that raises, proving the old file survives.
@@ -108,16 +108,6 @@ def atomic_write_text(path: Path, text: str) -> None:
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat(
         timespec="seconds")
-
-
-def _count_lines(path: Path) -> int:
-    try:
-        with open(path, "rb") as fh:
-            return sum(1 for _ in fh)
-    except FileNotFoundError:
-        return 0
-    except OSError:
-        return 0
 
 
 # The runtime root moved from ``state/`` to ``data/``. A migration that stops
@@ -235,8 +225,8 @@ class Store:
         check_migration(self.root, accept_empty_index=accept_empty_index)
         self.root.mkdir(parents=True, exist_ok=True)
         self._lines = {
-            self.events_path: _count_lines(self.events_path),
-            self.outbox_path: _count_lines(self.outbox_path),
+            self.events_path: log_rotate.data_rows(self.events_path),
+            self.outbox_path: log_rotate.data_rows(self.outbox_path),
         }
         # Set by ``load_index`` when the file exists but cannot be trusted. Every
         # write-back path checks it through ``save_index``, so the unreadable
@@ -393,14 +383,13 @@ class Store:
 
     # ----------------------------------------------------------------- events
     def _rotate(self, path: Path) -> None:
-        second = path.with_name(path.name + ".2")
-        first = path.with_name(path.name + ".1")
-        if second.exists():
-            second.unlink()
-        if first.exists():
-            os.replace(first, second)
-        if path.exists():
-            os.replace(path, first)
+        """Two-segment move; the fresh segment records the range it dropped (#160).
+
+        Shared with the session stream (:mod:`super_agent.log_rotate`) so the two
+        cannot drift. The marker is bookkeeping, not data, so the row counter
+        restarts at 0 and the new segment holds a full ``limit`` again.
+        """
+        log_rotate.rotate(path)
         self._lines[path] = 0
 
     def log_event(self, event: dict) -> None:

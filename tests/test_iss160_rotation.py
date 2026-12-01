@@ -1,0 +1,354 @@
+"""#160: rotation bounds, the discarded range, and the lossless ledger split.
+
+What these cases hold, in the ticket's own order
+-----------------------------------------------
+1. **``ledger.jsonl`` stops growing without bound** — twelve simulated months of
+   writes leave a live file holding one month, not twelve.
+2. **History is not lost** — the row count across every part is the same before
+   and after a split, byte for byte.
+3. **Rotation records the range it discarded** — the fresh segment's first row
+   names ``{lo, hi}``, and they equal the old segment's first/last ``seq``.
+4. **The bounds are configurable** — ``logs.events_max_lines = 100`` rotates at
+   100 rows.
+5. **An unconfigured deployment behaves as before** — no ``logs`` section, and
+   ``store.max_event_lines`` still decides (that key predates the section).
+6. **A bad line is reported, not silently dropped** — the split says how many
+   rows it carried that do not parse.
+7. **The three existing rotations do not regress** — ``outbox`` still keeps
+   exactly two segments, and ``wss_bus_events`` still rotates on bytes.
+
+Plus the reader side, which is what makes the split safe rather than merely
+bounded: every reader of ``ledger.jsonl`` must see the archives too, or a
+month boundary silently deletes history from the statistics. One case per
+reader (``rotation``, ``decide_watch`` receipt check, liveness seeding, the
+live-offset reset), because a single missed reader is the whole risk.
+
+Run: ``python -m pytest tests/test_iss160_rotation.py -q``
+"""
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from super_agent import ledger_split, log_rotate, session_ledger
+from super_agent.store import Store
+
+
+def _rows(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            out.append(json.loads(line))
+    return out
+
+
+def _row_count(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    return sum(1 for line in path.read_text(encoding="utf-8").splitlines()
+               if line.strip())
+
+
+class Bench(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+
+# ---------------------------------------------------------------- 判据 1 / 2
+class TestLedgerSplit(Bench):
+    def _write(self, root: Path, month: str, count: int) -> None:
+        for index in range(count):
+            ledger_split.append(root, {"t": f"{month}-01T00:00:{index % 60:02d}",
+                                       "role": "worker", "act": "comment",
+                                       "ok": True}, split="monthly")
+
+    def test_twelve_months_leave_one_month_in_the_live_file(self):
+        """判据 1: after a year of writes the live file holds one month."""
+        for month in range(1, 13):
+            self._write(self.root, f"2026-{month:02d}", 3)
+        live = ledger_split.active_path(self.root)
+        self.assertEqual(_row_count(live), 3)
+        self.assertEqual(len(ledger_split.archives(self.root)), 11)
+
+    def test_history_is_not_lost_by_a_split(self):
+        """判据 2: the total row count is identical before and after."""
+        for month in range(1, 6):
+            self._write(self.root, f"2026-{month:02d}", 4)
+        rows, bad = ledger_split.read_rows(self.root)
+        self.assertEqual(bad, 0)
+        self.assertEqual(len(rows), 20)
+
+    def test_a_split_does_not_rewrite_the_archived_bytes(self):
+        """判据 2, exact: the archive is the same bytes, row for row."""
+        self._write(self.root, "2026-01", 5)
+        live = ledger_split.active_path(self.root)
+        before = live.read_bytes()
+        self._write(self.root, "2026-02", 1)
+        archived = self.root / "ledger-2026-01.jsonl"
+        self.assertTrue(archived.is_file())
+        self.assertEqual(archived.read_bytes(), before)
+
+    def test_the_live_file_is_always_the_month_being_written(self):
+        self._write(self.root, "2026-01", 2)
+        self._write(self.root, "2026-02", 2)
+        live = _rows(ledger_split.active_path(self.root))
+        self.assertEqual({row["t"][:7] for row in live}, {"2026-02"})
+
+    def test_split_off_keeps_one_file(self):
+        self._write(self.root, "2026-01", 2)
+        for index in range(2):
+            ledger_split.append(self.root, {"t": f"2026-02-01T00:00:0{index}"},
+                                split="none")
+        self.assertEqual(ledger_split.archives(self.root), [])
+        self.assertEqual(_row_count(ledger_split.active_path(self.root)), 4)
+
+    def test_a_backfill_does_not_overwrite_an_existing_archive(self):
+        """Two archives for one month get distinct names, so neither is lost."""
+        taken = {"ledger-2026-01.jsonl"}
+        self.assertEqual(ledger_split.archive_name("2026-01", taken),
+                         "ledger-2026-01-2.jsonl")
+
+    def test_row_shape_is_untouched(self):
+        """The ledger's append-only contract: the row lands exactly as given."""
+        ledger_split.append(self.root, {"t": "2026-01-01T00:00:00", "role": "pm"},
+                            split="monthly")
+        row = _rows(ledger_split.active_path(self.root))[0]
+        self.assertEqual(row, {"t": "2026-01-01T00:00:00", "role": "pm"})
+
+
+# -------------------------------------------------------------------- 判据 6
+class TestBadLines(Bench):
+    def test_a_bad_line_is_counted_and_carried(self):
+        """判据 6: a split reports the rows it could not parse, and keeps them."""
+        live = ledger_split.active_path(self.root)
+        live.write_text('{"t": "2026-01-01T00:00:00"}\nnot json\n',
+                        encoding="utf-8")
+        result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                      split="monthly")
+        self.assertEqual(result["bad"], 1)
+        archived = self.root / "ledger-2026-01.jsonl"
+        self.assertIn("not json", archived.read_text(encoding="utf-8"))
+
+    def test_no_split_means_no_bad_count(self):
+        """A normal append must not scan the file, so it cannot invent a count."""
+        result = ledger_split.append(self.root, {"t": "2026-01-01T00:00:00"},
+                                     split="monthly")
+        self.assertEqual(result["bad"], 0)
+        self.assertEqual(result["archived_to"], "")
+
+    def test_an_unreadable_segment_is_reported_not_skipped(self):
+        """``read_rows`` says which part it could not read (fail_loud §2.3).
+
+        A directory where the archive should be is a real "cannot open" that no
+        mock can fake more honestly: ``open`` raises ``IsADirectoryError``.
+        """
+        errors: list[str] = []
+        broken = self.root / "ledger-2026-01.jsonl"
+        broken.mkdir()
+        rows, _bad = ledger_split.read_rows(self.root, segments=[broken],
+                                            errors=errors)
+        self.assertEqual(rows, [])
+        self.assertTrue(errors)
+        self.assertIn("读不出", errors[0])
+
+
+# -------------------------------------------------------------------- 判据 3
+class TestRotationMarker(Bench):
+    def test_seq_range_is_recorded_in_the_fresh_segment(self):
+        """判据 3: the new segment's first row carries the old ``{lo, hi}``."""
+        path = self.root / "events.jsonl"
+        path.write_text("".join(json.dumps({"seq": n, "type": "x"}) + "\n"
+                                for n in range(11, 21)), encoding="utf-8")
+        result = log_rotate.rotate(path)
+        self.assertTrue(result["recorded"])
+        self.assertEqual((result["lo"], result["hi"], result["basis"]),
+                         (11, 20, "seq"))
+        first = _rows(path)[0]
+        self.assertEqual(first["type"], log_rotate.MARKER_TYPE)
+        self.assertEqual((first["lo"], first["hi"]), (11, 20))
+
+    def test_row_numbers_are_recorded_when_there_is_no_seq(self):
+        """The engine's own stream has no ``seq``; row numbers are its truth."""
+        path = self.root / "events.jsonl"
+        path.write_text("".join(json.dumps({"type": "x", "i": i}) + "\n"
+                                for i in range(5)), encoding="utf-8")
+        result = log_rotate.rotate(path)
+        self.assertEqual((result["lo"], result["hi"], result["basis"]),
+                         (1, 5, "index"))
+
+    def test_two_rotations_report_each_its_own_rows(self):
+        """A marker is bookkeeping: rotating twice must not re-report the old range."""
+        path = self.root / "events.jsonl"
+        path.write_text("".join(json.dumps({"seq": n}) + "\n" for n in range(1, 4)),
+                        encoding="utf-8")
+        log_rotate.rotate(path)
+        path.write_text(path.read_text(encoding="utf-8") +
+                        "".join(json.dumps({"seq": n}) + "\n" for n in range(4, 7)),
+                        encoding="utf-8")
+        result = log_rotate.rotate(path)
+        self.assertEqual((result["lo"], result["hi"]), (4, 6))
+
+    def test_an_empty_file_rotates_without_a_marker(self):
+        """A marker naming an empty range would read as "rows were dropped"."""
+        path = self.root / "events.jsonl"
+        path.write_text("", encoding="utf-8")
+        result = log_rotate.rotate(path)
+        self.assertFalse(result["recorded"])
+        self.assertEqual(_row_count(path), 0)
+
+    def test_two_segments_are_kept_and_the_third_is_dropped(self):
+        """判据 7's shape: at most three files, the oldest removed."""
+        path = self.root / "events.jsonl"
+        for generation in range(1, 5):
+            path.write_text(json.dumps({"seq": generation}) + "\n", encoding="utf-8")
+            log_rotate.rotate(path)
+        self.assertTrue(path.is_file())
+        self.assertTrue((self.root / "events.jsonl.1").is_file())
+        self.assertTrue((self.root / "events.jsonl.2").is_file())
+        self.assertEqual(sorted(p.name for p in self.root.glob("events.jsonl*")),
+                         ["events.jsonl", "events.jsonl.1", "events.jsonl.2"])
+
+
+# ---------------------------------------------------------------- 判据 4 / 5
+class TestStoreUsesTheBounds(Bench):
+    def test_rotation_happens_at_the_configured_line_count(self):
+        """判据 4: 100 configured ⇒ the file never holds more than 100 rows."""
+        limits = log_rotate.limits({"logs": {"events_max_lines": 100}})
+        self.assertEqual(limits["events_max_lines"], 100)
+        store = Store(self.root, max_event_lines=limits["events_max_lines"])
+        for index in range(101):
+            store.log_event({"type": "x", "i": index})
+        self.assertTrue((self.root / "events.jsonl.1").is_file())
+        self.assertLessEqual(_row_count(self.root / "events.jsonl"), 100)
+
+    def test_an_unconfigured_store_keeps_its_historical_limit(self):
+        """判据 5: ``store.max_event_lines`` still decides when ``logs`` is absent."""
+        limits = log_rotate.limits({"store": {"max_event_lines": 20}})
+        self.assertEqual(limits["events_max_lines"], 20)
+        self.assertEqual(limits["outbox_max_lines"], 5_000)
+
+    def test_logs_wins_over_store(self):
+        limits = log_rotate.limits({"logs": {"events_max_lines": 30},
+                                    "store": {"max_event_lines": 20}})
+        self.assertEqual(limits["events_max_lines"], 30)
+
+    def test_outbox_rotation_is_unchanged(self):
+        """判据 7: the outbox keeps exactly two segments behind the live one."""
+        store = Store(self.root, max_outbox_lines=5)
+        for index in range(30):
+            store.log_outbox({"type": "x", "i": index})
+        self.assertTrue((self.root / "outbox.jsonl.1").is_file())
+        self.assertTrue((self.root / "outbox.jsonl.2").is_file())
+        rows = _rows(self.root / "outbox.jsonl")
+        data = [row for row in rows if not log_rotate.is_marker(row)]
+        self.assertLessEqual(len(data), 5)
+
+    def test_the_marker_row_does_not_eat_one_row_of_every_segment(self):
+        """The marker occupies line 1, so the segment still holds ``limit`` data rows."""
+        store = Store(self.root, max_event_lines=10)
+        for index in range(20):
+            store.log_event({"type": "x", "i": index})
+        rows = _rows(self.root / "events.jsonl")
+        data = [row for row in rows if not log_rotate.is_marker(row)]
+        self.assertEqual(len(data), 10)
+        self.assertEqual(len(rows), 11)
+
+    def test_a_bad_ledger_split_setting_is_refused(self):
+        with self.assertRaises(log_rotate.LogRotateError):
+            log_rotate.limits({"logs": {"ledger_split": "week"}})
+
+    def test_config_validate_refuses_a_bad_bound(self):
+        from super_agent import config
+
+        with self.assertRaises(config.ConfigError):
+            config.load(None, {"logs": {"events_max_lines": 3}})
+        with self.assertRaises(config.ConfigError):
+            config.load(None, {"logs": {"events_max_lines": True}})
+        with self.assertRaises(config.ConfigError):
+            config.load(None, {"logs": {"ledger_split": "week"}})
+        with self.assertRaises(config.ConfigError):
+            config.load(None, {"logs": "monthly"})
+        # A legal section passes and is not rewritten with defaults: a shipped
+        # default would outrank a deployment's existing ``store`` value.
+        cfg = config.load(None, {"logs": {"ledger_split": "none"}})
+        self.assertEqual(cfg["logs"], {"ledger_split": "none"})
+
+
+# ------------------------------------------------------------------- readers
+class TestReadersSeeEveryPart(Bench):
+    def test_session_ledger_writes_through_the_split(self):
+        """The CLI-side writer splits too, so one policy owns the file."""
+        cfg = {"engine": {"session_state_dir": str(self.root)}}
+        session_ledger.ledger({"role": "worker", "act": "comment", "ok": True},
+                              cfg=cfg)
+        live = ledger_split.active_path(self.root)
+        self.assertTrue(live.is_file())
+        self.assertEqual(_rows(live)[0]["act"], "comment")
+
+    def test_rotation_sees_an_archived_ctx_reading(self):
+        """``rotation`` reads the archives, or ``old_ctx`` would be empty."""
+        from super_agent import rotation
+
+        archived = self.root / "ledger-2026-01.jsonl"
+        archived.write_text(json.dumps({"t": "2026-01-05T10:00:00", "act": "ctx-gate",
+                                        "note": "key=wk-x ctx=65.9% verdict=warn"}) + "\n",
+                            encoding="utf-8")
+        rows = rotation._ledger_rows(self.root)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["act"], "ctx-gate")
+
+    def test_rotation_refuses_when_a_part_cannot_be_read(self):
+        """An unreadable part must not read as "no ctx reading"."""
+        from super_agent import rotation
+
+        broken = self.root / "ledger-2026-01.jsonl"
+        broken.mkdir()
+        with self.assertRaises(rotation.RotationIncomplete):
+            rotation._ledger_rows(self.root)
+
+    def test_decide_watch_receipts_span_the_archive(self):
+        """A receipt written before the month boundary still counts."""
+        from super_agent import decide_watch as dw
+
+        archived = self.root / "ledger-2026-01.jsonl"
+        archived.write_text(json.dumps({"t": "2026-01-31T23:59:59", "role": "pm",
+                                        "act": "comment", "repo": "o/r",
+                                        "issue": 7, "ok": True}) + "\n",
+                            encoding="utf-8")
+        dw._LEDGER_CACHE.clear()
+        with mock.patch.object(dw, "_delivery_paths",
+                               return_value={"ledger": self.root / "ledger.jsonl"}):
+            stamp = dw._norm_dt("2026-01-31T23:00:00").timestamp()
+            self.assertTrue(dw.has_pm_receipt("o/r", 7, after_ts=stamp))
+        dw._LEDGER_CACHE.clear()
+
+    def test_liveness_offset_resets_when_the_file_shrinks(self):
+        """判据: a month boundary must not leave the cursor past the new file."""
+        from super_agent.decide_watch_parts import liveness
+
+        live = ledger_split.active_path(self.root)
+        live.write_text(json.dumps({"t": "2026-02-01T00:00:00", "role": "worker",
+                                    "act": "comment", "repo": "o/r", "issue": 7,
+                                    "ok": True}) + "\n", encoding="utf-8")
+        bindings = {"o/r#7": {"worker": "session_x"}}
+        with mock.patch.object(liveness, "_path", return_value=live):
+            hot, offset = liveness._liveness_hot_signals(bindings, 999_999)
+        self.assertEqual(offset, live.stat().st_size)
+        self.assertTrue(hot)
+
+
+if __name__ == "__main__":
+    unittest.main()
