@@ -590,5 +590,125 @@ class TestMonthComesFromTheLastDatedRow(Bench):
         self.assertEqual(ledger_split._last_month(live), "2026-01")
 
 
+# --------------------------------------- QA 7299538210 round-3: the copy window
+class TestNothingArrivesLostBetweenCopyAndTruncate(Bench):
+    """QA 新-1: a row landing inside the copy→truncate window must survive.
+
+    ``LedgerLock`` only covers writers that go through ``ledger_split.append``.
+    The workbench importer appends through ``workbench_config_write`` and does
+    not take it, so a row can land after ``read_bytes()`` and before the
+    truncate. Losing it would be **silent** — worse than the rename failure this
+    replaced, which at least raised.
+    """
+
+    def _seed(self, count: int = 3) -> Path:
+        for index in range(count):
+            ledger_split.append(self.root, {"t": f"2026-01-0{index + 1}T00:00:00",
+                                            "i": index}, split="monthly")
+        return ledger_split.active_path(self.root)
+
+    def _append_mid_window(self, live: Path, rows: list[dict]) -> None:
+        """Land ``rows`` on the live file right after the archive is written."""
+        real_write = Path.write_bytes
+        state = {"fired": False}
+
+        def hooked(target, data):
+            written = real_write(target, data)
+            if target.name.startswith("ledger-") and not state["fired"]:
+                state["fired"] = True
+                with open(live, "a", encoding="utf-8") as fh:
+                    for row in rows:
+                        fh.write(json.dumps(row) + "\n")
+            return written
+
+        Path.write_bytes = hooked
+        try:
+            ledger_split.append(self.root, {"t": "2026-02-01T00:00:00", "i": "feb"},
+                                split="monthly")
+        finally:
+            Path.write_bytes = real_write
+
+    def test_a_row_that_arrives_mid_split_reaches_the_archive(self):
+        live = self._seed()
+        self._append_mid_window(live, [{"t": "2026-01-25T00:00:00", "i": "EXTERNAL"}])
+        found = [row.get("i") for row in ledger_split.read_rows(self.root)[0]]
+        self.assertEqual(found, [0, 1, 2, "EXTERNAL", "feb"])
+
+    def test_two_rows_arriving_mid_split_both_survive(self):
+        live = self._seed(2)
+        self._append_mid_window(live, [
+            {"t": "2026-01-20T00:00:00", "i": "WIN1"},
+            {"t": "2026-01-21T00:00:00", "i": "WIN2"}])
+        found = [row.get("i") for row in ledger_split.read_rows(self.root)[0]]
+        self.assertEqual(found, [0, 1, "WIN1", "WIN2", "feb"])
+
+    def test_a_rewritten_live_file_is_refused_not_truncated(self):
+        """If the file no longer starts with the archived bytes, refuse to cut."""
+        live = self._seed(1)
+        real_write = Path.write_bytes
+        state = {"fired": False}
+
+        def hooked(target, data):
+            written = real_write(target, data)
+            if target.name.startswith("ledger-") and not state["fired"]:
+                state["fired"] = True
+                live.write_text('{"t":"1999-01-01T00:00:00","i":"REPLACED"}\n',
+                                encoding="utf-8")
+            return written
+
+        Path.write_bytes = hooked
+        try:
+            with self.assertRaises(ledger_split.LedgerSplitError):
+                ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                    split="monthly")
+        finally:
+            Path.write_bytes = real_write
+        self.assertEqual(live.read_text(encoding="utf-8").count("\n"), 1,
+                         "拒绝时当月文件必须原样保留")
+
+
+class TestBothWritersCountTheSameRows(Bench):
+    """QA 新-2: physical lines vs data rows made every segment hold ``limit - 1``."""
+
+    def _segments(self, root: Path) -> list[tuple[int, int]]:
+        out = []
+        for name in ("events.jsonl.2", "events.jsonl.1", "events.jsonl"):
+            path = root / name
+            if path.is_file():
+                with open(path, "rb") as fh:
+                    physical = sum(1 for _ in fh)
+                out.append((physical, log_rotate.data_rows(path)))
+        return out
+
+    def test_the_two_writers_fill_segments_identically(self):
+        from super_agent import sess_events
+
+        cfg = {"logs": {"events_max_lines": 10}}
+        for index in range(35):
+            session_ledger.emit("session.created",
+                                cfg=dict(cfg, engine={
+                                    "session_state_dir": str(self.root)}),
+                                sid=f"session_{index}")
+        ledger_side = self._segments(self.root)
+        store_root = self.root / "store"
+        store = Store(store_root, max_event_lines=10)
+        for index in range(35):
+            store.log_event({"type": "x", "i": index})
+        self.assertEqual(ledger_side, self._segments(store_root))
+        # sess_events goes through the same counting function.
+        self.assertTrue(hasattr(sess_events, "event_line_limit"))
+
+    def test_a_sealed_segment_holds_the_configured_number_of_data_rows(self):
+        for index in range(35):
+            session_ledger.emit("session.created",
+                                cfg={"logs": {"events_max_lines": 10},
+                                     "engine": {"session_state_dir": str(self.root)}},
+                                sid=f"session_{index}")
+        sealed = [data for name, (_phys, data) in
+                  zip(("events.jsonl.2", "events.jsonl.1"),
+                      self._segments(self.root)[:2])]
+        self.assertEqual(sealed, [10, 10])
+
+
 if __name__ == "__main__":
     unittest.main()

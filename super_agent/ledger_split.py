@@ -31,7 +31,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from . import ledger_lock
+from . import ledger_lock, ledger_swap
 
 LEDGER_NAME = "ledger.jsonl"
 ARCHIVE_PREFIX = "ledger-"
@@ -41,6 +41,11 @@ ARCHIVE_SUFFIX = ".jsonl"
 #: shorter than this; the seek only ever splits a row longer than 4 KiB, and the
 #: line scan in :func:`_tail_row` answers ``""`` rather than a fragment.
 TAIL_BYTES = 4096
+
+
+#: How many times a split re-reads the live file before giving up. A peer that
+#: keeps appending past this is stuck, and stopping beats truncating a row away.
+TRUNCATE_RETRIES = 5
 
 
 class LedgerSplitError(RuntimeError):
@@ -284,8 +289,10 @@ def _archive(root: Path) -> tuple[str, int]:
 
     _rows, problems, _blank = ledger_read.decode(payload, live.name)
     bad = len(problems)
-    with open(live, "w", encoding="utf-8", newline="\n"):
-        pass                          # truncate: the rows now live in the archive
+    try:
+        ledger_swap.truncate_verified(live, payload, target)
+    except ledger_swap.SwapRefused as exc:
+        raise LedgerSplitError(str(exc)) from exc
     return target.name, bad
 
 

@@ -323,15 +323,15 @@ def emit(event_type: str, *, cfg: dict | None = None, **fields) -> dict:
 
 
 def _rotate_if_needed(path: Path, limit: int = MAX_EVENT_LINES) -> None:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            count = sum(1 for _ in fh)
-    except FileNotFoundError:
-        return                      # no stream yet: nothing to rotate
-    except OSError as exc:
-        # A stream that exists but cannot be counted cannot be bounded. Returning
-        # here would append past the limit silently, which is the defect #160 is about.
-        raise SessionLedgerError(f"事件流计数失败：{path}（{exc}）") from exc
+    """Rotate when the segment holds ``limit`` **data** rows (#160 QA 新-2).
+
+    The count comes from :func:`super_agent.log_rotate.data_rows`, the same
+    function ``store._append_bounded`` uses. Counting physical lines here read
+    one more than the bound after every rotation — the fresh segment starts with
+    a marker row — so a configured 10 stored 9, and the two writers disagreed
+    about a number they both claim to own.
+    """
+    count = log_rotate.data_rows(path)
     if count < limit:
         return
     log_rotate.rotate(path)
