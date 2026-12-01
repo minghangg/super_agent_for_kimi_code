@@ -29,7 +29,7 @@ super_agent/engine_parts/
     pm_flow.py      PM verdict、PM frame、PM stall、release identity
     at_flow.py      AT verdict、question URL、AT frame、AT stall
     supervisor.py   supervisor route/sid、undeliverable notice、release 去重
-    dispatch.py     _dispatch、_route_action、refusal streak、route retry
+    dispatch_cli.py _dispatch、_route_action、refusal streak、route retry
     assignment_flow.py  assignment sync、delivery、waiting review retry
     archive.py      archive thread、archived sid ledger、server crosscheck
     reconcile.py    close conditions、close reconcile、closed needs、release timeout

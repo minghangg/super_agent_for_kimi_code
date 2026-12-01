@@ -210,7 +210,7 @@ cat D:/my_workbench/data/workbench_ui.url
 白名单拒绝**不在标准输出里**。它写进 `<state_dir>/events.jsonl` 的一行（没定根时是本仓的 `data/events.jsonl`）：
 
 ```json
-{"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
+{"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": <单号>}
 ```
 
 `once` 与 `cli run` 只打它们那一行 summary：看到 `external_actions=0` 且 `rc=0` 时，标准输出**告诉不了你**是「本来就没活干」还是「有活但被白名单拒了」。`launcher run` 连那行 summary 都不打，所以对它来说标准输出更说明不了问题。

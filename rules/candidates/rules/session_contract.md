@@ -1,6 +1,6 @@
 # Session Contract（会话三契约 · 用户 2026-11-10 定）
 
-> 本文件由 `tools/from_<项目>/dispatch_session/dispatch.py` 在**新建会话时**注入：
+> 本文件由 `python -m super_agent.dispatch_cli` 在**新建会话时**注入：
 > 新会话的第一条消息＝「Only read 本文件 → Reply with exactly: ping」。适用对象：一次性
 > worker（wk-*）、QA（qa-*）、PM 及一切经 dispatch 建立的会话。**只改本文件即可全链生效。**
 

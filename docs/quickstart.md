@@ -94,7 +94,7 @@ python -m super_agent.cli doctor
 稳定可复现的拒绝是**项目名与仓库对不上**：把 `repo` 写成你没有的仓库，或删掉整个项目，然后在 `<state_dir>/events.jsonl` 里找这一行：
 
 ```json
-{"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
+{"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": <单号>}
 ```
 
 白名单拒绝不写进标准输出，`once`／`run` 只打它们那一行 summary——所以 `external_actions=0` 且 `rc=0` 说明不了是没活干还是被拒了。

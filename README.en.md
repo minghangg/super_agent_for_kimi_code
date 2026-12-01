@@ -200,7 +200,7 @@ The home page shows "需要我" — read-only, GET only, writes no config and st
 Allowlist refusals are **not on standard output**. They go into one line of `<state_dir>/events.jsonl` (this checkout's `data/events.jsonl` when no root is set):
 
 ```json
-{"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": 146}
+{"type": "dispatch.refused", "reason": "no project claims this repository (repository not allowlisted)", "issue": <issue number>}
 ```
 
 `once` and `cli run` print only their one summary line: seeing `external_actions=0` with `rc=0` tells you **nothing** about whether there was no work or whether work was refused by the allowlist. `launcher run` does not print even that summary, so for it stdout says less still.

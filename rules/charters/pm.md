@@ -13,8 +13,8 @@
 | 拿到一张新单，不知道下一步交给谁 | §1 唯一输入、§2 下一跳 |
 | 要写派单短令 | §3 派单短令（**只传坐标**） |
 | 要建会话、投递、看 `activated` | §3.4 建会话与投递的技术细节 |
-| 跑四步（选项目 → 查 ctx → bind → 派单） | `python tools/pm_dispatch.py --help` |
-| 已绑定过，想确认能不能复用 | `pm_dispatch.py check`（读 ctx 门禁，不自算阈值） |
+| 跑四步（选项目 → 查 ctx → bind → 派单） | `python -m super_agent.pm_dispatch_cli --help` |
+| 已绑定过，想确认能不能复用 | `python -m super_agent.pm_dispatch_cli check`（读 ctx 门禁，不自算阈值） |
 | 要改会话模型 / effort | `python -m super_agent.console profile`（**不是** `dispatch_cli --model`） |
 | 会话建在哪个目录 | §3.4 的三个目录表（禁止互相派生） |
 | 收到交付、要进下一跳 | §4 状态维护 |

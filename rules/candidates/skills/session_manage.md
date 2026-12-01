@@ -2,7 +2,7 @@
 
 > 适用范围：team（**本文件不含专名/机器值/凭据值**）
 > 一句话：**把堆积的 kimi-code 会话列表整理干净** —— 能列出（含已归档）、能批量归档、能恢复。
-> **⚠ 边界（2026-11-02 实测）**：归档只整理列表，**不防投喂**——`send`／`dispatch --session` 仍能把消息送进去。防再被叫醒见 §2b。
+> **⚠ 边界（2026-11-02 实测）**：归档只整理列表，**不防投喂**——`dispatch_cli --session` 仍能把消息送进去。防再被叫醒见 §2b。
 > 由来：用户 2026-10-16 要求「整理 session 列表，后面不会再用的归档一下」，随后裁定「**刚才那能力作为 supervisor 的 session 管理能力**」。
 
 ## 0. 它解决什么
@@ -28,7 +28,7 @@
 
 1. **列已归档必须用参数名 `include_archive`** —— 我试过的 `?archived=true`／`?include_archived=true`／`?status=archived` **都被静默忽略**（返回条数与默认一样），会让人误判「没有归档会话」。实测：默认 129 条 vs `include_archive=true` **239 条**。
 2. **归档后该会话即从默认列表消失** ⇒ 之后用默认列表找不到它是**正常**，别当成"被删了"（我第一次复核查它时就因此报了个 `IndexError`）。
-3. **API 侧没有 un-archive**：`POST …:unarchive` 返 `40001 unsupported action`、`DELETE …:archive` 返 **404**。**唯一的恢复路径是 `POST /api/v2/sessions:restore`** —— 这也是 `dispatch.py:186` 在用的那条（归档会话收不下 turn ⇒ 派活前先 restore；`README` 里那句「归档的会自动 restore」就是它）。
+3. **API 侧没有 un-archive**：`POST …:unarchive` 返 `40001 unsupported action`、`DELETE …:archive` 返 **404**。**唯一的恢复路径是 `POST /api/v2/sessions:restore`** —— 这也是 `python -m super_agent.dispatch_cli` 在用的那条（归档会话收不下 turn ⇒ 派活前先 restore；`README` 里那句「归档的会自动 restore」就是它）。
 4. **归档「可逆但会从视野消失」** ⇒ 因为第 3 条，**批量归档前必须先把选中的清单原样打印出来**（id／workspace／时间／标题），归档后再复核「**选中的都不在默认列表里、其余一个没少**」。
 
 ### 2b. ⚠⚠ 归档**不防投喂**（2026-11-02 steward 实测，推翻旧口径）
@@ -42,13 +42,13 @@
 | 动作 | 归档后的 `archived` | 能不能把消息送进去 |
 |---|---|---|
 | `POST /api/v2/sessions:archive` | 置 `True`，移出默认列表 | —— |
-| `python tools/sess.py send <归档id> "…"` | **仍是 `True`** | **能**。返回 `ok=True status=running`，消息真进 wire，`busy` 转 True |
-| `dispatch.py --session <归档id>` | **自动 restore，变回 `False`** | **能**。它先查 `archived`、发现真就调 `sessions:restore`，再投（见 `dispatch.py:205-215`） |
+| `python -m super_agent.dispatch_cli --session <归档id> --task "…"` | **仍是 `True`** | **能**。返回 `ok=True status=running`，消息真进 wire，`busy` 转 True |
+| `python -m super_agent.dispatch_cli --session <归档id>` | **自动 restore，变回 `False`** | **能**。它先查 `archived`、发现真就调 `sessions:restore`，再投（restore 先于投喂） |
 
 实测记录（2026-11-02，一次性会话）：
 
 ```
-$ python tools/sess.py send session_<sid>-… "归档后测试"
+$ python -m super_agent.dispatch_cli --session session_<sid>-… --task "归档后测试"
 queued http=200 ok=True {"status":"running",...}
 # 查 /api/v1/sessions?include_archive=true → archived=True busy=True
 

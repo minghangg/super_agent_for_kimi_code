@@ -275,6 +275,42 @@ class NoPrivateNames(unittest.TestCase):
                          "the contract must not come from a private checkout")
 
 
+class RunnableCommands(unittest.TestCase):
+    """#167 项 5: a command in the shipped rules must exist in a bare clone.
+
+    The charters named three entry points that only the private workbench has
+    (``tools/ctx.py``, ``tools/sess.py``, ``dispatch.py``). A reader who copied a
+    command got ``No such file or directory`` -- the rule looked authoritative
+    and was unusable. The four shims are not equivalent spellings of the same
+    thing: ``tools/gh_issue.py`` and ``tools/pm_dispatch.py`` do exist here, so
+    only the genuinely missing three are banned.
+
+    Assembled from fragments because the privacy gate scans this file too.
+    """
+
+    BANNED = ("python tools/" + "ctx.py",
+              "python tools/" + "sess.py",
+              "dispatch" + ".py --session")
+
+    def test_no_shipped_rule_names_a_command_that_cannot_run(self):
+        roots = [Path(charters.__file__).resolve().parents[1] / "rules"]
+        bad = {}
+        for root in roots:
+            for f in sorted(root.rglob("*.md")):
+                text = f.read_text(encoding="utf-8")
+                found = [n for n in self.BANNED if n in text]
+                if found:
+                    bad[f.name] = found
+        self.assertEqual(bad, {}, f"shipped rules name missing entry points: {bad}")
+
+    def test_the_packaged_spelling_does_resolve(self):
+        """Counter-example to "just delete the line": the replacement must exist."""
+        from importlib import util
+
+        for module in ("super_agent.ctx_gate", "super_agent.dispatch_cli"):
+            self.assertIsNotNone(util.find_spec(module), module)
+
+
 class CrossReferences(unittest.TestCase):
     """ISS-107: a charter that exists but points at nothing is still broken.
 
