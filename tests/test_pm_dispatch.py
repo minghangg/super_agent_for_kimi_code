@@ -1,0 +1,282 @@
+"""L1 tests for the PM dispatch chain (#166): state machine, refusals, steps.
+
+Four properties carry the design, and each is tested as a refusal rather than a
+happy path, because the happy path is the part that already worked:
+
+* **order is enforced** -- ``bind`` before ``checked`` and ``dispatch`` before
+  ``bound`` are refused. A chain that can be entered halfway is a checklist;
+* **``activated`` is a marker, not an exit code** -- a create run that exits 0
+  without printing ``[dispatch] activated (`` must not bind;
+* **walking back is graded** -- a session this tool created is archived, one it
+  reused is not, and nothing is ever deleted;
+* **the three hard-constraint greps stay empty** -- no absolute directory, no
+  project name, no threshold literal in the tool (hard constraints 1/2/3).
+
+The tool is driven through its own parser with the external commands patched:
+nothing here creates a session, sends a comment or reaches GitHub.
+
+Run: ``python -m pytest tests/test_pm_dispatch.py -q``
+"""
+from __future__ import annotations
+
+import io
+import importlib.util
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from super_agent import pm_dispatch_state as state
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_tool():
+    spec = importlib.util.spec_from_file_location(
+        "pm_dispatch_tool", ROOT / "tools" / "pm_dispatch.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+pd = _load_tool()
+
+
+class StateMachine(unittest.TestCase):
+    """Forward one step at a time; back is graded and never deletes."""
+
+    def record(self, **extra):
+        rec = state.new_record("demo", 7, "worker")
+        rec.update(extra)
+        return rec
+
+    def test_forward_must_be_one_step(self):
+        rec = self.record()
+        with self.assertRaises(state.StateError):
+            state.advance(rec, "bound")
+        self.assertEqual(state.advance(rec, "checked")["step"], "checked")
+
+    def test_back_to_checked_after_bind_costs_an_archive_for_a_created_session(self):
+        rec = self.record(step="bound", session="session_" + "a" * 32,
+                          session_created_here=True)
+        plan = state.back_plan(rec, "checked")
+        self.assertTrue(plan["archive"])
+        self.assertIn("restore", plan["reason"])
+
+    def test_back_from_bound_leaves_a_reused_session_alone(self):
+        rec = self.record(step="bound", session="session_" + "b" * 32,
+                          session_created_here=False)
+        plan = state.back_plan(rec, "created")
+        self.assertFalse(plan["archive"])
+
+    def test_back_from_dispatched_says_the_frame_cannot_be_recalled(self):
+        rec = self.record(step="dispatched", session="session_" + "c" * 32,
+                          session_created_here=True)
+        plan = state.back_plan(rec, "bound")
+        self.assertIn("收不回", plan["reason"])
+
+    def test_done_cannot_be_walked_back_by_this_tool(self):
+        with self.assertRaises(state.StateError):
+            state.back_plan(self.record(step="done"), "dispatched")
+
+    def test_an_absent_record_is_an_error_not_an_empty_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(state.StateError):
+                state.load(Path(tmp) / "absent.json")
+
+
+class RecordRoundTrip(unittest.TestCase):
+    def test_save_then_load_keeps_the_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rec.json"
+            rec = state.new_record("demo", 3, "qa")
+            state.advance(rec, "checked")
+            state.save(path, rec)
+            self.assertEqual(state.load(path)["step"], "checked")
+
+    def test_a_corrupt_record_is_refused_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rec.json"
+            path.write_text("{not json", encoding="utf-8")
+            with self.assertRaises(state.StateError) as ctx:
+                state.load(path)
+            self.assertIn("合法 JSON", str(ctx.exception))
+
+
+class StepOrdering(unittest.TestCase):
+    """``bind`` and ``dispatch`` refuse to run out of order."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.rec = state.new_record("demo", 11, "worker")
+        self.path = state.state_path(self.root, "demo", 11, "worker")
+        state.save(self.path, self.rec)
+        self.args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "11", "--role", "worker",
+             "--session", "session_" + "d" * 32, "--activated"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_bind_before_check_is_refused(self):
+        """The refusal is a StateError; ``main`` is what turns it into rc=4."""
+        with mock.patch.object(pd, "_load_record", return_value=(self.rec, self.path)), \
+             mock.patch.object(pd, "_runtime_root", return_value=self.root):
+            with self.assertRaises(state.StateError) as ctx:
+                pd.cmd_bind(self.args)
+        self.assertIn("checked", str(ctx.exception))
+
+    def test_main_maps_a_state_error_to_its_own_exit_code(self):
+        argv = ["bind", "--project", "demo", "--issue", "11", "--role", "worker",
+                "--session", "session_" + "d" * 32, "--activated"]
+        with mock.patch.object(pd, "_load_record", return_value=(self.rec, self.path)), \
+             mock.patch.object(pd, "_runtime_root", return_value=self.root):
+            err = io.StringIO()
+            with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                self.assertEqual(pd.main(argv), pd.EXIT_BAD_STATE)
+        self.assertIn("状态错", err.getvalue())
+
+    def test_a_session_without_the_activated_marker_is_refused(self):
+        self.rec["step"] = "checked"
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "11", "--role", "worker",
+             "--session", "session_" + "d" * 32])
+        with mock.patch.object(pd, "_load_record", return_value=(self.rec, self.path)), \
+             mock.patch.object(pd, "_runtime_root", return_value=self.root):
+            with self.assertRaises(pd.Refused) as ctx:
+                pd._obtain_session(self.rec, args)
+        self.assertIn("--activated", str(ctx.exception))
+
+
+class CreatedSessionNeedsTheMarker(unittest.TestCase):
+    """Exit 0 is not proof; ``[dispatch] activated (`` is."""
+
+    def setUp(self):
+        self.rec = state.new_record("demo", 12, "worker")
+        self.args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "12", "--role", "worker",
+             "--create", "--cwd", "."])
+
+    def _run(self, stdout, stderr="", rc=0):
+        done = mock.Mock(returncode=rc, stdout=stdout, stderr=stderr)
+        with mock.patch.object(pd.subprocess, "run", return_value=done):
+            return pd._dispatch_create(self.rec, ".", self.args)
+
+    def test_a_create_that_exited_zero_without_the_marker_is_refused(self):
+        with self.assertRaises(pd.Refused) as ctx:
+            self._run("created session_x\n")
+        self.assertIn("activated", str(ctx.exception))
+
+    def test_the_marker_plus_a_sid_is_accepted(self):
+        sid = "session_" + "e" * 32
+        got = self._run(f"[dispatch] activated (warm-up turn completed in 5.0s)\n"
+                        f"[dispatch] session {sid}\n")
+        self.assertEqual(got["sid"], sid)
+
+    def test_the_marker_without_a_sid_is_refused(self):
+        with self.assertRaises(pd.Refused) as ctx:
+            self._run("[dispatch] activated (warm-up turn completed in 5.0s)\n")
+        self.assertIn("sid", str(ctx.exception))
+
+
+class HardConstraintGreps(unittest.TestCase):
+    """Constraints 1-3 are measurable, so they are measured."""
+
+    def setUp(self):
+        self.source = (ROOT / "tools" / "pm_dispatch.py").read_text(encoding="utf-8")
+
+    def test_no_absolute_directory_and_no_temp_workbench(self):
+        for needle in ("C:/", "/tmp/", "new_workbench"):
+            self.assertNotIn(needle, self.source, needle)
+
+    def test_no_project_name_in_the_code(self):
+        lowered = self.source.lower()
+        for needle in ("superagent", "lwa"):
+            self.assertNotIn(needle, lowered, needle)
+
+    def test_no_threshold_literal(self):
+        for needle in ("0.35", "0.60", "0.75", "0.90"):
+            self.assertNotIn(needle, self.source, needle)
+
+    def test_temp_files_come_from_tempfile(self):
+        self.assertIn("tempfile.gettempdir()", self.source)
+
+
+class SessionRootKey(unittest.TestCase):
+    """``agent.session_root`` refuses rather than guessing a runner-up."""
+
+    def test_the_four_candidates_are_never_used(self):
+        from super_agent import session_root
+        with mock.patch("super_agent.agent_config.get", return_value=""):
+            with self.assertRaises(session_root.SessionRootMissing) as ctx:
+                session_root.session_root()
+        message = str(ctx.exception)
+        self.assertIn("agent.session_root", message)
+        self.assertIn("不猜", message)
+
+    def test_the_keyword_resolves_to_the_declared_value(self):
+        from super_agent import session_root
+        with mock.patch("super_agent.agent_config.get", return_value="/declared/runners"):
+            # ``expanduser`` normalises separators on Windows, so compare as Paths.
+            self.assertEqual(Path(session_root.resolve("session")),
+                             Path("/declared/runners"))
+
+    def test_a_plain_path_passes_through_unchanged(self):
+        from super_agent import session_root
+        self.assertEqual(session_root.resolve("/some/where"), "/some/where")
+        self.assertEqual(session_root.resolve(""), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class CheckVerdicts(unittest.TestCase):
+    """Four outcomes, four different answers -- not one answer with a tone."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.rec = state.new_record("demo", 21, "worker")
+        self.path = state.state_path(self.root, "demo", 21, "worker")
+        self.args = pd.build_parser().parse_args(
+            ["check", "--project", "demo", "--issue", "21", "--role", "worker"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _check(self, bound=None, gate=None):
+        out = io.StringIO()
+        with mock.patch.object(pd, "_load_record", return_value=(self.rec, self.path)), \
+             mock.patch.object(pd, "_thread_key", return_value="o/r#21"), \
+             mock.patch.object(pd, "_bound_sessions", return_value=bound or {}), \
+             mock.patch.object(pd, "_ctx_json", side_effect=gate or (lambda sid: {})), \
+             redirect_stdout(out):
+            pd.cmd_check(self.args)
+        return out.getvalue()
+
+    def test_nothing_bound_means_create(self):
+        self.assertIn("结论：create", self._check())
+        self.assertEqual(self.rec["step"], "checked")
+
+    def test_a_passing_gate_means_reuse(self):
+        text = self._check({"worker": ("session_" + "1" * 32, "wk-x")},
+                           lambda sid: {"verdict": "allow", "code": 0,
+                                        "msg": "放行", "kind": "one-shot"})
+        self.assertIn("结论：reuse", text)
+
+    def test_a_refusing_gate_means_refuse(self):
+        text = self._check({"worker": ("session_" + "2" * 32, "wk-x")},
+                           lambda sid: {"verdict": "refuse-35", "code": 8,
+                                        "msg": "≥35%", "kind": "one-shot"})
+        self.assertIn("结论：refuse", text)
+
+    def test_a_gate_that_cannot_answer_is_blocked_not_create(self):
+        """Creating a second worker would leave two on one position."""
+        def boom(_sid):
+            raise pd.Refused("门禁无输出")
+        text = self._check({"worker": ("session_" + "3" * 32, "wk-x")}, boom)
+        self.assertIn("结论：blocked", text)
+        self.assertNotIn("结论：create", text)

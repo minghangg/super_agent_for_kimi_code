@@ -20,6 +20,8 @@
   python -m super_agent.console takeover <sid|名字>
   python -m super_agent.console archive <sid|名字>
   python -m super_agent.console restore <sid|名字>
+  python -m super_agent.console profile <sid|名字> [--model M] [--effort high] [--permission auto]
+      # 换模型／改 effort／改 permission 的唯一入口（#166）。改完要发一轮才生效。
   python -m super_agent.console cron list <sid|名字>          # 报出该会话存活 cron（读 wire）
   python -m super_agent.console cron rm <sid|名字> <jobId>    # 一律拒绝：跨会话无写入口
 
@@ -47,9 +49,9 @@ from . import config as config_mod
 from . import bus as kimi_bus
 from . import cron_report as CRON
 from . import direct as kimi_direct
-from . import paths as kimi_paths
 from . import retired_sids as RS
 from . import sess_events as EV
+from . import wire_probe
 
 BUSD = kimi_bus
 
@@ -65,12 +67,8 @@ EXIT_ARCHIVED = 6
 # 生命周期事件未落 ⇒ 归档闸对该会话退化。与 1（动作失败）分开，脚本可分辨。
 EXIT_EVENT_LOST = 8
 DEFAULT_CONFIRM_TIMEOUT = 30.0
-CONFIRM_POLL_INTERVAL = 0.5
-# 找到 turn.prompt 之后，再看该轮有没有立刻死掉（`turn.ended reason=failed`）。
-# 2026-11-09 实测：wire 里 turn.prompt 与 turn.ended 之间只隔几十毫秒，所以
-# 这个 grace 很短就够；仍在跑的轮不会命中，报 `pending`。
-OUTCOME_GRACE = 3.0
-OUTCOME_POLL_INTERVAL = 0.25
+# 回执探测的三个时长与全部读 wire 的逻辑在 `wire_probe`（#166 拆出）：
+# 这里只留 shell 自己的默认超时，探测细节改一处不用再动这 1400 行。
 
 # ISS-74 A：`list` 的排版宽度。完整 sid 恒 44 字符（`session_` + UUID），
 # 终端按 80 列算：44 + 1 空格 + 标题 + `busy=` 尾部必须塞进 80。标题不够就压它，
@@ -491,7 +489,7 @@ def cmd_abort(args):
 def cmd_steer(args):
     """把一条新指令并入**正在跑**的 turn（等同 TUI 的 Ctrl-S），不打断、保留已有工具结果。
 
-    用法：sess.py steer <sid|名字> <正文>
+    用法：python -m super_agent.console steer <sid|名字> <正文>
           sess.py steer <sid|名字> --body-file <路径>
 
     语义（2026-11-05 实测）：
@@ -539,7 +537,7 @@ def cmd_stop(args):
       旧代 `POST /tasks/{tid}:cancel`；新代官方 WS `task.stop`。
     差异全在 `kimi_api.cancel_task` 里，本函数只管编排。
 
-    用法：sess.py stop <sid|名字> [--timeout 60]
+    用法：python -m super_agent.console stop <sid|名字> [--timeout 60]
     退出码：0 已停净（busy=false 且 running 为空）；1 超时仍有残留。
     """
     sid = resolve(args[0])
@@ -691,144 +689,6 @@ def _pop_expect_confirm(args):
     return rest, timeout
 
 
-def wire_candidates(sid):
-    """目标会话的 `agents/main/wire.jsonl` 候选（按修改时间旧→新）。
-
-    `SESS_WIRE_ROOT` 可整体改根（隔离自测只能指向 tempfile 造的目录，
-    **不许**写死 `C:/tmp` 之类路径）。
-    """
-    raw = (os.environ.get("SESS_WIRE_ROOT") or "").strip()
-    root = Path(os.path.expanduser(raw)) if raw else kimi_paths.sessions_dir()
-    try:
-        return sorted(root.glob(f"*/{sid}/agents/main/wire.jsonl"),
-                      key=lambda p: p.stat().st_mtime)
-    except OSError:
-        return []
-
-
-def scan_wire_for_prompt(wire, prompt_id):
-    """在一条 wire 里找 `promptId == prompt_id` 的 `turn.prompt` 事件。
-
-    返回 `(行号, turnId)`；没有返回 `None`。坏行跳过、半行（并发写截断）不崩——
-    判据只是「有没有这一行」，解析失败的行本来就不可能匹配上。
-    """
-    hit = None
-    try:
-        with open(wire, "r", encoding="utf-8", errors="replace") as fh:
-            for lineno, line in enumerate(fh, 1):
-                if prompt_id not in line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                if rec.get("type") != "turn.prompt":
-                    continue
-                if rec.get("promptId") != prompt_id:
-                    continue
-                hit = (lineno, rec.get("turnId"))
-    except OSError:
-        return None
-    return hit
-
-
-def scan_turn_outcome(wire, start_line, turn_id):
-    """在 wire 里找该 turnId 的进展：`agent.turn.started` / `turn.ended`。
-
-    **为什么必须看这一步**：`turn.prompt` 只证明「这一行进了 wire」，不等于
-    「这一轮跑起来了」。2026-11-09 实测：watch 会话 wire 第 8 行有 turn.prompt，
-    第 16 行紧接着 `turn.step.interrupted reason=error [model.not_configured]
-    Model not set`、第 18 行 `turn.ended reason=failed`——只查 turn.prompt 会把
-    「投到了但立刻失败」报成成功。
-
-    返回 `("started", None, {})`／`("ended", reason, error)`；两者都没看到返回 None。
-    """
-    seen_start = False
-    try:
-        with open(wire, "r", encoding="utf-8", errors="replace") as fh:
-            for lineno, line in enumerate(fh, 1):
-                if lineno <= start_line:
-                    continue
-                if "turn.started" not in line and "turn.ended" not in line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                kind = rec.get("type")
-                if turn_id is not None and str(rec.get("turnId")) != str(turn_id):
-                    continue
-                if kind == "agent.turn.started":
-                    seen_start = True
-                    continue
-                if kind == "turn.ended":
-                    return ("ended", rec.get("reason"), rec.get("error") or {})
-    except OSError:
-        return None
-    return ("started", None, {}) if seen_start else None
-
-
-def confirm_delivery(sid, prompt_id, timeout, grace=None):
-    """发送**之后**的独立观测：目标会话 wire 里有没有该 promptId 的 turn.prompt。
-
-    四态必须分开，前三者**不得**当成「跑起来了」：
-      · `confirmed`        —— 找到该 turn.prompt，且该轮没有立即失败
-      · `confirmed_failed` —— 找到了，但该轮随即 `turn.ended reason=failed`
-                              （投递成功 ≠ 执行成功；必须如实分开）
-      · `no_wire`          —— 一条 wire 都没有（会话从未在本机落盘／目录不可读）
-      · `no_prompt`        —— wire 在，但超时内没出现该 promptId（＝未唤醒）
-    这是观测，**不重发**：投递语义仍是 at-most-once。
-    """
-    started = time.time()
-    deadline = started + max(0.0, timeout)
-    grace = OUTCOME_GRACE if grace is None else grace
-    hit_wire = None
-    hit_line = None
-    hit_turn = None
-    while True:
-        for wire in reversed(wire_candidates(sid)):
-            hit = scan_wire_for_prompt(wire, prompt_id)
-            if hit:
-                hit_wire, hit_line, hit_turn = wire, hit[0], hit[1]
-                break
-        if hit_wire is not None or time.time() >= deadline:
-            break
-        time.sleep(CONFIRM_POLL_INTERVAL)
-    if hit_wire is None:
-        if not wire_candidates(sid):
-            return ("no_wire", {"elapsed": round(time.time() - started, 1)})
-        return ("no_prompt", {"elapsed": round(time.time() - started, 1)})
-
-    info = {"wire": str(hit_wire), "line": hit_line, "turn_id": hit_turn}
-    # 给结局一点时间落盘：失败的轮通常几十毫秒内就写 turn.ended；仍在跑的轮
-    # 只会看到 agent.turn.started，等到 grace 用尽再报 `pending`。
-    # （看到 started 不能立刻收工——那会漏掉紧随其后的 turn.ended reason=failed）
-    stop = time.time() + max(0.0, grace)
-    outcome = None
-    while True:
-        outcome = scan_turn_outcome(hit_wire, hit_line, hit_turn)
-        if outcome is not None and outcome[0] == "ended":
-            break
-        if time.time() >= stop:
-            break
-        time.sleep(OUTCOME_POLL_INTERVAL)
-    info["elapsed"] = round(time.time() - started, 1)
-    if outcome is None:
-        info["turn_reason"] = "pending"
-        return ("confirmed", info)
-    kind, reason, error = outcome
-    info["turn_reason"] = reason or "pending"
-    if kind == "ended" and reason == "failed":
-        info["error_code"] = str((error or {}).get("code") or "")
-        info["error_message"] = str((error or {}).get("message") or "")
-        return ("confirmed_failed", info)
-    return ("confirmed", info)
-
-
 def refuse_if_archived(sid, *, retired_reason: str = "", revive: bool = False):
     """归档闸：已归档会话一律拒投（ISS-76）。返回 ``None`` ＝放行，否则退出码。
 
@@ -867,7 +727,7 @@ def refuse_if_archived(sid, *, retired_reason: str = "", revive: bool = False):
 def cmd_send(args):
     """给会话投一轮。
 
-    用法：sess.py send <sid|名字> <正文>
+    用法：python -m super_agent.console send <sid|名字> <正文>
           sess.py send <sid|名字> --body-file <路径>   # 推荐：绕开 shell 解析
 
     2026-11-05 实测（§7.0i）：反引号被吃掉**不是本脚本的锅**，是调用方写法问题——
@@ -1020,7 +880,7 @@ def cmd_send(args):
               "——回执里没有 prompt_id，无从比对 wire")
         return EXIT_UNCONFIRMED
     timeout = max(0.0, expect_confirm)
-    verdict, info = confirm_delivery(sid, prompt_id, timeout)
+    verdict, info = wire_probe.confirm_delivery(sid, prompt_id, timeout)
     if verdict == "confirmed":
         print(f"确收 turnId={info.get('turn_id')} 行号={info.get('line')} "
               f"用时={info.get('elapsed')}s  该轮={info.get('turn_reason')}  "
@@ -1035,7 +895,8 @@ def cmd_send(args):
         print(f"  ⇒ 消息**已进**目标会话（wire 有该 turn.prompt），但本轮以失败结束："
               f"{info.get('error_code') or '?'} {info.get('error_message') or ''}".rstrip())
         print("  常见原因：该会话没配模型（model.not_configured）。"
-              "处置：sess.py profile <会话> --model <别名> 后重投；本次未重发。")
+              "处置：python -m super_agent.console profile <会话> --model <别名> 后重投；"
+              "本次未重发。")
         print(f"  wire={info.get('wire')}")
         return EXIT_UNCONFIRMED
     if verdict == "no_wire":
@@ -1329,7 +1190,8 @@ def cmd_profile(args):
     （`tools/revive.py:74 switch_model()`），于是「谁在什么时候换了模型」
     在事件流里查不到。本子命令把那一步收成入口并记 `session.profile_changed`。
 
-    用法：sess.py profile <sid|名字> [--model M] [--effort high] [--permission auto]
+    用法：python -m super_agent.console profile <sid|名字> [--model M] [--effort high]
+          [--permission auto]
     """
     sid = resolve(args[0])
     flags = _parse_flags(args[1:])

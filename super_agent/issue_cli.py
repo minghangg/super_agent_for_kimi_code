@@ -54,6 +54,8 @@ from . import agent_config
 from . import allowlist as allowlist_mod
 from . import config as config_mod
 from . import flow as flow_mod
+from . import issue_prefix
+from . import issue_transport
 from . import markers
 from . import role_config as roles_mod
 from . import session_ledger as ledger_mod
@@ -85,11 +87,30 @@ HOLD_LABEL_COLORS = {
 EXIT_DENIED = 3
 EXIT_EVENT_LOST = 8
 
-_LABEL_CACHE: dict[str, set] = {}
 
 
-class Denied(Exception):
-    """The call is not allowed. Maps to exit code 3, never a request."""
+# Re-exported from :mod:`super_agent.issue_prefix` (#166): the prefix rules own
+# this exception, and the shell catching it must not have to know that. Same
+# class object, so ``except issue_cli.Denied`` catches what the rules raise.
+Denied = issue_prefix.Denied
+
+# The three prefix helpers moved next door for the same reason; re-exported so
+# ``issue_cli._prefix`` keeps working for callers and tests that already use it.
+_already_prefixed = issue_prefix.already_prefixed
+_delivery_name = issue_prefix.delivery_name
+_prefix = issue_prefix.prefix
+
+# The transport moved to :mod:`super_agent.issue_transport` (#166). These names
+# are what the commands below call; keeping them here means the split changed one
+# file's imports and no command body.
+_call = issue_transport.call
+_call_raw = issue_transport.call_raw
+_file_get = issue_transport.file_get
+_rows = issue_transport.rows
+_label_exists = issue_transport.label_exists
+_list_repo_labels = issue_transport.list_repo_labels
+_live_issue_numbers = issue_transport.live_issue_numbers
+_has_qa_comment = issue_transport.has_qa_comment
 
 
 # ------------------------------------------------------------------- config
@@ -148,6 +169,28 @@ def _full_cfg(arg: str | None = None) -> dict:
     return config_mod.load(path, overrides=overrides) if overrides else config_mod.load(path)
 
 
+def _missing_projects_message(path: Path) -> str:
+    """The refusal for an absent project table, listing **every** place it is read.
+
+    (#166) The old message named the file it tried and three ways to supply
+    one, but not the paths the other two ways resolve to -- so a reader who had
+    set ``$SAFKC_PROJECTS_FILE`` in one shell and was now in another could not
+    see which file the variable *would* have named. The candidates come from
+    the same functions the loader uses, so they cannot drift from the order.
+    """
+    candidates = [
+        f"--projects-file <路径>（本次尝试：{path}）",
+        f"${PROJECTS_ENV}（当前：{os.environ.get(PROJECTS_ENV) or '未设置'}）",
+        f"{agent_config.config_path()} 的 github.projects_file"
+        f"（当前：{agent_config.projects_file() or '未配置'}）",
+        f"{agent_config.config_path()} 的 github.projects 内联表（当前：空）",
+    ]
+    listed = "\n  ".join(f"{i}) {c}" for i, c in enumerate(candidates, 1))
+    return ("项目表未配置。按这个顺序找，全空才拒：\n  "
+            + listed
+            + f"\n末位默认值是 {DEFAULT_PROJECTS}。")
+
+
 def _load_projects(arg: str | None = None) -> dict:
     """The project table. Both layers empty -> rc=3 ``Denied`` (#98 反例 1).
 
@@ -163,11 +206,7 @@ def _load_projects(arg: str | None = None) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise Denied(
-            f"项目表未配置：{path}。三种给法：① {agent_config.config_path()} 里写 "
-            f"\"github\": {{\"projects\": {{\"<短名>\": \"<owner>/<repo>\"}}}}；"
-            f"② 写 \"github\": {{\"projects_file\": \"<路径>\"}}；"
-            f"③ 给 --projects-file 或 ${PROJECTS_ENV}") from None
+        raise Denied(_missing_projects_message(path)) from None
     except (OSError, ValueError) as exc:
         raise Denied(f"项目表读不出：{path}：{type(exc).__name__}: {exc}") from None
     projects = (data or {}).get("projects") if isinstance(data, dict) else None
@@ -186,30 +225,18 @@ def _repo(project: str, projects: dict) -> str:
 
 
 def _token(env_file: str | None = None) -> str:
-    """The token value, from the env layer or the configured file.
+    """The token, with this CLI's refusal type.
 
-    The variable name and the file both come from ``agent_config``
-    (``github.token_env`` / ``github.token_file``), so a deployment names its own
-    credential source. Nothing here prints a value -- only the source name.
+    The reader moved to :mod:`super_agent.issue_transport` (#166), but its
+    exception is not the CLI's: a missing credential is one of the refusals this
+    entry point turns into rc=3, and letting ``TokenMissing`` escape would give
+    the same fact a second exit code. The translation stays here, at the one
+    place that owns the mapping.
     """
-    env_name, default_file = agent_config.token_source()
-    tok = (os.environ.get(env_name) or "").strip()
-    if tok:
-        return tok
-    raw = env_file or default_file
-    if not raw:
-        raise Denied(
-            f"找不到 token：未配置 github.token_file，且 ${env_name} 为空"
-            f"（在 {agent_config.config_path()} 里给 github.token_file）")
-    path = Path(os.path.expanduser(raw)).resolve()
     try:
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith(f"{env_name}="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
-    except OSError:
-        pass
-    raise Denied(f"找不到 {env_name}（环境变量、--env-file 或 {path}）")
+        return issue_transport.token(env_file)
+    except issue_transport.TokenMissing as exc:
+        raise Denied(str(exc)) from None
 
 
 # ------------------------------------------------------------------- roles
@@ -261,251 +288,7 @@ def _check(action: str, role: str, table: roles_mod.RoleConfig) -> None:
             f"角色 {role} 无权执行 {action}（允许：{'/'.join(sorted(allowed))}）")
 
 
-def _delivery_name(name: str, table: roles_mod.RoleConfig) -> str:
-    """Validate ``--worker-name``; the name goes straight into an engine regex.
-
-    The engine matches a delivery to an assignment by exact string equality
-    (``assignments.py`` compares ``session_key`` with the name in ``[WK:<name>]``),
-    so one missing prefix is ``assignment.unmatched``: the delivery is not
-    recorded, the QA pass is ``review.unmatched``, and nobody is reminded.
-    A name that carries no role prefix at all gets a warning for that reason.
-    """
-    text = (name or "").strip()
-    if not text or len(text) > 64 or "]" in text:
-        raise Denied(
-            f"--worker-name 必须是 1..64 个不含 ']' 的字符"
-            f"（引擎正则是 '{{1,64}}'）：{name!r}")
-    low = text.lower()
-    if not any(low.startswith(p) for p in table.session_prefixes()):
-        print(f"  ⚠ --worker-name={text!r} 看起来少了角色前缀。"
-              f"引擎用精确相等把交付挂到 assignment，少前缀即 assignment.unmatched。",
-              file=sys.stderr)
-        print(f"  ⚠ 正确写法是完整会话键名，例如 wk-ISS-92-dev-20261118。",
-              file=sys.stderr)
-    return text
-
-
-def _already_prefixed(body: str, prefix: str) -> bool:
-    """Is the body's first line already carrying ``prefix``?
-
-    Two shapes need care. A bare ``[SC]`` is not a delivery marker at all, so a
-    body starting with ``[SC] 请求裁决`` must still get its name. And a verdict
-    prefix is a subset of a dispatch prefix: ``[PM:TASK]`` already is a ``[PM]``
-    line, so adding one more produces ``[PM] [PM:TASK] ...`` and the task book
-    is then read as a verdict.
-    """
-    first = (body or "").lstrip()
-    if prefix.lower() == "[pm]":
-        return bool(re.match(r"\[PM(?::TASK)?\]", first, re.I))
-    if ":" in prefix:
-        bare = prefix.split(":", 1)[0].rstrip("]")
-        return bool(re.match(re.escape(bare) + r"[:]", first, re.I))
-    bare = prefix.rstrip("]")
-    return bool(re.match(re.escape(bare) + r"[:\]]", first, re.I))
-
-
-def _prefix(role: str, worker_name: str | None, table: roles_mod.RoleConfig,
-            *, do: str = "", notify: str = "", project: str = "",
-            cid: str = "", session_key: str = "") -> str:
-    """The first-line prefix for this comment.
-
-    Two shapes, chosen by whether ``--do`` was given (ISS-99):
-
-    * **five-part** ``[who]-[do]-[notify]-[project]-[cid]`` -- the caller named
-      an action, so the title says who wrote it, what it did, who to tell and
-      which project. The action is checked against the whitelist here: a typo
-      that reached GitHub would be read as "no notification" by the engine, and
-      the writer would never learn why nobody answered;
-    * **legacy** ``[WK:<name>]`` / ``[QA]`` -- unchanged, because 3,000+ comments
-      already on GitHub carry that shape.
-
-    ``cid`` is optional: not every action answers a comment (``[裁决]`` and
-    ``[已归档]`` do not), so demanding it would make those titles impossible.
-    """
-    if do:
-        action = do.strip()
-        if action not in markers.NOTIFY_ACTIONS:
-            raise Denied(
-                f"--do {action!r} 不在白名单（{len(markers.NOTIFY_ACTIONS)} 个）："
-                f"{'、'.join(markers.NOTIFY_ACTIONS)}")
-        # The first segment is a **session key**, never a bare role marker. A
-        # bare `[SC]` carries no name, so the engine cannot attribute the
-        # comment and `parse_delivery` refuses it -- the comment looks correct
-        # and is silently not a delivery. That is exactly the hole #99 closed,
-        # and it reopened here because this branch preferred the role prefix.
-        #
-        # Order: --worker-name (delivery roles) → --session-key (every role) →
-        # refuse. The last step is a refusal, not a fallback to the prefix:
-        # a fallback produces the broken shape silently.
-        who = (worker_name or session_key or "").strip().strip("[]")
-        if not who:
-            raise Denied(
-                "五段式首段必须是会话键名：给 --worker-name（交付角色）或 --session-key。"
-                f"裸角色标记 {table.prefix(role)!r} 不算键名——引擎无法归属，"
-                "parse_delivery 会判它不是交付。")
-        if not notify:
-            raise Denied("--do 必须配 --notify（不通知写 'No Notify'）")
-        if not project:
-            raise Denied("--do 必须配 --project-key（gh_projects.json 的键）")
-        head = f"[{who}]-[{action}]-[{notify}]-[{project}]"
-        if cid:
-            head += f"-[{cid}]"
-        return head
-    if worker_name is not None:
-        delivery = table.delivery_prefix(role)
-        if not delivery:
-            raise Denied(
-                f"角色 {role!r} 不能用 --worker-name 拼交付前缀"
-                f"（可拼：{'/'.join(sorted(table.delivery))}）。"
-                f"{role!r} 不产交付：用 {table.brackets(role)} ＋ verdict 标记")
-        return f"[{delivery}:{_delivery_name(worker_name, table)}]"
-    if role == "worker":
-        raise Denied("worker 角色必须给 --worker-name（拼成 [WK:<任务名>]）")
-    return f"[{table.prefix(role)}]"
-
-
 # -------------------------------------------------------------------- HTTP
-def _headers(env_file: str | None, table: roles_mod.RoleConfig) -> dict:
-    return {
-        "Authorization": f"Bearer {_token(env_file)}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": table.user_agent,
-    }
-
-
-def _call(method: str, path: str, payload: dict | None = None, *,
-          dry_run: bool = False, env_file: str | None = None,
-          table: roles_mod.RoleConfig | None = None) -> dict:
-    """One API call. ``--dry-run`` prints it and sends nothing.
-
-    The printed preview carries the body's **first and last line**, not just the
-    payload's key names: the first line is the role prefix and the last one is
-    the session marker, and those two are exactly what a caller has to see
-    before sending a verdict.
-    """
-    url = f"{API}{path}"
-    if dry_run:
-        print(f"[dry-run] {method} {url}  body_keys={list((payload or {}))}")
-        body = str((payload or {}).get("body") or "")
-        lines = [line for line in body.splitlines() if line.strip()]
-        if lines:
-            print(f"  body[0]: {lines[0]}")
-            if len(lines) > 1:
-                print(f"  body[-1]: {lines[-1]}")
-        return {"dry_run": True}
-    headers = _headers(env_file, table or roles_mod.load(DEFAULT_ROLES))
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-    from .github import write_client
-    return write_client.request_or_exit(
-        url, method=method, path=path, headers=headers, payload=payload)
-
-
-def _call_raw(method: str, path: str, payload: dict | None = None, *,
-              dry_run: bool = False, env_file: str | None = None,
-              table: roles_mod.RoleConfig | None = None) -> dict:
-    """Like :func:`_call`, but an HTTP error is returned instead of raised."""
-    url = f"{API}{path}" if not str(path).startswith("http") else str(path)
-    if dry_run:
-        print(f"[dry-run] {method} {url}  body_keys={list((payload or {}))}")
-        return {"dry_run": True}
-    headers = _headers(env_file, table or roles_mod.load(DEFAULT_ROLES))
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-    from .github import write_client
-    result = write_client.request(
-        url, method=method, headers=headers, payload=payload)
-    out = result["body"] if isinstance(result["body"], dict) else {}
-    out.setdefault("_status", result["_status"])
-    if result["error"]:
-        out.setdefault("_error", result["error"])
-    return out
-
-
-def _file_get(url: str, *, env_file: str | None = None,
-              table: roles_mod.RoleConfig | None = None) -> dict:
-    full = url if str(url).startswith("http") else f"{API}{url}"
-    from .github import write_client
-    return write_client.request_or_exit(
-        full, method="GET", path=url,
-        headers=_headers(env_file, table or roles_mod.load(DEFAULT_ROLES)))
-
-
-def _rows(rows) -> list:
-    return rows if isinstance(rows, list) else []
-
-
-def _label_exists(repo: str, name: str, **kw) -> bool:
-    cached = _LABEL_CACHE.get(repo)
-    if cached is not None and name in cached:
-        return True
-    out = _call_raw("GET", f"/repos/{repo}/labels/{urllib.parse.quote(name, safe='')}", **kw)
-    if out.get("_status") == 200 and out.get("name"):
-        _LABEL_CACHE.setdefault(repo, set()).add(name)
-        return True
-    return False
-
-
-def _list_repo_labels(repo: str, **kw) -> list[dict]:
-    out: list[dict] = []
-    for page in range(1, 11):
-        data = _file_get(f"/repos/{repo}/labels?per_page=100&page={page}", **kw)
-        if not isinstance(data, list) or not data:
-            break
-        out.extend(x for x in data if isinstance(x, dict))
-        if len(data) < 100:
-            break
-    for item in out:
-        _LABEL_CACHE.setdefault(repo, set()).add(str(item.get("name")))
-    return out
-
-
-def _live_issue_numbers(repo: str, **kw) -> list[int]:
-    try:
-        rows = _call("GET", f"/repos/{repo}/issues?state=open&per_page=100", **kw)
-    except Exception:      # noqa: BLE001  printing only; never blocks the command
-        return []
-    out = []
-    for row in _rows(rows):
-        if not isinstance(row, dict) or not row.get("number") or row.get("pull_request"):
-            continue
-        names = {str((x or {}).get("name") or "") for x in (row.get("labels") or [])}
-        if HOLD_LABEL not in names:
-            out.append(int(row["number"]))
-    return sorted(out)
-
-
-def _has_qa_comment(repo: str, issue: int, **kw) -> bool:
-    """True when a QA conclusion exists, in either of the two legal shapes.
-
-    Two shapes are legal and both appear in history:
-
-    1. **Five-part header** (``session_contract.md`` §6, the current rule):
-       ``[qa-<key>]-[完工|退回]-[notify]-[project]-[cid] [QA] 结论：…``.
-       Here ``[QA]`` sits on the header line but is not the first token.
-    2. **Bare marker** (the older rule): the body starts with ``[QA]``.
-
-    Checking only shape 2 made every QA conclusion written under the current
-    contract invisible to ``close``, so a correctly reviewed issue could not be
-    closed (#129, 2026-11-25). The fix accepts the marker anywhere on the first
-    non-empty line; it still does not accept a mention buried in prose, because
-    only the first line is examined.
-    """
-    rows = _call("GET", f"/repos/{repo}/issues/{issue}/comments?per_page=100", **kw)
-    for row in _rows(rows):
-        first = ""
-        for line in str(row.get("body", "")).splitlines():
-            if line.strip():
-                first = line.lstrip()
-                break
-        if not first:
-            continue
-        if "[QA]" in first:
-            return True
-    return False
-
-
 # ------------------------------------------------------------------- ledger
 def _ledger(role: str, act: str, repo: str, issue, cfg: dict | None,
             ok: bool = True, note: str = "") -> None:
@@ -1022,6 +805,37 @@ def cmd_labels_init(args, ctx) -> int:
     return 0
 
 
+def _previous_binding(key: str, bind_role: str, cfg: dict | None) -> str:
+    """One line saying what this position held before, or that it held nothing.
+
+    Three answers, and they are not interchangeable (#166):
+
+    * the thread key is absent -- this issue was never bound;
+    * the thread key is ``null`` -- a writer left a null entry, which reads the
+      same as absent to ``bind_role`` but is a different fact on disk;
+    * the role held a session -- it is being overwritten, so say which one.
+
+    Without this, a rebind silently replaces the record the scheduler reads and
+    nobody can tell a first bind from the fourth.
+    """
+    try:
+        threads = ledger_mod.load_issue_sessions(cfg=cfg)
+    except Exception as exc:  # noqa: BLE001  a missing map is "never bound", not a failure
+        return f"  上一绑定：读不出（{type(exc).__name__}: {exc}）"
+    if key not in threads:
+        return "  上一绑定：无（该单从未绑定，本次首次）"
+    entry = threads.get(key)
+    if entry is None:
+        return "  上一绑定：无（该单在 issue_sessions.json 里是 null，本次首次）"
+    if not isinstance(entry, dict):
+        return f"  上一绑定：无（该单记录类型异常：{type(entry).__name__}）"
+    record = entry.get(bind_role)
+    if not isinstance(record, dict):
+        return f"  上一绑定：{bind_role} 无（该单绑定过其他角色）"
+    return (f"  上一绑定：{bind_role} = {str(record.get('session') or '')[:16]}…"
+            f"（{record.get('bound') or '时间未记'}；本次覆盖）")
+
+
 def cmd_bind(args, ctx) -> int:
     """Record which session works on this issue, so closing can archive it.
 
@@ -1044,6 +858,11 @@ def cmd_bind(args, ctx) -> int:
               file=sys.stderr)
         print(f"       {problem}", file=sys.stderr)
     key = f"{args.project}#{args.issue}"
+    # #166: read the old record first. ``bind_role`` overwrites the entry, so the
+    # previous binding for this role is otherwise gone -- and "was this issue
+    # ever bound" is the question the next scheduler asks when it decides
+    # reuse-or-create. Print it; the ledger keeps the audit trail.
+    previous = _previous_binding(key, args.bind_role, ctx.cfg)
     ledger_mod.bind_session(key, args.bind_role, args.session,
                             name=args.name or "", cfg=ctx.cfg)
     try:
@@ -1053,6 +872,7 @@ def cmd_bind(args, ctx) -> int:
     except ledger_mod.SessionLedgerError as exc:
         print(f"[警告] session.bound 未落盘：{exc}", file=sys.stderr)
     print(f"bound {key} {args.bind_role} = {args.session[:16]}…")
+    print(previous)
     report = ledger_mod.register_session_key(args.name, args.session, cfg=ctx.cfg)
     if report:
         print(report)
@@ -1081,8 +901,10 @@ class _Ctx:
         self.allowlist = _allowlist_path(getattr(args, "allowlist", None))
         self.projects = _load_projects(getattr(args, "projects_file", None))
         env_file = getattr(args, "env_file", None)
-        self.call = {"env_file": env_file, "table": self.roles}
-        self.fetch = {"env_file": env_file, "table": self.roles}
+        self.call = {"env_file": env_file, "table": self.roles,
+                     "default_roles": DEFAULT_ROLES}
+        self.fetch = {"env_file": env_file, "table": self.roles,
+                      "default_roles": DEFAULT_ROLES}
         for warning in self.roles.warnings():
             print(f"[警告] {warning}", file=sys.stderr)
 
@@ -1219,6 +1041,12 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("bind", help="登记本单的 QA/worker/AT/PM 会话")
     common(p)
+    # #166: the same fact under the name every other subcommand uses. ``--project``
+    # alone meant each new PM hit "unrecognized arguments: --project-key" once
+    # before finding the right spelling; the engine keys threads by the project
+    # name either way, so the two spellings cannot disagree.
+    p.add_argument("--project-key", dest="project_key", default="",
+                   help="--project 的别名（与 comment 参数名一致）")
     p.add_argument("--issue", type=int, required=True)
     p.add_argument("--bind-role", required=True, choices=["qa", "worker", "at", "pm"])
     p.add_argument("--session", required=True)
@@ -1258,6 +1086,12 @@ def main(argv=None) -> int:
     argv, _state_dir = _apply_state_dir(raw)
     ap = _parser()
     args = ap.parse_args(argv)
+    # #166: ``bind --project-key X`` is ``bind --project X``. Resolved here, once,
+    # for every subcommand that accepts the alias -- a per-command default would
+    # be a second place for the two spellings to drift.
+    alias = str(getattr(args, "project_key", "") or "").strip()
+    if alias and not getattr(args, "project", None):
+        args.project = alias
     if getattr(args, "project", None) is None and args.cmd not in {"verify", "projects"}:
         ap.error("--project 必填")
     try:
@@ -1276,6 +1110,12 @@ def main(argv=None) -> int:
         ctx = _Ctx(args)
         return args.func(args, ctx)
     except Denied as exc:
+        print(f"[拒绝] {exc}", file=sys.stderr)
+        return EXIT_DENIED
+    except issue_transport.TokenMissing as exc:
+        # Same refusal code as a policy denial: "I cannot do this" is one answer,
+        # and a credential that is not there must not become a second exit code a
+        # caller has to learn. The message names the sources, never a value.
         print(f"[拒绝] {exc}", file=sys.stderr)
         return EXIT_DENIED
     except ledger_mod.SessionLedgerError as exc:

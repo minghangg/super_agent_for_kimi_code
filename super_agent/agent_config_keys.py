@@ -47,6 +47,9 @@ ENV = {
     "charter.contract_file": "SAFKC_CHARTER_CONTRACT",
     "roles.prefixes": "SAFKC_SUPERVISOR_ALIASES",
     "dispatch.console": "SAFKC_DISPATCH_CONSOLE",
+    # #166: a deployment may point this at its own runner directory without
+    # editing the private JSON (CI, a second checkout). Path rule, not a new key.
+    "agent.session_root": "SAFKC_SESSION_ROOT",
     # ISS-100 D1: the command ``close`` uses to archive the sessions it bound.
     # Deliberately absent from ``DEFAULTS`` below: the public default lives in
     # :mod:`super_agent.config`, and a second copy there would be injected by the
@@ -72,6 +75,13 @@ DEFAULTS = {
     # here the value a deployment writes is never read, so every reader saw
     # "no legacy root" no matter what the file said.
     "legacy_state_dir": "",
+    # #166 (user ruling 2026-11-30): where long-lived sessions are created. A
+    # separate fact from the workbench root and from a project's cwd -- the three
+    # are not derived from one another, and deriving one was how a QA session
+    # once landed inside the workbench. Empty means "not configured": the caller
+    # refuses and names this key, because every guessed runner-up is a wrong
+    # directory rather than a degraded one.
+    "agent.session_root": "",
     "quota.config_file": "",
     "quota.cores_dir": "",
     "models.profiles_file": "",

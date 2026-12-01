@@ -21,6 +21,14 @@ Thresholds and their sources
 * **40 lines per function** -- Google Python Style Guide §3.18.
 * **module docstring required** -- Google Python Style Guide §3.8.2.
 
+A docstring **counts toward** ``logic_lines``, and that is deliberate (user
+ruling 2026-11-29): a docstring is content someone has to read, so it costs the
+same as code. Only *embedded documents* are exempt, and the exemption is decided
+by the AST -- a multi-line string constant that is not a docstring -- not by a
+list of blessed files. Exempting docstrings would reward moving the explanation
+out of ``#`` comments into a triple-quoted block to save a number that measures
+nothing.
+
 :func:`over_budget` decides which the exit code enforces: recorded debt
 (``size_baseline.BASELINE``) never fails for being big; a **new** file over the
 300 target does, as does a recorded file growing past the allowance.
@@ -355,7 +363,8 @@ def render(rows: list[dict], as_json: bool = False,
         return json.dumps({"files": rows, "alarm": FILE_ALARM,
                            "function_alarm": FUNC_ALARM,
                            "scope": str(root or SOURCE_DIR),
-                           "excluded": sorted(EXCLUDED)},
+                           "excluded": sorted(EXCLUDED),
+                           "python_version": sys.version.split()[0]},
                           ensure_ascii=False, indent=1)
     lines = []
     over = over_budget(rows)
@@ -363,6 +372,13 @@ def render(rows: list[dict], as_json: bool = False,
     errors = [r for r in rows if "error" in r]
     lines.append(f"扫描 {len(rows)} 个模块；单文件告警线 {FILE_ALARM} 行，"
                  f"函数告警线 {FUNC_ALARM} 行")
+    # The version is part of the answer, not decoration (#166): 3.13 (PEP 701)
+    # splits an f-string into one Constant per literal fragment, so the same
+    # source measures a different ``logic_lines`` than 3.10 does -- measured on
+    # console.py, 1160 vs 1146. A number without its interpreter cannot be
+    # compared with the previous report.
+    lines.append(f"  解释器 Python {sys.version.split()[0]}（3.13 的 f-string "
+                 f"AST 与 3.10 不同，逻辑行数会差几个）")
     lines.append(f"  范围 {root or SOURCE_DIR}；"
                  f"排除 {', '.join(sorted(EXCLUDED)) or '无'}")
     lines.append("")

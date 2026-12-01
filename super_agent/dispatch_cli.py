@@ -42,6 +42,8 @@ from urllib.parse import urlsplit
 
 from . import agent_config as agentcfg
 from . import charters
+from . import dispatch_catalog
+from . import session_root
 
 DEFAULT_PORTS = (58627, 58628)
 TOKEN_ENV = "KIMI_CODE_SERVER_TOKEN"
@@ -708,70 +710,39 @@ def config_path() -> str:
     return str(_kimi_paths().config_file())
 
 
-def _toml_load(path: str) -> dict:
-    with open(path, "rb") as fh:
-        raw = fh.read()
+# The catalog moved to :mod:`super_agent.dispatch_catalog` (#166): reading
+# ``config.toml`` and validating a provider/model/effort triple shares no state
+# with creating a session. These three names stay here as the dispatcher's own
+# entry points -- the tests patch them by module attribute, and that is also the
+# one place that can turn ``CatalogError`` into ``DispatchError`` so one failure
+# keeps one exit code.
+Catalog = dispatch_catalog.Catalog
+_toml_load = dispatch_catalog.toml_load
+
+#: The house default for a new session (user ruling 2026-10-15), named once.
+DEFAULT_PROVIDER = "codebuddy"
+DEFAULT_MODEL = "cb-deepseek-v4.1-flash"
+
+
+def load_catalog(path: str | None = None) -> Catalog:
+    """Read the model tables. Raises ``DispatchError`` on any unreadable input."""
     try:
-        import tomllib  # Python >= 3.11
-    except ModuleNotFoundError:  # pragma: no cover - 3.10 fallback
-        try:
-            import tomli as parser  # type: ignore[no-redef]
-        except ModuleNotFoundError:
-            try:
-                import toml as parser  # type: ignore[no-redef]
-            except ModuleNotFoundError as exc:
-                raise DispatchError(
-                    f"cannot parse {path}: no TOML reader available. Use Python >= 3.11, "
-                    f"`pip install tomli`, or point {CONFIG_ENV} at a JSON export."
-                ) from exc
-        try:
-            return parser.loads(raw.decode("utf-8-sig"))  # type: ignore[no-any-return]
-        except Exception as exc:  # noqa: BLE001
-            raise DispatchError(f"cannot parse {path}: {exc}") from exc
-    return tomllib.loads(raw.decode("utf-8-sig"))
+        return dispatch_catalog.load(path or config_path())
+    except dispatch_catalog.CatalogError as exc:
+        raise DispatchError(str(exc)) from None
 
 
-class Catalog:
-    """Providers and their models, as declared in the kimi-code config file."""
+def resolve_choice(args, parser, catalog: Catalog) -> tuple[str, str, str]:
+    """``--provider/--model/--effort`` -> one validated triple.
 
-    def __init__(self, providers: dict[str, list[str]], models: dict[str, dict]) -> None:
-        self.providers = providers  # provider name -> [model alias, ...]
-        self.models = models  # alias -> {provider, support_efforts, default_effort}
-
-    @property
-    def aliases(self) -> list[str]:
-        return sorted(self.models)
-
-    def provider_of(self, alias: str) -> str:
-        return self.models.get(alias, {}).get("provider", "")
-
-    def efforts_of(self, alias: str) -> list[str]:
-        return self.models.get(alias, {}).get("support_efforts", [])
-
-    def default_effort_of(self, alias: str) -> str:
-        return self.models.get(alias, {}).get("default_effort", "")
-
-    def render(self) -> str:
-        lines: list[str] = []
-        for name in sorted(self.providers):
-            lines.append(f"  {name}")
-            for alias in self.providers[name]:
-                efforts = self.efforts_of(alias)
-                if efforts:
-                    shown = " / ".join(efforts)
-                    default = self.default_effort_of(alias)
-                    if default:
-                        shown += f"   (default: {default})"
-                    lines.append(f"    --model {alias}    --effort {shown}")
-                else:
-                    lines.append(
-                        f"    --model {alias}    (no support_efforts declared: "
-                        "no thinking effort can be requested)"
-                    )
-            lines.append("")
-        if lines:
-            lines.pop()
-        return "\n".join(lines)
+    Defaults and the refusal rules live in :mod:`super_agent.dispatch_catalog`;
+    what stays here is the exception translation, because ``DispatchError`` is
+    this dispatcher's contract with its caller.
+    """
+    try:
+        return dispatch_catalog.resolve(args.provider, args.model, args.effort, catalog)
+    except dispatch_catalog.CatalogError as exc:
+        raise DispatchError(str(exc)) from None
 
 
 def _ctx_gate(sid: str, *, force: bool = False, operator: str = "") -> int:
@@ -799,118 +770,6 @@ def _ctx_gate(sid: str, *, force: bool = False, operator: str = "") -> int:
     if err:
         print(err, file=sys.stderr)
     return r.returncode
-
-
-def load_catalog(path: str | None = None) -> Catalog:
-    path = path or config_path()
-    if not os.path.isfile(path):
-        raise DispatchError(
-            f"config file not found: {path}. Set {CONFIG_ENV} to point at another one."
-        )
-    doc = _toml_load(path)
-    raw_providers = doc.get("providers") or {}
-    raw_models = doc.get("models") or {}
-    models: dict[str, dict] = {}
-    for alias, entry in raw_models.items():
-        if not isinstance(entry, dict):
-            continue
-        models[alias] = {
-            "provider": str(entry.get("provider") or alias.split("/")[0]),
-            "support_efforts": [str(e) for e in (entry.get("support_efforts") or [])],
-            "default_effort": str(entry.get("default_effort") or ""),
-        }
-    providers: dict[str, list[str]] = {name: [] for name in raw_providers}
-    for alias in sorted(models):
-        entry = models[alias]
-        provider = entry["provider"]
-        # Prefix-only aliases (e.g. `codebuddy/deepseek-v4.1-flash`, whose
-        # provider is `cdy2Api`) are filed under their declared provider, which
-        # is also the only provider field the server actually persists.
-        providers.setdefault(provider, []).append(alias)
-    return Catalog(providers, models)
-
-
-def catalog_choices(catalog: Catalog) -> str:
-    return (
-        f"providers ({len(catalog.providers)}):\n  "
-        + "\n  ".join(sorted(catalog.providers))
-        + f"\n\nprovider -> models ({len(catalog.models)}):\n"
-        + catalog.render()
-    )
-
-
-def provider_error(catalog: Catalog, provider: str) -> DispatchError:
-    known = sorted(catalog.providers)
-    near = [p for p in known if p.lower() == provider.lower()]
-    hint = f" Did you mean `{near[0]}` (case matters)?" if near else ""
-    return DispatchError(
-        f"unknown --provider `{provider}`.{hint}\n\n{catalog_choices(catalog)}"
-    )
-
-
-def model_error(catalog: Catalog, provider: str, model: str) -> DispatchError:
-    tail = f"/{model}"
-    near = [a for a in catalog.aliases if a.lower() == model.lower()]
-    near += [a for a in catalog.aliases if a.lower().endswith(tail.lower()) and a not in near]
-    hint = f" Did you mean `{near[0]}`?" if near else ""
-    return DispatchError(
-        f"unknown --model `{model}` for provider `{provider}`.{hint}\n\n"
-        f"models declared for `{provider}`:\n  "
-        + "\n  ".join(catalog.providers.get(provider) or ["(none declared)"])
-        + f"\n\nall choices:\n{catalog_choices(catalog)}"
-    )
-
-
-def effort_error(catalog: Catalog, model: str, effort: str) -> DispatchError:
-    efforts = catalog.efforts_of(model)
-    if not efforts:
-        detail = (
-            f"model `{model}` declares no support_efforts in the config, so no thinking "
-            "effort can be requested for it. Pick a model that declares some."
-        )
-    else:
-        detail = (
-            f"`{effort}` is not in `{model}`'s support_efforts.\n  --effort "
-            + " / ".join(efforts)
-            + (f"   (default: {catalog.default_effort_of(model)})" if catalog.default_effort_of(model) else "")
-        )
-    return DispatchError(f"unsupported --effort.{chr(10)}  {detail}")
-
-
-def resolve_choice(
-    args: argparse.Namespace, parser: argparse.ArgumentParser, catalog: Catalog
-) -> tuple[str, str, str]:
-    """Resolve --provider / --model / --effort against the config catalog.
-
-    House default (user ruling 2026-10-15): provider `codebuddy`, model
-    `cb-deepseek-v4.1-flash`, effort = that model's declared default_effort. Any
-    of the three can be overridden on the command line; the resolved triple is
-    always printed, so the caller can see which model actually ran.
-
-    A `--model` that does not exist, or that belongs to another provider, still
-    fails loudly and prints the choices — a wrong pair must never run silently on
-    whichever provider the alias happens to map to.
-    """
-    provider, model, effort = args.provider, args.model, args.effort
-    if not provider:
-        provider = "codebuddy"
-    if not model:
-        model = "cb-deepseek-v4.1-flash"
-    if provider not in catalog.providers:
-        raise provider_error(catalog, provider)
-    if model not in catalog.models:
-        raise model_error(catalog, provider, model)
-    if catalog.provider_of(model) != provider:
-        raise DispatchError(
-            f"--model `{model}` belongs to provider `{catalog.provider_of(model)}`, "
-            f"not `{provider}`.\n\nmodels declared for `{provider}`:\n  "
-            + "\n  ".join(catalog.providers.get(provider) or ["(none declared)"])
-        )
-    if not effort:
-        effort = catalog.default_effort_of(model)
-    if effort not in catalog.efforts_of(model):
-        raise effort_error(catalog, model, effort)
-    return provider, model, effort
 
 
 def apply_profile(base: str, token: str, sid: str, agent_config: dict) -> dict:
@@ -1242,7 +1101,11 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--task", required=False, default="", help="the task text to send")
-    parser.add_argument("--cwd", default=os.getcwd(), help="workspace dir for the session")
+    parser.add_argument(
+        "--cwd", default="",
+        help=("workspace dir for the session. ``session`` 取配置项 "
+              "``agent.session_root``（长命会话创建目录，与工作台根不是一回事）；"
+              "不给则用当前目录"))
     parser.add_argument(
         "--state-dir", default=agentcfg.state_dir(),
         help=("运行态根目录（事件流/台账）。缺省取 paths.state_dir（agent.json），"
@@ -1382,7 +1245,14 @@ def main(argv: list[str] | None = None) -> int:
 
     token = read_token()
     base = discover_base(token, args.port)
-    cwd = os.path.abspath(args.cwd)
+    # #166: ``--cwd session`` reads ``agent.session_root``. The keyword is
+    # resolved, not the path guessed: an undeclared root is a refusal naming the
+    # key, because every plausible runner-up (parent, workbench, cwd) is a
+    # directory this session would then write into for its whole life.
+    try:
+        cwd = os.path.abspath(session_root.resolve(args.cwd) or os.getcwd())
+    except session_root.SessionRootMissing as exc:
+        raise DispatchError(str(exc)) from None
 
     if args.session:
         sid = args.session

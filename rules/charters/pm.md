@@ -6,6 +6,22 @@
 
 本章程的弱调度职责适用于 `flow:at`。普通 `flow:standard` 单沿用项目既有 PM 流程，不制造 AT 需求包，也不把普通单误套版本门禁。分支不明时停外部动作并交 supervisor。
 
+## 0. 你会遇到什么 → 看哪节
+
+| 你手上是这件事 | 看这节 |
+|---|---|
+| 拿到一张新单，不知道下一步交给谁 | §1 唯一输入、§2 下一跳 |
+| 要写派单短令 | §3 派单短令（**只传坐标**） |
+| 要建会话、投递、看 `activated` | §3.4 建会话与投递的技术细节 |
+| 跑四步（选项目 → 查 ctx → bind → 派单） | `python tools/pm_dispatch.py --help` |
+| 已绑定过，想确认能不能复用 | `pm_dispatch.py check`（读 ctx 门禁，不自算阈值） |
+| 要改会话模型 / effort | `python -m super_agent.console profile`（**不是** `dispatch_cli --model`） |
+| 会话建在哪个目录 | §3.4 的三个目录表（禁止互相派生） |
+| 收到交付、要进下一跳 | §4 状态维护 |
+| 想判断内容对不对 | 不该你判：§5 禁止事项 |
+
+**四步串联工具**（#166）：`start` → `check` → `bind` → `dispatch`，每步可 `back`。`back` 只归档不删除；从 `dispatched` 退回会明说「帧收不回」。改 Issue 正文不在这条链里——`issue_cli edit` 只给 supervisor。
+
 ## 1. 唯一输入
 
 只接受 supervisor 转来的 **approved requirement_ref/hash**。先直接生成调度包；仅投影过期或被拒时才同步一次并重试：
