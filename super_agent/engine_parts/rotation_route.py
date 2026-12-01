@@ -144,8 +144,16 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
         note("self", requested=named)
         return "tracked"
 
-    target_role = sessionkeys.exact_role(named) or "supervisor"
-    origin_role = sessionkeys.exact_role(who) or "worker"
+    # The roles are read from the keys, never guessed. Round 1 fell back to
+    # ``"supervisor"`` for a recipient key whose prefix it could not read, which
+    # would record a frame as SR → X and hide the ``qa_to_worker`` gate behind a
+    # name the engine never verified (QA cid 7316251721 另记). An unreadable
+    # prefix keeps ``""`` - "cannot tell" - and the frame still goes out, because
+    # a missing role label must not cost a rotation its notification.
+    target_role = sessionkeys.exact_role(named)
+    origin_role = sessionkeys.exact_role(who)
+    if not target_role:
+        note("unnamed_role", requested=named, sid=sid)
     text = _text(issue, cid, kind, who)
     payload = {"thread": thread, "issue": int(issue), "review_comment_id": cid,
                "kind": kind, "signal": kind, "sid": sid, "at": _now(),

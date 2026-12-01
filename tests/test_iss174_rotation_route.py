@@ -219,6 +219,26 @@ class TheFrame(unittest.TestCase):
         self.assertEqual(self.live.sent[0][1]["sid"],
                          "session_supervisor_live")
 
+    def test_an_unreadable_recipient_prefix_is_not_called_the_supervisor(self):
+        # QA cid 7316251721 另记: a fallback of ``"supervisor"`` would label a
+        # frame with a role the engine never verified. The frame still goes out -
+        # a missing label must not cost a rotation its notification.
+        sessions = json.loads((self.root / "sessions.json").read_text(
+            encoding="utf-8"))
+        sessions["watch-abc12345"] = {"id": "session_watch"}
+        (self.root / "sessions.json").write_text(json.dumps(sessions),
+                                                 encoding="utf-8")
+        self._wake(title(SCOUT, "交接完成", notify="watch-abc12345"),
+                   cid=7309741893)
+        self.assertEqual(self.live.sent[0][1]["sid"], "session_watch")
+        states = [json.loads(row).get("state") for row in
+                  self.live.engine.store.events_path.read_text(
+                      encoding="utf-8").splitlines()
+                  if row.strip() and json.loads(row).get(
+                      "type") == "route.rotation_frame"]
+        self.assertIn("unnamed_role", states)
+        self.assertIn("dispatched", states)
+
     def test_the_same_comment_is_sent_at_most_once(self):
         self._wake(title(SCOUT, "交接完成"), cid=7309741874)
         self._wake(title(SCOUT, "交接完成"), cid=7309741874)
