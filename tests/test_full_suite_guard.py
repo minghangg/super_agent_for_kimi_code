@@ -27,6 +27,7 @@ def isolated_lock(monkeypatch):
 # -- role gate -------------------------------------------------------------
 
 @pytest.mark.parametrize("key", ["", "qa-lwa-ISS-1-abcdef01",
+                                 "wk-ISS-129-session-broker-aa7001f8",
                                  "supervisor-3a1bf73b", "scout-20261120-3693b26c",
                                  "steward", "auditor", "reviewer"])
 def test_allowed_roles(key):
@@ -36,17 +37,23 @@ def test_allowed_roles(key):
 # Split literals so the private project name never appears whole in the file.
 _PM_KEY = "pm-" + "lai" + "ke_work_with_agent-20261125-a7f3c9d1"
 
-@pytest.mark.parametrize("key", ["wk-ISS-129-session-broker-aa7001f8", _PM_KEY])
+@pytest.mark.parametrize("key", [_PM_KEY])
 def test_denied_roles(key):
     assert g._role_allowed(key) is False
 
 
-def test_worker_is_refused_with_actionable_message():
+def test_pm_is_refused_with_actionable_message():
     with pytest.raises(g.FullSuiteRefused) as exc:
-        g.check_role("wk-ISS-129-session-broker-aa7001f8")
+        g.check_role(_PM_KEY)
     text = str(exc.value)
-    assert "worker runs L0/L1 only" in text
-    assert "QA phase 3" in text
+    assert "PM never runs the full suite" in text
+    assert "Worker runs it before delivery" in text
+
+
+def test_worker_is_allowed_since_2026_12_01():
+    """Policy flip: worker must run the full suite before delivery."""
+    g.check_role("wk-ISS-129-session-broker-aa7001f8")
+    g.check_role("wk-probe")
 
 
 def test_pm_is_refused():
@@ -92,7 +99,7 @@ def test_lock_is_released_when_the_run_raises(isolated_lock):
 # -- escape hatch ----------------------------------------------------------
 
 def test_skip_env_bypasses_everything(monkeypatch, isolated_lock):
-    monkeypatch.setenv(g.ENV_SESSION_KEY, "wk-probe")
+    monkeypatch.setenv(g.ENV_SESSION_KEY, _PM_KEY)
     monkeypatch.setenv(g.ENV_SKIP, "1")
     run = g.guard()
     with run:
@@ -100,7 +107,7 @@ def test_skip_env_bypasses_everything(monkeypatch, isolated_lock):
 
 
 def test_guard_checks_role_before_taking_the_lock(monkeypatch, isolated_lock):
-    monkeypatch.setenv(g.ENV_SESSION_KEY, "wk-probe")
+    monkeypatch.setenv(g.ENV_SESSION_KEY, _PM_KEY)
     with pytest.raises(g.FullSuiteRefused):
         g.guard()
     assert not isolated_lock.exists()

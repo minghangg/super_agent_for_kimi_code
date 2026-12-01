@@ -3,9 +3,11 @@
 Why this exists (2026-11-25): a worker ran ``pytest tests/`` on the strength of
 one stale line in a guide, while a scout was already running the same suite.
 Five pytest processes competed for the same temp directories and runtime files;
-none of them finished. The rule "worker runs L0/L1, full suite belongs to QA and
-the supervisor" existed in the charters, but nothing executed it, so nothing
-stopped the duplicate.
+none of them finished. The rule "only QA and the supervisor run the full suite"
+existed in the charters, but nothing executed it, so nothing stopped the
+duplicate. Policy flipped 2026-12-01 (user order): the worker must run the full
+suite before delivery and QA starts it on pickup, so ``wk-`` keys are allowed;
+only ``pm-`` keys are refused. The single-runner lock is unchanged.
 
 Two checks, both cheap and both fail loud:
 
@@ -30,14 +32,15 @@ from pathlib import Path
 
 from .session_map_store import FileLock
 
-#: Roles that may start the full suite. Mirrors ``rules/charters/worker.md`` §3
-#: (worker: L0/L1 only) and ``rules/charters/qa.md`` §3 (full run: phase 3).
-ALLOWED_PREFIXES = ("qa-", "supervisor-", "steward", "auditor",
+#: Roles that may start the full suite. Mirrors ``rules/charters/worker.md``
+#: (worker: full run required before delivery, user 2026-12-01) and
+#: ``rules/charters/qa.md`` §3 (QA starts it in the background on pickup).
+ALLOWED_PREFIXES = ("wk-", "qa-", "supervisor-", "steward", "auditor",
                     "reviewer", "scout", "planner", "analyst")
 
-#: Roles that may never start it. Kept explicit so a new ``wk-``-like prefix
+#: Roles that may never start it. Kept explicit so a new ``pm-``-like prefix
 #: does not silently fall through the allow list.
-DENIED_PREFIXES = ("wk-", "pm-")
+DENIED_PREFIXES = ("pm-",)
 
 #: How long to wait for a competing full run before refusing, in seconds.
 DEFAULT_WAIT_S = 0.0
@@ -89,10 +92,10 @@ def check_role(key: str | None = None) -> None:
         return
     raise FullSuiteRefused(
         "full suite refused: session key %r may not run it.\n"
-        "  worker runs L0/L1 only (rules/charters/worker.md §3).\n"
-        "  Full suite belongs to QA phase 3 and to the supervisor before a "
-        "release (rules/charters/qa.md §3).\n"
-        "  Run the targeted group instead, or ask the PM to dispatch QA."
+        "  PM never runs the full suite (rules/charters/qa.md §3).\n"
+        "  Worker runs it before delivery, QA starts it on pickup "
+        "(user 2026-12-01).\n"
+        "  Run the targeted group instead."
         % key)
 
 
