@@ -30,6 +30,12 @@ def supervisor_signal_text(issue, cid, kind: str, who: str = "") -> str:
     ``who`` is the supervisor's own key when it is readable. It is *not* the
     recipient - the frame goes **to** the PM - it is what tells a PM which
     supervisor sent it back.
+
+    The caller must pass the key the author **proved** (``verified_sender``'s
+    answer, ``supervisor_signal``), never the title's ``who`` segment: the title
+    is text anyone can type, so signing with it labels the frame with a name its
+    author chose rather than the one they were verified under (round 5, QA cid
+    7297123307).
     """
     word = {"supervisor_reject": "退回", "supervisor_close": "收口"}.get(
         str(kind or ""), str(kind or ""))

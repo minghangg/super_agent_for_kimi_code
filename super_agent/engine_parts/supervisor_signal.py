@@ -76,6 +76,24 @@ def signal(env: dict) -> str:
     return kind if kind in SIGNAL_TYPES else ""
 
 
+def verified_sender(engine, comment: dict) -> str:
+    """The key this comment **proved** it wrote under, or ``""`` when it proved nothing.
+
+    Round 5 (QA cid 7297123307). This answers one question twice on purpose:
+    *may this wake the PM* and *who signs the frame*. Round 4 answered the first
+    from ``comment["session_key"]`` and the second from the title's ``who``, so a
+    frame could be signed with a name its author typed - a session that does not
+    exist, or a different supervisor. A title is text; only the token is a claim.
+
+    Returning the key rather than ``True`` is the fix: the caller cannot sign a
+    frame with anything but the name that passed :func:`_authored_by`.
+    """
+    claimed = str(comment.get("session_key") or "").strip()
+    if not claimed:
+        return ""
+    return claimed if _authored_by(engine, claimed) else ""
+
+
 def sender_verified(engine, comment: dict) -> bool:
     """Is the **author** the supervisor session, judged the way 告警 is?
 
@@ -100,10 +118,7 @@ def sender_verified(engine, comment: dict) -> bool:
     forgery surface: ``[supervisor-…]-[退回]-…`` typed by a worker would certify
     itself. No key claimed ⇒ not verified.
     """
-    claimed = str(comment.get("session_key") or "").strip()
-    if not claimed:
-        return False
-    return _authored_by(engine, claimed)
+    return bool(verified_sender(engine, comment))
 
 
 def _authored_by(engine, claimed: str) -> bool:
@@ -198,7 +213,9 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
     1. **type** - only ``supervisor_reject``/``supervisor_close`` ask for a wake;
     2. **author** (:func:`sender_verified`) - the comment must name a session
        that resolves to the supervisor's sid. A title is text anyone can type,
-       so the title is never read for identity;
+       so the title is never read for identity **nor for the signature**: the
+       frame is signed with :func:`verified_sender`'s answer, the one name that
+       passed the gate (round 5, QA cid 7297123307);
     3. **recipient** (:func:`scoped_recipient`) - a named key must be one of
        *this thread's* PM keys, or the message is **refused**, not redirected;
        an unnamed message goes to the thread's PM, and nobody at all is a
@@ -218,7 +235,8 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
     if engine.store.action_attempted(action_id(key, "bus_inject", str(cid))) > 0:
         return "tracked"
 
-    if not sender_verified(engine, comment):
+    sender = verified_sender(engine, comment)
+    if not sender:
         # 边界 1. The whitelist already answered "not attributable"
         # (``from_role=''``); the envelope must not carry a supervisor type on
         # a voice nobody can attribute. This is the same refusal
@@ -257,7 +275,7 @@ def wake(engine, index: dict, thread: str, issue: int, comment: dict,
             "thread": thread, "comment_id": cid, "kind": kind,
             "detail": "the resolved recipient is the supervisor itself"})
         return "tracked"
-    text = _signal_text(issue, cid, kind, str(five.get("who") or ""))
+    text = _signal_text(issue, cid, kind, sender)
     if not sid:
         _undeliverable(engine, index, thread, cid,
                        f"主管{kind}没有可投递的 PM：{detail}")
@@ -352,4 +370,5 @@ def record_mismatch(engine, env: dict, thread: str, comment: dict,
 
 
 __all__ = ["is_supervisor_sid", "log_path", "named_sid", "record_mismatch",
-           "scoped_recipient", "sender_verified", "signal", "wake"]
+           "scoped_recipient", "sender_verified", "signal", "verified_sender",
+           "wake"]
