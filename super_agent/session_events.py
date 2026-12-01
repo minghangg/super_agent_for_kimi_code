@@ -53,6 +53,7 @@ RESTORED = "session.restored"
 PROFILE_CHANGED = "session.profile_changed"
 BOUND = "session.bound"
 
+LOG_ROTATED = "event.log.rotated"   # #160 轮转标记：记账，不是生命周期事件
 KNOWN_TYPES = (CREATED, KEY_CHANGED, ROTATED, ARCHIVED, RESTORED,
                PROFILE_CHANGED, BOUND)
 
@@ -145,7 +146,7 @@ def _read_jsonl(path: Path) -> list[dict]:
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(rec, dict):
+                if isinstance(rec, dict) and rec.get("type") != LOG_ROTATED:
                     rows.append(rec)
     except UnicodeDecodeError as exc:
         # Decoding happens while the file is iterated, so the failure surfaces

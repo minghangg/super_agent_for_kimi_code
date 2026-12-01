@@ -43,17 +43,18 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config as config_mod
-from . import log_rotate, session_events
-from .session_ledger import FULL_SID_RE, SID_SHAPE_HINT, sid_problem
+from . import log_rotate, session_events, session_ledger
+from .session_ledger import FULL_SID_RE, sid_problem  # noqa: F401  console.py 用 EV.sid_problem
 
 ENV_STATE_DIR = "SESS_EVENTS_STATE_DIR"
 EVENTS_NAME = "events.jsonl"
-MAX_EVENT_LINES = 10_000
+#: Unchanged value means "no caller override": :func:`event_line_limit` then asks
+#: the configuration. Kept as a public attribute because a test narrows it.
+MAX_EVENT_LINES = log_rotate.DEFAULT_EVENT_MAX_LINES
 LOCK_TIMEOUT_S = 15.0
 
 # ISS-74 B：**完整 sid 形态的唯一一份正则**在 `session_ledger.FULL_SID_RE`。
@@ -146,59 +147,22 @@ def apply_state_dir(argv, env: str = ENV_STATE_DIR) -> list:
 
 
 # ------------------------------------------------------------------ 文件锁
-class _FileLock:
+class _FileLock(session_ledger._FileLock):
     """跨进程互斥（Windows `msvcrt`／POSIX `flock`，都不阻塞在别人手里）。
 
     `读末号 → 写一行` 必须整段在锁内，否则两个并发入口会拿到同一个 seq。
+
+    实现只有一份：`session_ledger._FileLock`。三份同形副本（本模块、
+    `session_ledger`、`ledger_lock`）各自演进过超时措辞，而锁语义稍有差异就会
+    出现「一个入口有锁、另一个没有」。这里只把超时异常换成 `TimeoutError`——
+    本模块的调用方一直在捕它。
     """
 
-    def __init__(self, path: Path, timeout: float = LOCK_TIMEOUT_S):
-        self.path = Path(path)
-        self.timeout = timeout
-        self._fh = None
-
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(self.path, "a+b")
-        if fh.tell() == 0 and os.path.getsize(self.path) == 0:
-            fh.write(b"0")
-            fh.flush()
-        deadline = time.time() + self.timeout
-        while True:
-            try:
-                fh.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.time() >= deadline:
-                    fh.close()
-                    raise TimeoutError(f"events lock busy > {self.timeout}s: {self.path}")
-                time.sleep(0.01)
-        self._fh = fh
-        return self
-
-    def __exit__(self, *_exc):
-        fh, self._fh = self._fh, None
-        if fh is None:
-            return False
         try:
-            fh.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
-        finally:
-            fh.close()
-        return False
+            return super().__enter__()
+        except session_ledger.SessionLedgerError as exc:
+            raise TimeoutError(str(exc)) from None
 
 
 # ------------------------------------------------------------------ 读
@@ -256,6 +220,24 @@ def _count_lines(path: Path) -> int:
         return 0
 
 
+def event_line_limit(state_dir=None, cfg: dict | None = None) -> int:
+    """The row bound for this stream, from the one owner (#160 QA P0-1).
+
+    Both writers of ``events.jsonl`` ask this, so a configured bound applies to
+    ``dispatch_cli``'s create/restore as well as to the ledger CLI. This
+    module's ``MAX_EVENT_LINES`` still wins when a caller narrowed it, which is
+    why it travels as an explicit override rather than as a module constant the
+    owner would have to re-read.
+
+    ``cfg`` is the configuration the caller already resolved. Passing it is what
+    makes the bound reach this entry point at all: ``_cfg(state_dir)`` reads the
+    deployed configuration, and a caller holding a different one (a test root, an
+    isolated replay) would otherwise silently rotate at the built-in default.
+    """
+    resolved = cfg if cfg is not None else _cfg(state_dir)
+    return log_rotate.event_line_limit(resolved, override=MAX_EVENT_LINES)
+
+
 def _rotate(base: Path) -> None:
     """Hand off to :mod:`super_agent.log_rotate` so the discarded range is recorded.
 
@@ -306,15 +288,17 @@ def validate(event_type: str, fields: dict) -> dict:
 
 
 # ------------------------------------------------------------------ 写
-def emit(event_type: str, *, root=None, **fields) -> dict:
+def emit(event_type: str, *, root=None, cfg: dict | None = None, **fields) -> dict:
     """校验 → 分配 seq → 追加 → 返回落盘记录。
 
     `root` 是控制参数（等价命令行 `--state-dir`），不是 payload 字段。
+    `cfg` 也是控制参数：调用方已解析好的配置。传它就等于声明「这次写入按这份
+    配置的 `logs.events_max_lines` 轮转」；不传才回落到部署配置（#160 QA P0-1）。
     """
     payload = validate(event_type, dict(fields))
     path = events_path(root)
     with _FileLock(lock_path(root)):
-        if _count_lines(path) >= MAX_EVENT_LINES:
+        if _count_lines(path) >= event_line_limit(root, cfg):
             _rotate(path)
         record = {"seq": last_seq(root) + 1, "type": event_type}
         record.update(payload)

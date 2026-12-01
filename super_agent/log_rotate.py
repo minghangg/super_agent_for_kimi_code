@@ -232,6 +232,31 @@ def bounds(path: Path) -> tuple[int, int, str]:
     return 1, count, "index"
 
 
+def event_line_limit(cfg: dict | None = None, *, override: int | None = None) -> int:
+    """The row bound for ``events.jsonl`` — **one owner** (#160 QA P0-1).
+
+    Two writers append to that file (``session_ledger.emit`` and
+    ``sess_events.emit``), so the bound has to be one answer. Two
+    implementations meant a deployment that configured 100 still got 10 000
+    whenever a create/restore went through ``dispatch_cli``.
+
+    Precedence, first match wins:
+
+    1. ``override`` when a caller passed one that differs from the built-in
+       default (``sess_events.MAX_EVENT_LINES`` is a published seam a test
+       narrows to 2, and ``session_ledger`` has the same attribute);
+    2. ``logs.events_max_lines``, then ``store.max_event_lines``, then the
+       built-in default (:func:`limits`).
+
+    A constant equal to the default counts as "untouched", not as "configured
+    to 10 000": otherwise the shipped default would permanently outrank the
+    configuration, which is exactly the bug this repairs.
+    """
+    if override is not None and int(override) != DEFAULT_EVENT_MAX_LINES:
+        return int(override)
+    return limits(cfg)["events_max_lines"]
+
+
 # -------------------------------------------------------------------- rotation
 def rotate(path, *, marker: bool = True) -> dict:
     """Move ``path`` to ``.1``, ``.1`` to ``.2``, drop ``.2``, seed the marker.

@@ -304,7 +304,7 @@ def emit(event_type: str, *, cfg: dict | None = None, **fields) -> dict:
         if value is not None:
             payload[key] = value
     path = events_path(cfg)
-    limit = log_rotate.limits(cfg)["events_max_lines"]
+    limit = log_rotate.event_line_limit(cfg, override=MAX_EVENT_LINES)
     with _FileLock(path.with_name(LOCK_NAME)):
         # UTC, not the machine's zone (#144): a bare ``dt.datetime.now()
         # .astimezone()`` stamps the host offset, and this stream is read

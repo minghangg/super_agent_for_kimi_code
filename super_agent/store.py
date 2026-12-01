@@ -224,10 +224,6 @@ class Store:
         self.pid_path = self.root / "engine.pid"
         check_migration(self.root, accept_empty_index=accept_empty_index)
         self.root.mkdir(parents=True, exist_ok=True)
-        self._lines = {
-            self.events_path: log_rotate.data_rows(self.events_path),
-            self.outbox_path: log_rotate.data_rows(self.outbox_path),
-        }
         # Set by ``load_index`` when the file exists but cannot be trusted. Every
         # write-back path checks it through ``save_index``, so the unreadable
         # file is never replaced by the empty skeleton the reader fell back to.
@@ -386,11 +382,10 @@ class Store:
         """Two-segment move; the fresh segment records the range it dropped (#160).
 
         Shared with the session stream (:mod:`super_agent.log_rotate`) so the two
-        cannot drift. The marker is bookkeeping, not data, so the row counter
-        restarts at 0 and the new segment holds a full ``limit`` again.
+        cannot drift. No counter is reset here: the row count is read from the
+        file on every append, so there is nothing in memory to keep in step.
         """
         log_rotate.rotate(path)
-        self._lines[path] = 0
 
     def log_event(self, event: dict) -> None:
         self._append_bounded(self.events_path, event, self.max_event_lines)
@@ -609,11 +604,16 @@ class Store:
         return out
 
     def _append_bounded(self, path: Path, record: dict, limit: int) -> None:
-        if self._lines.get(path, 0) >= limit:
+        """Append one row, rotating first when the file is at its bound.
+
+        The count comes from the file, not from a memory counter (#160 QA P0-1):
+        ``session_ledger.emit`` writes the same ``events.jsonl``, and a counter
+        only this process increments read 5 against 1 on disk.
+        """
+        if log_rotate.data_rows(path) >= limit:
             self._rotate(path)
         with open(path, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
-        self._lines[path] = self._lines.get(path, 0) + 1
 
     # ----------------------------------------------------------------- cursor
     def cursor_problem(self) -> str:

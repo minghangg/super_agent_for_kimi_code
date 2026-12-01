@@ -26,7 +26,6 @@ never invents a field, and never drops one it did not parse.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from .workbench_result import result
 
@@ -42,41 +41,20 @@ ERROR_CAP = 20
 
 
 def read_rows(path) -> tuple[list[dict], list[dict], int]:
-    """``(rows, problems, blank)`` for one JSONL file, line by line in bytes.
+    """``(rows, problems, blank)`` for the whole ledger family.
 
-    Decoding per line rather than per file is the whole point: one bad byte run
-    must not make the other 4000 rows unreadable. A line that is not an object is
-    a problem like any other — a JSON array in this file is not a ledger row.
+    The path is the **live** file and the read covers ``ledger-YYYY-MM.jsonl``
+    beside it (#160 QA P0-3): a reader that saw only the live file would say the
+    history starts this month, and for **import** that is destructive — a row
+    already in an archive would look new and be appended a second time.
+
+    The scan itself lives in :func:`super_agent.ledger_read.read_family`, so
+    every reader of this file (export, import duplicate check, search, the audit
+    page, the config view) agrees about what the ledger holds.
     """
-    target = Path(path)
-    try:
-        raw = target.read_bytes()
-    except OSError as exc:
-        raise OSError(f"读不出 {target}：{type(exc).__name__}: {exc}") from None
-    rows: list[dict] = []
-    problems: list[dict] = []
-    blank = 0
-    for number, chunk in enumerate(raw.split(b"\n"), start=1):
-        if not chunk.strip():
-            blank += 1
-            continue
-        try:
-            text = chunk.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            problems.append({"line": number, "reason": f"decode: {exc.reason}",
-                             "offset": exc.start})
-            continue
-        try:
-            row = json.loads(text)
-        except ValueError as exc:
-            problems.append({"line": number, "reason": f"json: {exc}"})
-            continue
-        if not isinstance(row, dict):
-            problems.append({"line": number,
-                             "reason": f"shape: 顶层是 {type(row).__name__}"})
-            continue
-        rows.append(row)
-    return rows, problems, blank
+    from . import ledger_read
+
+    return ledger_read.read_family(path)
 
 
 def export(path, *, repo: str = "", since: str = "", until: str = "") -> dict:
@@ -129,7 +107,14 @@ def import_rows(path, text: str, *, repo: str, known: set[str]) -> dict:
                       errors=[f"导入文件有 {len(problems)} 行不可解析："
                               + "；".join(f"第 {p['line']} 行 {p['reason']}"
                                           for p in problems[:ERROR_CAP])])
-    existing, _problems, _blank = _safe_rows(path)
+    try:
+        existing, _problems, _blank = read_rows(path)
+    except OSError as exc:
+        # Importing on top of a history we could not read would append rows whose
+        # duplicates are unknown — the one way an append-only file gains a
+        # duplicate. Refused, not treated as "no existing rows".
+        return result("ledger_import", ok=False, code="ledger_unreadable",
+                      errors=[str(exc)])
     seen = {_key(row) for row in existing}
     kept: list[dict] = []
     duplicates = 0
@@ -185,19 +170,6 @@ def read_rows_text(text: str) -> tuple[list[dict], list[dict], int]:
             continue
         rows.append(row)
     return rows, problems, blank
-
-
-def _safe_rows(path) -> tuple[list[dict], list[dict], int]:
-    """Rows or nothing: a ledger that cannot be read means **no** import.
-
-    Importing on top of a file we could not read would append to a history whose
-    duplicate set is unknown, which is the one way an append-only file gets a
-    duplicate.
-    """
-    try:
-        return read_rows(path)
-    except OSError:
-        return [], [], 0
 
 
 def _key(row: dict) -> str:

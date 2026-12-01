@@ -28,6 +28,7 @@ Run: ``python -m pytest tests/test_iss160_rotation.py -q``
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -348,6 +349,245 @@ class TestReadersSeeEveryPart(Bench):
             hot, offset = liveness._liveness_hot_signals(bindings, 999_999)
         self.assertEqual(offset, live.stat().st_size)
         self.assertTrue(hot)
+
+
+# ------------------------------------------------- QA 7298626800 round-2 fixes
+class TestBothEventWritersShareTheBound(Bench):
+    """QA P0-1: two writers, one bound.
+
+    ``session_ledger.emit`` and ``sess_events.emit`` append to the same
+    ``events.jsonl``. Before this, only the first read the configuration, so a
+    deployment that set 10 still got 10 000 whenever ``dispatch_cli`` recorded a
+    create or a restore.
+    """
+
+    CFG = {"logs": {"events_max_lines": 10}}
+
+    def test_sess_events_honours_the_configured_bound(self):
+        from super_agent import sess_events
+
+        for index in range(25):
+            sess_events.emit("session.created", root=str(self.root),
+                             cfg=self.CFG, sid=f"session_c{index}")
+        live = self.root / "events.jsonl"
+        self.assertTrue((self.root / "events.jsonl.1").is_file())
+        self.assertLessEqual(log_rotate.data_rows(live), 10)
+
+    def test_both_writers_count_the_same_file(self):
+        from super_agent import session_ledger, sess_events
+
+        for index in range(11):
+            session_ledger.emit("session.created", cfg=dict(
+                self.CFG, engine={"session_state_dir": str(self.root)}),
+                sid=f"session_a{index}")
+        for index in range(25):
+            sess_events.emit("session.created", root=str(self.root),
+                             cfg=self.CFG, sid=f"session_b{index}")
+        self.assertLessEqual(
+            log_rotate.data_rows(self.root / "events.jsonl"), 10)
+
+    def test_the_default_constant_does_not_outrank_the_configuration(self):
+        """An untouched ``MAX_EVENT_LINES`` is "unset", not "configured to 10 000"."""
+        self.assertEqual(session_ledger.MAX_EVENT_LINES,
+                         log_rotate.DEFAULT_EVENT_MAX_LINES)
+        self.assertEqual(
+            log_rotate.event_line_limit(self.CFG,
+                                        override=session_ledger.MAX_EVENT_LINES), 10)
+
+    def test_a_narrowed_constant_still_wins(self):
+        """``tests/test_session_events.py`` sets it to 2; that must keep working."""
+        from super_agent import sess_events
+
+        original = sess_events.MAX_EVENT_LINES
+        try:
+            sess_events.MAX_EVENT_LINES = 2
+            self.assertEqual(sess_events.event_line_limit(), 2)
+        finally:
+            sess_events.MAX_EVENT_LINES = original
+
+
+class TestStoreCountsTheDisk(Bench):
+    """QA P0-1 second half: the bound follows the file, not a memory counter."""
+
+    def test_a_second_writer_does_not_desynchronise_the_count(self):
+        from super_agent import session_ledger
+
+        store = Store(self.root, max_event_lines=10)
+        for index in range(5):
+            store.log_event({"type": "x", "i": index})
+        cfg = {"logs": {"events_max_lines": 10},
+               "engine": {"session_state_dir": str(self.root)}}
+        for index in range(6):
+            session_ledger.emit("session.created", cfg=cfg, sid=f"session_{index}")
+        live = self.root / "events.jsonl"
+        self.assertLessEqual(log_rotate.data_rows(live), 10)
+        self.assertTrue((self.root / "events.jsonl.1").is_file())
+
+
+class TestSplitUnderAnOpenHandle(Bench):
+    """QA P0-2: Windows refuses to rename a file someone holds open.
+
+    Renaming therefore fails exactly when the ledger is busy — which is the only
+    time a split happens. The fix copies to the archive, verifies the byte count,
+    then truncates, so an open handle is irrelevant.
+    """
+
+    def test_a_split_succeeds_while_another_writer_holds_the_file(self):
+        for index in range(3):
+            ledger_split.append(self.root, {"t": f"2026-01-0{index + 1}T00:00:00"},
+                                split="monthly")
+        live = ledger_split.active_path(self.root)
+        held = open(live, "a", encoding="utf-8")
+        try:
+            held.write('{"t":"2026-01-09T00:00:00"}\n')
+            held.flush()
+            result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                         split="monthly")
+        finally:
+            held.close()
+        self.assertEqual(result["archived_to"], "ledger-2026-01.jsonl")
+        rows, _bad = ledger_split.read_rows(self.root)
+        self.assertEqual(len(rows), 5, "归档 + 当月合计必须一行不少")
+
+    def test_a_refused_split_is_a_named_error_not_a_bare_oserror(self):
+        """``issue_cli`` catches ``SessionLedgerError``; a raw ``PermissionError`` escapes it."""
+        from super_agent import ledger_lock
+
+        self.assertTrue(issubclass(ledger_lock.LedgerLockError, RuntimeError))
+
+    def test_an_incomplete_archive_never_truncates_the_live_file(self):
+        """A short write must not become "history deleted"."""
+        for index in range(3):
+            ledger_split.append(self.root, {"t": f"2026-01-0{index + 1}T00:00:00"},
+                                split="monthly")
+        live = ledger_split.active_path(self.root)
+        before = live.read_bytes()
+        real = Path.write_bytes
+
+        def short_write(self_path, data):
+            real(self_path, data[:2])
+
+        with mock.patch.object(Path, "write_bytes", short_write):
+            with self.assertRaises(ledger_split.LedgerSplitError):
+                ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                    split="monthly")
+        self.assertEqual(live.read_bytes(), before, "未截断，历史仍在当月文件里")
+
+
+class TestEveryLedgerReaderSeesTheFamily(Bench):
+    """QA P0-3: a split that only three readers understand is a split for nobody."""
+
+    def _spread(self) -> Path:
+        row = {"who": "wk", "act": "comment", "out": "ok", "repo": "o/r"}
+        for index in range(3):
+            ledger_split.append(self.root, dict(row, t=f"2026-01-0{index + 1}T00:00:00"),
+                                split="monthly")
+        ledger_split.append(self.root, dict(row, t="2026-02-01T00:00:00"),
+                            split="monthly")
+        return ledger_split.active_path(self.root)
+
+    def test_an_import_recognises_a_row_that_lives_in_an_archive(self):
+        """Re-importing an exported row must be a no-op, not a duplicate."""
+        from super_agent import workbench_ledger_io as io
+
+        live = self._spread()
+        text = json.dumps({"t": "2026-01-02T00:00:00", "who": "wk",
+                           "act": "comment", "out": "ok", "repo": "o/r"}) + "\n"
+        out = io.import_rows(live, text, repo="o/r", known={"o/r"})
+        self.assertEqual(out["evidence"]["appended"], 0)
+        self.assertEqual(out["evidence"]["duplicates"], 1)
+
+    def test_an_export_reports_the_whole_history(self):
+        from super_agent import workbench_ledger_io as io
+
+        live = self._spread()
+        self.assertEqual(io.export(live)["evidence"]["total_rows"], 4)
+
+    def test_an_unreadable_segment_refuses_the_import(self):
+        """ "Could not read" must not become "nothing existed"."""
+        from super_agent import workbench_ledger_io as io
+
+        live = self._spread()
+        broken = self.root / "ledger-2026-01.jsonl"
+        broken.unlink()
+        broken.mkdir()
+        out = io.import_rows(live, '{"t":"2026-02-02T00:00:00","who":"wk",'
+                                   '"act":"comment","out":"ok","repo":"o/r"}\n',
+                             repo="o/r", known={"o/r"})
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["code"], "ledger_unreadable")
+
+    def test_the_audit_tail_reader_lists_the_monthly_archives(self):
+        """The page's segment list must include ``ledger-YYYY-MM.jsonl``."""
+        from super_agent import workbench_jsonl_tail as tail
+
+        self._spread()
+        found = tail._segments(ledger_split.active_path(self.root))
+        names = [p.name for p in found]
+        self.assertIn("ledger-2026-01.jsonl", names)
+        self.assertIn("ledger.jsonl", names)
+
+    def test_the_page_puts_the_live_file_first(self):
+        """``locate`` promises newest first, so the live file must come first."""
+        from super_agent import workbench_jsonl_tail as tail
+
+        self._spread()
+        found = tail._segments(ledger_split.active_path(self.root))
+        self.assertEqual(found[0].name, "ledger.jsonl")
+        self.assertEqual(found[-1].name, "ledger-2026-01.jsonl")
+
+    def test_the_tail_reader_does_not_look_for_months_on_other_streams(self):
+        from super_agent import workbench_jsonl_tail as tail
+
+        self.assertEqual(tail._segments(self.root / "events.jsonl"), [])
+
+
+class TestMarkerIsNotAnEvent(Bench):
+    """QA P1-1: the rotation marker is bookkeeping, not a lifecycle event."""
+
+    def test_replay_does_not_count_the_marker(self):
+        from super_agent import log_rotate, session_events
+
+        path = self.root / "events.jsonl"
+        path.write_text("".join(
+            json.dumps({"seq": n, "type": "session.created", "sid": f"session_{n}",
+                        "at": f"2026-12-01T00:00:0{n}+00:00"}) + "\n"
+            for n in range(1, 4)), encoding="utf-8")
+        log_rotate.rotate(path)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"seq": 4, "type": "session.created",
+                                 "sid": "session_4",
+                                 "at": "2026-12-01T00:00:04+00:00"}) + "\n")
+        rows, _missing = session_events.read_stream(path)
+        state = session_events.replay(rows)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(state["applied"], 4)
+        self.assertEqual(len(state["sessions"]), 4)
+
+
+class TestMonthComesFromTheLastDatedRow(Bench):
+    """QA P2: a last row without ``t`` must not leave the file unsplit.
+
+    The round-1 fix used the file's mtime, which is a fact about the filesystem:
+    a January file touched today would be archived as this month. The month now
+    comes from the last row **that carries one**.
+    """
+
+    def test_a_trailing_row_without_t_still_splits(self):
+        live = ledger_split.active_path(self.root)
+        live.write_text('{"t":"2026-01-15T00:00:00","a":1}\n{"note":"no t"}\n',
+                        encoding="utf-8")
+        result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                     split="monthly")
+        self.assertEqual(result["archived_to"], "ledger-2026-01.jsonl")
+
+    def test_mtime_does_not_decide_the_month(self):
+        """A January file with a current mtime still archives as January."""
+        live = ledger_split.active_path(self.root)
+        live.write_text('{"t":"2026-01-15T00:00:00"}\n{"note":"no t"}\n',
+                        encoding="utf-8")
+        os.utime(live, None)                  # mtime = now, deliberately
+        self.assertEqual(ledger_split._last_month(live), "2026-01")
 
 
 if __name__ == "__main__":

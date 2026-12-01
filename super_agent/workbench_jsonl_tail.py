@@ -38,7 +38,13 @@ import json
 from pathlib import Path
 
 from . import workbench_ui_config
-from .session_events import segments as _segments
+
+
+def _segments(base):
+    """分段（含台账月度归档）；实现在 ``ledger_split.tail_segments``（#160）。"""
+    from . import ledger_split
+
+    return ledger_split.tail_segments(base)
 
 #: How much of one stream the reader may touch. 1 MiB is roughly 4 000 event rows
 #: and 5 000 ledger rows on the live deployment — an order of magnitude above the
