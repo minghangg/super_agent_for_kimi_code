@@ -14,9 +14,13 @@ this action, and does that action produce an envelope?" Every cell of the
 ``type``
     a registered envelope type (``envelope.TYPES``); the message carries meaning.
 ``not_needed``
-    a legal action that needs no envelope (``接单``, ``交接*``, ``已归档``): the
-    dispatch/receipt path already carries it, so treating it as an unknown
-    marker is noise, not a defect.
+    a legal action that needs no envelope (``接单``, ``已归档``, and - since
+    #174 - ``交接要求`` from a one-shot ``wk-`` key or ``交接完成`` from the
+    supervisor): the dispatch/receipt path already carries it, so treating it
+    as an unknown marker is noise, not a defect. The three rotation actions are
+    **not** in this group any more: ``交接就绪``/``交接完成`` from a rotating
+    role carry ``rotation_ready``/``rotation_done``, and ``交接要求`` from the
+    supervisor carries ``rotation_request``.
 ``forbidden``
     a role that may **not** use this action (``[wk-…]-[裁决]``). It stays
     untyped on purpose - a worker typing one word must never release its own
@@ -31,6 +35,7 @@ this action, and does that action produce an envelope?" Every cell of the
 from __future__ import annotations
 
 from . import sessionkeys
+from .envelope import TYPES as ENVELOPE_TYPES
 
 #: The four role **families** the matrix columns are written in, in table order.
 #: A family decides which cell speaks; the *recorded* role is the exact name
@@ -119,20 +124,21 @@ _WORKER_CELLS = {
              "worker": "delivery"},
 }
 
-#: The long-lived prefixes (``sessionkeys.ASSISTANT_PREFIXES``) as roles: the
-#: roles that rotate but read the ``worker`` column. ``qa`` is **not** here and
-#: does not need to be - it has a column of its own, and a second list naming
-#: which roles read a cell is what round 1 got wrong (#174 round 2, QA P0).
-ASSISTANTS = ("scout", "steward", "auditor", "reviewer", "analyst", "planner")
-
 _MATRIX = _WORKER_CELLS
 
 _KINDS = frozenset({NOT_NEEDED, FORBIDDEN, UNREGISTERED})
 
-#: The three envelopes a rotation comment produces (#174). Spelled here so the
-#: one-shot exemption below names the same set the route wakes on.
-ROTATION_TYPES = frozenset({"rotation_request", "rotation_ready",
-                            "rotation_done"})
+#: The three #174 types. **Derived from ``envelope.TYPES``**, never re-typed:
+#: the names live in that closed vocabulary, this set only names the rotation
+#: subset of it, so a name added there is picked up without a second edit.
+#:
+#: It lives here rather than in ``envelope.py`` (#174 r3): that file is already
+#: over its size baseline, and ``worker.md`` §3.1 puts a new constant in the
+#: module that uses it. This module is where the ``wk-`` exemption below reads
+#: it; ``rotation_route`` imports it from here, so one object serves both and a
+#: drift is impossible rather than merely discouraged (QA cid 7318227855).
+ROTATION_TYPES = frozenset(name for name in ENVELOPE_TYPES
+                           if name.startswith("rotation_"))
 
 
 def _is_one_shot(who: str, family: str) -> bool:

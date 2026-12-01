@@ -29,6 +29,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -127,6 +128,57 @@ class TheMatrix(unittest.TestCase):
         # A type the envelope's closed set does not know is refused outright.
         for kind in ("rotation_request", "rotation_ready", "rotation_done"):
             self.assertIn(kind, envelope.TYPES)
+
+
+class OneSetNotThree(unittest.TestCase):
+    """#174 r3, QA cid 7317975667 P1: one ``ROTATION_TYPES``, bound by ``is``.
+
+    Round 2 spelled the same frozenset in ``envelope_actions`` and
+    ``rotation_route``, each commented that the two agreed, and nothing asserted
+    it. QA drifted the route copy and got **zero frames and zero log lines** for
+    every rotation comment - the breakage #174 exists to remove, silent again.
+
+    An equality assertion would not be enough: two equal literals are what the
+    defect looked like. ``is`` fails the moment anyone re-declares the set.
+    """
+
+    def test_one_definition_two_readers(self):
+        # ``envelope_actions`` owns the set; the route imports that same object
+        # (SR 落点更正 cid 7318355789: not ``envelope.py``, which is already
+        # over its size baseline).
+        self.assertIs(envelope_actions.ROTATION_TYPES,
+                      rotation_route.ROTATION_TYPES)
+        self.assertFalse(hasattr(envelope, "ROTATION_TYPES"),
+                         "落点变更后 envelope.py 不该再有这个常量")
+
+    def test_the_set_is_derived_from_the_closed_vocabulary(self):
+        # Derived from ``envelope.TYPES``, so the names stay registered there and
+        # a second edit is never needed - and a typo cannot pass.
+        self.assertEqual(envelope_actions.ROTATION_TYPES,
+                         frozenset({"rotation_request", "rotation_ready",
+                                    "rotation_done"}))
+        self.assertTrue(envelope_actions.ROTATION_TYPES <= set(envelope.TYPES))
+
+    def test_a_drifted_route_set_is_detected(self):
+        # The exact probe QA ran in round 2, re-run here: re-declare the route's
+        # set as a literal and confirm (a) the identity guard would be red, and
+        # (b) the failure it prevents is real - ``rotation_kind`` answers ``""``
+        # for a ``交接完成``, i.e. zero frames and zero log lines.
+        with mock.patch.object(rotation_route, "ROTATION_TYPES",
+                               frozenset({"rotation_ready"})):
+            self.assertIsNot(envelope_actions.ROTATION_TYPES,
+                             rotation_route.ROTATION_TYPES,
+                             "副本一旦存在，is 断言必须说红")
+            self.assertEqual(
+                rotation_route.rotation_kind({"type": "rotation_done"}), "",
+                "这就是 QA 实测的静默丢帧")
+        self.assertIs(envelope_actions.ROTATION_TYPES,
+                      rotation_route.ROTATION_TYPES)
+
+    def test_a_name_outside_the_shared_set_is_refused(self):
+        self.assertEqual(rotation_route.rotation_kind({"type": "note"}), "")
+        self.assertEqual(rotation_route.rotation_kind({"type": "rotation_done"}),
+                         "rotation_done")
 
 
 class TheRole(unittest.TestCase):

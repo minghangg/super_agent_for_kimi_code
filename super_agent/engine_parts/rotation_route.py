@@ -30,12 +30,13 @@ from __future__ import annotations
 from datetime import datetime
 
 from .. import markers, sessionkeys
+from ..envelope_actions import ROTATION_TYPES
 from ..store import action_id
 
-#: The envelope types that ask for a rotation frame. Spelled here so the route
-#: and the coverage table cannot disagree about which action wakes anyone.
-ROTATION_TYPES = frozenset({"rotation_request", "rotation_ready",
-                            "rotation_done"})
+# ``ROTATION_TYPES`` is **imported, never re-declared** (#174 r3, QA cid
+# 7317975667 P1, SR 落点更正 cid 7318355789): round 2 spelled the same frozenset
+# here and in ``envelope_actions``, each comment promising they agreed, nothing
+# asserting it. A drift silenced every rotation frame with zero log lines.
 
 #: ``kind`` written into the frame, so a reader can tell a handoff order from a
 #: handoff report without opening the comment.
