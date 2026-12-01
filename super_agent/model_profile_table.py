@@ -1,0 +1,157 @@
+"""The model profile table: what a valid one is, and the three-level pick (#162).
+
+Why this module exists
+----------------------
+``pick_worker_model`` and ``dispatch_adapter`` each carried their own copy of
+"``schema_version`` present, ``rotation`` a non-empty list of ``{model, effort}``,
+every profile carries ``model`` and ``effort``". Adding a layer to that shape
+would have meant writing the new rule twice, so the shape lives here once and
+both callers ask this module.
+
+Two layers of role profiles
+---------------------------
+* ``profiles.<role>`` -- the global answer. This is what every dispatch got
+  before #162, and a table without a ``projects`` key keeps exactly that
+  behaviour.
+* ``projects.<project>.profiles.<role>`` -- an optional override, written only
+  for the roles a project wants to differ. A project that omits a role inherits
+  the global one; a role nobody declares falls back to the built-in default.
+
+``rotation`` is deliberately **not** project-scoped (user ruling 2026-10-31: the
+rotation spreads one model family's daily quota across workers, and splitting it
+per project would break that). A project entry carrying ``rotation`` is a config
+error rather than a silent no-op -- silently ignoring it would leave a project
+believing its rotation applies.
+
+Sources, and why two names exist
+--------------------------------
+A hit reports which layer answered: ``project`` / ``role`` / ``fallback`` when a
+project was named, ``config`` / ``fallback`` when it was not. The second pair is
+what the table already reported before this layer existed; keeping it is what
+makes 判据 1 ("a v1 table behaves exactly as before, no WARN") true for the
+consumers that read ``source``.
+"""
+from __future__ import annotations
+
+import sys
+
+#: The fields every profile entry must carry. ``thinking`` stays optional and is
+#: derived from ``effort`` by callers, as it was before #162.
+FIELDS = ("model", "effort")
+
+#: Built-in default (ISS-32): used when the table is absent, malformed, or has
+#: no entry for the role. User ruling 2026-11-02 keeps workers on this model.
+FALLBACK_PROFILE = {"model": "cb-deepseek-v4.1-flash", "effort": "high",
+                    "thinking": "high"}
+
+#: ``schema_version`` values this module understands. 1 = no project layer;
+#: 2 = ``projects`` allowed. Both load, because a deployment upgrades its file
+#: on its own schedule and a new reader must not refuse the old file.
+SCHEMA_VERSIONS = (1, 2)
+
+
+class UnknownProject(RuntimeError):
+    """``--project X`` named a project the table does not declare.
+
+    Deliberately not "fall back to the global profile": "the project name is a
+    typo" and "this project has no model of its own" are different events, and
+    folding them together makes a typo run silently on the wrong model.
+    """
+
+
+def warn(msg: str) -> None:
+    print(f"[WARN] model_profiles: {msg}", file=sys.stderr)
+
+
+def entry_ok(entry) -> bool:
+    """Is this one profile usable? Both required fields, both non-empty strings."""
+    return isinstance(entry, dict) and all(
+        isinstance(entry.get(k), str) and entry.get(k) for k in FIELDS)
+
+
+def projects_problem(projects) -> str:
+    """Why the ``projects`` layer is unusable, or ``""`` when it is fine.
+
+    Returning a sentence instead of raising keeps the caller's discipline: a bad
+    table is *reported and ignored as a whole*, never half-applied, because a
+    half-applied table is a deployment running on models nobody declared.
+    """
+    if projects is None:
+        return ""
+    if not isinstance(projects, dict):
+        return "projects 不是对象"
+    for name, entry in projects.items():
+        if not isinstance(entry, dict):
+            return f"projects[{name}] 不是对象"
+        if "rotation" in entry:
+            return f"projects[{name}] 带 rotation：轮换不支持项目维度"
+        profiles = entry.get("profiles")
+        if profiles is None:
+            continue
+        if not isinstance(profiles, dict):
+            return f"projects[{name}].profiles 不是对象"
+        for role, prof in profiles.items():
+            if not entry_ok(prof):
+                return f"projects[{name}].profiles[{role}] 缺 model/effort"
+    return ""
+
+
+def projects_of(table: dict) -> dict:
+    projects = (table or {}).get("projects")
+    return projects if isinstance(projects, dict) else {}
+
+
+def check_project(table: dict, project: str) -> None:
+    """Raise :class:`UnknownProject` unless ``project`` is declared.
+
+    An empty ``table`` is exempt on purpose: it means "no usable table" (missing
+    or malformed file), which the caller already reports as a WARN and degrades
+    to the built-in default. Refusing there would turn "this deployment never
+    configured model profiles" into "every dispatch with --project fails", and
+    the module's standing rule is that a broken config changes no behaviour.
+    """
+    key = str(project or "").strip()
+    if not key or not isinstance(table, dict) or not table:
+        return
+    known = projects_of(table)
+    if key not in known:
+        names = "/".join(sorted(known)) or "(表里没有 projects 层)"
+        raise UnknownProject(f"未知项目 `{key}`：画像表已登记的项目为 {names}")
+
+
+def pick(table: dict, role: str, project: str = "", *,
+         lenient: bool = False) -> tuple[dict, str]:
+    """``(profile, source)`` for a role, optionally for one project.
+
+    Order: ``projects.<project>.profiles.<role>`` -> ``profiles.<role>`` ->
+    :data:`FALLBACK_PROFILE`. Nothing here writes, and an empty ``table`` (a
+    missing or malformed file) answers with the fallback plus a WARN -- the same
+    degradation the module had before the project layer existed.
+
+    ``lenient`` marks a project key the caller *inferred* (the session
+    directory's basename) rather than read from a flag: an undeclared inferred
+    key is not a typo, so it degrades to the global profile instead of raising.
+    An explicit key must be declared -- "the project name is wrong" and "this
+    project has no model of its own" are different events.
+    """
+    table = table if isinstance(table, dict) else {}
+    key = str(project or "").strip()
+    if key and lenient and key not in projects_of(table):
+        key, project = "", ""
+    if key:
+        check_project(table, key)
+        entry = ((projects_of(table).get(key) or {}).get("profiles") or {}).get(role)
+        if entry_ok(entry):
+            return dict(entry), "project"
+    entry = (table.get("profiles") or {}).get(role)
+    if entry_ok(entry):
+        return dict(entry), "role" if key else "config"
+    if key:
+        warn(f"角色 `{role}` 在项目 `{key}` 与全局都缺画像（或字段不全），回退内置默认")
+    elif role:
+        warn(f"没有角色 `{role}` 的画像（或字段不全），回退内置默认")
+    return dict(FALLBACK_PROFILE), "fallback"
+
+
+__all__ = ["FALLBACK_PROFILE", "SCHEMA_VERSIONS", "UnknownProject", "check_project",
+           "entry_ok", "pick", "projects_of", "projects_problem", "warn"]

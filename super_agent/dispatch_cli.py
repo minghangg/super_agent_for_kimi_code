@@ -41,7 +41,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import agent_config as agentcfg
-from . import charters, dispatch_catalog, session_root
+from . import charters, dispatch_catalog, dispatch_profile, session_root
 
 DEFAULT_PORTS = (58627, 58628)
 TOKEN_ENV = "KIMI_CODE_SERVER_TOKEN"
@@ -1158,6 +1158,21 @@ def main(argv: list[str] | None = None) -> int:
             "Must be one of that model's support_efforts."
         ),
     )
+    parser.add_argument(
+        "--profile", default="",
+        help=(
+            "role whose model profile decides the model (qa / pm / steward / ...), "
+            "read from the model profile table (#162). Mutually exclusive with "
+            "--provider/--model/--effort: the model has exactly one source."
+        ),
+    )
+    parser.add_argument(
+        "--project", default="",
+        help=(
+            "project key whose model overrides apply (only with --profile). An "
+            "undeclared key is refused -- a typo must not run on the global model."
+        ),
+    )
     parser.add_argument("--port", type=int, default=None, help="server port (default: auto-discover)")
     parser.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
     parser.add_argument(
@@ -1235,14 +1250,6 @@ def main(argv: list[str] | None = None) -> int:
     # Reusing a session: leave its model/provider/effort alone unless the caller
     # named one explicitly (user ruling 2026-10-31).
     catalog = load_catalog()
-    keep_session_model = bool(args.session) and not (args.provider or args.model or args.effort)
-    if keep_session_model:
-        provider, model, effort = "", "", ""
-    else:
-        provider, model, effort = resolve_choice(args, parser, catalog)
-
-    token = read_token()
-    base = discover_base(token, args.port)
     # #166: ``--cwd session`` reads ``agent.session_root``. The keyword is
     # resolved, not the path guessed: an undeclared root is a refusal naming the
     # key, because every plausible runner-up (parent, workbench, cwd) is a
@@ -1251,6 +1258,34 @@ def main(argv: list[str] | None = None) -> int:
         cwd = os.path.abspath(session_root.resolve(args.cwd) or os.getcwd())
     except session_root.SessionRootMissing as exc:
         raise DispatchError(str(exc)) from None
+    # #162: ``--project`` defaults to the project key the session directory
+    # already names -- the same basename rule the project-environment pointer
+    # uses, so a PM that passes only ``--profile qa`` still gets that project's
+    # override instead of silently running on the global model. An *inferred*
+    # key that the table does not declare is not a typo, so it degrades to the
+    # global profile; only an explicit ``--project`` is allowed to fail.
+    if not str(getattr(args, "project", "") or "").strip() and args.profile:
+        key = os.path.basename(cwd).strip().lower()
+        # ``--cwd session`` resolves to the declared session root, whose basename
+        # names a directory policy, not a project. Inferring from it would file
+        # every long-lived role under a project that does not exist.
+        if key and key != "session":
+            args.project = key
+            args.project_derived = True
+    keep_session_model = bool(args.session) and not (
+        args.provider or args.model or args.effort or args.profile)
+    if keep_session_model:
+        provider, model, effort = "", "", ""
+    elif args.profile:
+        provider, model, effort = dispatch_profile.enter(args, catalog, DispatchError)
+        warning = str(getattr(args, "project_warning", "") or "")
+        if warning:
+            print(f"[dispatch] ⚠ {warning}", file=sys.stderr)
+    else:
+        provider, model, effort = resolve_choice(args, parser, catalog)
+
+    token = read_token()
+    base = discover_base(token, args.port)
 
     if args.session:
         sid = args.session

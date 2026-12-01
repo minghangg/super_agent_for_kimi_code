@@ -69,49 +69,24 @@ def contract_warmup_prompt(contract_path: str | Path | None) -> str:
     return WARMUP_PROMPT
 
 
-def _profile_ok(entry) -> bool:
-    return isinstance(entry, dict) and all(
-        isinstance(entry.get(k), str) and entry.get(k) for k in ("model", "effort"))
-
-
 def load_model_profiles(path: str | Path | None) -> dict:
     """Read the model profile table; ``{}`` means "not usable".
 
-    Validation mirrors the workbench side: ``schema_version`` must be present,
-    ``rotation`` must be a non-empty list, and every profile must carry a string
-    ``model`` and ``effort``. Never raises -- a broken table must not be able to
-    change engine behaviour.
+    The shape of a valid table -- and what to warn about when it is not one --
+    is owned by :mod:`super_agent.pick_worker_model` (which delegates the rules
+    to :mod:`super_agent.model_profile_table`). This function used to carry a
+    second copy of those rules (#162); a second copy means a new layer has to be
+    written twice, and the two copies drift.
+
+    "Not usable" stays silent for an unconfigured path: ``""`` there means
+    "this deployment declared no table", which is a normal state and not a
+    warning. A *declared* path that cannot be read or parsed warns through the
+    one shared warning.
     """
     if not path:
         return {}
-    try:
-        with open(str(path), encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError) as exc:
-        print(f"[WARN] model_profiles: cannot read {path} ({exc}); using default",
-              file=sys.stderr)
-        return {}
-    if not isinstance(data, dict):
-        print(f"[WARN] model_profiles: {path} is not a JSON object; using default",
-              file=sys.stderr)
-        return {}
-    if "schema_version" not in data:
-        print(f"[WARN] model_profiles: {path} has no schema_version; using default",
-              file=sys.stderr)
-        return {}
-    rotation = data.get("rotation")
-    if not isinstance(rotation, list) or not rotation or not all(
-            _profile_ok(c) for c in rotation):
-        print(f"[WARN] model_profiles: {path} rotation must be a non-empty list of "
-              "{model, effort}; using default", file=sys.stderr)
-        return {}
-    profiles = data.get("profiles")
-    if not isinstance(profiles, dict) or not all(_profile_ok(p)
-                                                 for p in profiles.values()):
-        print(f"[WARN] model_profiles: {path} profiles need model+effort each; "
-              "using default", file=sys.stderr)
-        return {}
-    return data
+    from . import pick_worker_model
+    return pick_worker_model.load_profiles(str(path))
 
 
 def _result(ok: bool, code: str, *, session_id=None, error="", source="local",
@@ -217,15 +192,22 @@ class DispatchAdapter:
                               "status": "draft_only"})
 
     # ------------------------------------------------------------------ API
-    def choose_profile(self, assignment: dict) -> dict:
-        """Return the model profile an assignment should run with (ISS-32).
+    def choose_profile(self, assignment: dict, project: str = "") -> dict:
+        """Return the model profile an assignment should run with (ISS-32, #162).
 
         Read-only: it never creates or binds a session and does not consult
         ``creation_mode``. The role comes from ``assignment["role"]`` (falling
-        back to ``assignment["profile"]``, then ``assignment["kind"]``). The
-        answer is ``{"profile", "model", "effort", "thinking", "source"}`` where
-        ``source`` is ``config`` when the table supplied it and ``fallback``
-        when the built-in default did.
+        back to ``assignment["profile"]``, then ``assignment["kind"]``); the
+        project from ``project``, or ``assignment["project"]`` when the caller
+        passes none. The answer is ``{"profile", "model", "effort", "thinking",
+        "source"}`` where ``source`` names the layer that answered: ``project``
+        or ``role`` when a project was named, ``config`` when the global
+        ``profiles`` entry did (what every caller read before #162), and
+        ``fallback`` when the built-in default did.
+
+        An undeclared project raises
+        :class:`~super_agent.model_profile_table.UnknownProject`: a typo must
+        not run silently on the global model.
         """
         assignment = assignment if isinstance(assignment, dict) else {}
         role = ""
@@ -234,13 +216,14 @@ class DispatchAdapter:
             if isinstance(val, str) and val.strip():
                 role = val.strip()
                 break
-        table = load_model_profiles(self.model_profiles_path)
-        entry = (table.get("profiles") or {}).get(role) if role else None
-        if _profile_ok(entry):
-            source = "config"
-        else:
-            entry, source = DEFAULT_MODEL_PROFILE, "fallback"
+        if not str(project or "").strip():
+            named = assignment.get("project")
+            project = named.strip() if isinstance(named, str) else project
+        from . import model_profile_table
+        entry, source = model_profile_table.pick(
+            load_model_profiles(self.model_profiles_path), role, project)
         return {"profile": role,
+                "project": str(project or "").strip(),
                 "model": str(entry["model"]),
                 "effort": str(entry["effort"]),
                 "thinking": str(entry.get("thinking") or entry["effort"]),

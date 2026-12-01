@@ -7,10 +7,13 @@ value, or the checkout's ``config/model_profiles.json`` when none is set):
 * default / ``--json`` / ``--peek`` / ``--log`` -- the worker rotation cursor.
   The candidate list is the ``rotation`` array in the config; the cursor lives
   in ``state/model_rotation.json`` (created on first use).
-* ``--profile <role>`` -- the model/effort for a named role (``qa``, ``pm``,
-  ``steward``, ...), read from the ``profiles`` map. There is no ``worker``
-  key: workers always come from the rotation below (user ruling 2026-10-31), so
-  ``--profile worker`` falls back to the built-in default.
+* ``--profile <role> [--project <name>]`` -- the model/effort for a named role
+  (``qa``, ``pm``, ``steward``, ...), read from the ``profiles`` map and, when a
+  project is named, from its ``projects.<name>.profiles`` override first (#162).
+  There is no ``worker`` key: workers always come from the rotation below (user
+  ruling 2026-10-31), so ``--profile worker`` falls back to the built-in default.
+  ``--project`` never touches the rotation -- an unknown project is an error,
+  not a silent fall back to the global profile.
 
 Every read falls back to the built-in default below when the config is missing
 or malformed, so a broken config changes no behaviour -- it only prints a WARN
@@ -22,12 +25,15 @@ Usage:
     python -m super_agent.pick_worker_model --json             # {"model": ..., "effort": ..., "index": N}
     python -m super_agent.pick_worker_model --log wk-<任务>-<日期>
     python -m super_agent.pick_worker_model --profile qa       # -> role profile args
+    python -m super_agent.pick_worker_model --profile qa --project lwa
     python -m super_agent.pick_worker_model --profile qa --json
 """
 import json
 import os
 import sys
 import time
+
+from . import model_profile_table as table_mod
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROFILES = os.path.join(ROOT, "config", "model_profiles.json")
@@ -71,7 +77,10 @@ ROTATION = [
     {"model": "cb-deepseek-v4.1-flash", "effort": "high"},
 ]
 PROVIDER = "codebuddy"
-FALLBACK_PROFILE = {"model": "cb-deepseek-v4.1-flash", "effort": "high", "thinking": "high"}
+#: The built-in default pair lives in :mod:`model_profile_table` so this module
+#: and ``dispatch_adapter`` cannot drift into two answers. Re-exported here
+#: because tests and callers already name it through this module.
+FALLBACK_PROFILE = table_mod.FALLBACK_PROFILE
 
 # 冷却登记：{"model": "until(YYYY-MM-DDTHH:MM:SS)"}；冷却中的模型自动跳过。
 # 来源＝429 报文里的「预计 ... 重置后恢复」，由 supervisor 或 PM 手工登记。
@@ -79,21 +88,23 @@ FALLBACK_PROFILE = {"model": "cb-deepseek-v4.1-flash", "effort": "high", "thinki
 
 
 def warn(msg: str) -> None:
-    print(f"[WARN] model_profiles: {msg}", file=sys.stderr)
+    table_mod.warn(msg)
 
 
 def _bad(profile: dict) -> bool:
-    return not isinstance(profile, dict) or not all(
-        isinstance(profile.get(k), str) and profile.get(k) for k in ("model", "effort"))
+    return not table_mod.entry_ok(profile)
 
 
 def load_profiles(path: str = "") -> dict:
     """Return the parsed config, or ``{}`` when it is missing/invalid.
 
-    Validation (ISS-32): ``schema_version`` must be present, ``rotation`` must be
-    a non-empty list of ``{model, effort}``, every profile must carry a string
-    ``model`` and ``effort``. Anything else is a bad config: keep the built-in
-    defaults and warn -- never raise, never change behaviour.
+    Validation (ISS-32, extended by #162): ``schema_version`` must be one this
+    module understands (1 or 2), ``rotation`` must be a non-empty list of
+    ``{model, effort}``, every profile must carry a string ``model`` and
+    ``effort``, and -- when present -- the ``projects`` layer must be shaped the
+    same way and must not carry its own ``rotation``. Anything else is a bad
+    config: keep the built-in defaults and warn -- never raise, never change
+    behaviour. A schema 1 table is valid and yields no WARN.
     """
     path = path or _profiles_path()
     if not os.path.isfile(path):
@@ -114,6 +125,10 @@ def load_profiles(path: str = "") -> dict:
     if "schema_version" not in data:
         warn(f"{path} 缺 schema_version，视为坏配置，回退内置默认")
         return {}
+    if data.get("schema_version") not in table_mod.SCHEMA_VERSIONS:
+        warn(f"{path} 的 schema_version={data.get('schema_version')!r} 不认识"
+             f"（支持 {table_mod.SCHEMA_VERSIONS}），回退内置默认")
+        return {}
     rotation = data.get("rotation")
     if not isinstance(rotation, list) or not rotation:
         warn(f"{path} 的 rotation 不是非空列表，视为坏配置，回退内置默认")
@@ -130,6 +145,10 @@ def load_profiles(path: str = "") -> dict:
         if _bad(prof):
             warn(f"{path} 的 profiles[{name}] 缺 model/effort，视为坏配置，回退内置默认")
             return {}
+    problem = table_mod.projects_problem(data.get("projects"))
+    if problem:
+        warn(f"{path} 的 {problem}，视为坏配置，回退内置默认")
+        return {}
     return data
 
 
@@ -137,14 +156,15 @@ def rotation_of(cfg: dict) -> list:
     return cfg.get("rotation") or ROTATION
 
 
-def profile_of(cfg: dict, role: str) -> tuple:
-    """(profile dict, source) -- source is ``config`` or ``fallback``."""
-    prof = (cfg.get("profiles") or {}).get(role)
-    if _bad(prof):
-        if role:
-            warn(f"没有角色 `{role}` 的画像（或字段不全），回退内置默认")
-        return dict(FALLBACK_PROFILE), "fallback"
-    return dict(prof), "config"
+def profile_of(cfg: dict, role: str, project: str = "") -> tuple:
+    """(profile dict, source) for a role, optionally scoped to one project.
+
+    ``source`` is ``project``/``role``/``fallback`` when a project is named and
+    ``config``/``fallback`` when it is not -- the latter is what callers read
+    before the project layer existed (#162). An undeclared project raises
+    :class:`~super_agent.model_profile_table.UnknownProject`.
+    """
+    return table_mod.pick(cfg or {}, role, project)
 
 
 def load_cooldown() -> dict:
@@ -183,35 +203,52 @@ def save_index(index: int) -> None:
     os.replace(tmp, target)
 
 
+def _flag(argv: list[str], name: str) -> str:
+    """The value after ``name``, or ``""``. ``--flag`` given last is ``""``."""
+    if name not in argv:
+        return ""
+    i = argv.index(name)
+    return argv[i + 1] if i + 1 < len(argv) else ""
+
+
 def main(argv: list[str]) -> int:
     peek = "--peek" in argv
     as_json = "--json" in argv
     role = ""
     if "--profile" in argv:
-        i = argv.index("--profile")
-        role = argv[i + 1] if i + 1 < len(argv) else ""
+        role = _flag(argv, "--profile")
         if not role:
             print("--profile 需要一个角色名，例：--profile qa", file=sys.stderr)
             return 2
-    note = ""
-    if "--log" in argv:
-        i = argv.index("--log")
-        if i + 1 < len(argv):
-            note = argv[i + 1]
+    project = _flag(argv, "--project")
+    note = _flag(argv, "--log")
 
     cfg = load_profiles()
     rotation = rotation_of(cfg)
+    if project:
+        try:
+            table_mod.check_project(cfg, project)
+        except table_mod.UnknownProject as exc:
+            print(f"pick_worker_model: {exc}", file=sys.stderr)
+            return 2
 
     if role:
-        prof, source = profile_of(cfg, role)
+        try:
+            prof, source = profile_of(cfg, role, project)
+        except table_mod.UnknownProject as exc:
+            print(f"pick_worker_model: {exc}", file=sys.stderr)
+            return 2
         if note:
             log = _rotation_log()
             os.makedirs(os.path.dirname(log), exist_ok=True)
             with open(log, "a", encoding="utf-8") as fh:
                 fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t{note}\t{prof['model']}\t{prof['effort']}\n")
         if as_json:
-            print(json.dumps({"model": prof["model"], "effort": prof["effort"],
-                              "profile": role, "source": source}, ensure_ascii=False))
+            out = {"model": prof["model"], "effort": prof["effort"],
+                   "profile": role, "source": source}
+            if project:
+                out["project"] = project
+            print(json.dumps(out, ensure_ascii=False))
         else:
             print(f"--provider {PROVIDER} --model {prof['model']} --effort {prof['effort']}")
         return 0
