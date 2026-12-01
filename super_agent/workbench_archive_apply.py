@@ -84,7 +84,17 @@ def apply(plan) -> dict:
         return result("archive_apply", ok=False, code="root_missing",
                       evidence={"root": str(root)},
                       errors=[f"工作台根不存在或不是目录：{root}"])
+    from . import workbench_retention
 
+    # Checked **before** the copy (QA 7301275750 P0-2): a bad
+    # ``retention.evidence`` used to be caught only after the snapshot and the
+    # batch were on disk, and ``days: 0`` used to pass and be written into the
+    # index, so the batch was expired the next second.
+    doc, config_problem = workbench_retention.document(root)
+    if config_problem:
+        return result("archive_apply", ok=False, code="config_unreadable",
+                      evidence={"root": str(root)},
+                      errors=[f"{config_problem}：保留策略非法，未归档任何文件"])
     fresh = workbench_archive_scan.scan(kind, root=root, source=source)
     if not fresh["ok"]:
         return result("archive_apply", ok=False, code="rescan_failed",
@@ -129,14 +139,6 @@ def apply(plan) -> dict:
                                 "residual": residual, "partial": True},
                       errors=_cap(["归档后对账：" + line for line in residual]))
     created_at = workbench_archive_index.stamp(time.time())
-    from . import workbench_retention
-
-    doc, config_problem = workbench_retention.document(root)
-    if config_problem:
-        return result("archive_apply", ok=False, code="config_unreadable",
-                      evidence={"batch": str(batch), "snapshot": snapshot["path"]},
-                      errors=[(f"{config_problem}：读不出保留策略就无法记录正确的期限，"
-                               "批次内容在盘上，索引未写")])
     row = workbench_archive_index.entry(
         archive_id=archive_id, kind=kind, source=str(source),
         target=str(batch), files=len(files),

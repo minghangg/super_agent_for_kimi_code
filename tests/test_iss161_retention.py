@@ -502,5 +502,120 @@ class TheCommandsAreWired(_Base):
         self.assertEqual(body["evidence"]["count"], 0)
 
 
+class InvalidConfigurationIsRefused(_Base):
+    """QA 7301275750 P0-1/P0-2: 非法值必须在入口被拒，不进 int()，不固化成记录。"""
+
+    def test_a_negative_cap_lists_no_backup(self):
+        base = self.root()
+        BackupIsNeverAutoDeleted.packages(self, base, count=2)
+        self.configure(base, backup={"max_total_gb": -1})
+        out = workbench_service.backup_plan(root=str(base))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["code"], "config_unreadable")
+        self.assertEqual(out["evidence"].get("candidates", []), [])
+
+    def test_a_negative_cap_cannot_delete_anything(self):
+        base = self.root()
+        names = BackupIsNeverAutoDeleted.packages(self, base, count=2)
+        self.configure(base, backup={"max_total_gb": -1})
+        rc, _out, err = self.run_cli(
+            ["backup-prune", "--confirm", "--package", names[0], "--root", str(base)])
+        self.assertEqual(rc, 1)
+        self.assertIn("config_unreadable", err)
+        for name in names:
+            self.assertTrue((base / "backups" / name).is_dir(), f"{name} 被删了")
+
+    def test_zero_and_bool_are_refused_the_same_way(self):
+        base = self.root()
+        BackupIsNeverAutoDeleted.packages(self, base, count=1)
+        for value in (0, -0.001, True, "abc"):
+            self.configure(base, backup={"max_total_gb": value})
+            out = workbench_service.backup_plan(root=str(base))
+            self.assertFalse(out["ok"], f"max_total_gb={value!r} 未被拒")
+            self.assertEqual(out["code"], "config_unreadable", f"value={value!r}")
+
+    def test_a_non_integer_window_does_not_traceback(self):
+        base = self.root()
+        row = self.archived(base)
+        self.age(base, row["archive_id"], 60)
+        for value in ("abc", 0, -3, True):
+            self.configure(base, retention={"evidence": value})
+            rc, _out, err = self.run_cli(
+                ["archive-scan", "--expired", "--root", str(base)])
+            self.assertEqual(rc, 1, f"evidence={value!r} 的 rc 不是 1")
+            self.assertIn("config_unreadable", err, f"evidence={value!r}")
+            self.assertNotIn("Traceback", err, f"evidence={value!r} 抛了 traceback")
+
+    def test_an_invalid_window_blocks_the_archive_before_copying(self):
+        base = self.root()
+        self.configure(base, retention={"evidence": 0})
+        plan = workbench_service.archive_scan("issues", root=str(base))
+        self.assertTrue(plan["ok"], plan["errors"])
+        before = self.tree(base)
+        out = workbench_service.archive_apply(plan)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["code"], "config_unreadable")
+        self.assertEqual(self.tree(base), before, "非法配置下仍复制了文件")
+        doc, _problem = workbench_archive_index.load(base)
+        self.assertEqual(doc["batches"], [], "非法配置被写进了索引")
+
+
+class ADeletedBatchStaysDeleted(_Base):
+    """QA 7301275750 P1: 已删批次不再出现，也不能被再删一次。"""
+
+    def test_a_deleted_batch_leaves_the_listing(self):
+        base = self.root()
+        row = self.archived(base)
+        self.age(base, row["archive_id"], 60)
+        self.run_cli(["archive-prune", "--confirm", "--batch", row["archive_id"],
+                      "--root", str(base)])
+        listed = workbench_service.archive_scan_expired(root=str(base))
+        self.assertTrue(listed["ok"], listed["errors"])
+        self.assertEqual(listed["evidence"]["count"], 0)
+        self.assertEqual(listed["evidence"].get("skipped"), 1)
+
+    def test_a_second_prune_is_refused_and_keeps_the_first_stamp(self):
+        base = self.root()
+        row = self.archived(base)
+        self.age(base, row["archive_id"], 60)
+        self.run_cli(["archive-prune", "--confirm", "--batch", row["archive_id"],
+                      "--root", str(base)])
+        doc, _problem = workbench_archive_index.load(base)
+        first = next(item for item in doc["batches"]
+                     if item["archive_id"] == row["archive_id"])["deleted_at"]
+        rc, _out, err = self.run_cli(
+            ["archive-prune", "--confirm", "--batch", row["archive_id"],
+             "--root", str(base)])
+        self.assertEqual(rc, 1)
+        self.assertIn("not_expired", err)
+        doc, _problem = workbench_archive_index.load(base)
+        again = next(item for item in doc["batches"]
+                     if item["archive_id"] == row["archive_id"])["deleted_at"]
+        self.assertEqual(again, first, "deleted_at 被覆盖了")
+
+
+class AnUnmeasurableBatchSaysSo(_Base):
+    """QA 7301275750 P2: 读不出大小记 unknown，不填 0。"""
+
+    def test_a_missing_manifest_is_reported_not_zeroed(self):
+        base = self.root()
+        row = self.archived(base)
+        self.age(base, row["archive_id"], 60)
+        Path(row["manifest"]).unlink()
+        doc, _problem = workbench_archive_index.load(base)
+        for item in doc["batches"]:
+            item.pop("bytes", None)
+            item.pop("files", None)
+        workbench_archive_index.index_path(base).write_text(
+            json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        out = workbench_service.archive_scan_expired(root=str(base))
+        self.assertTrue(out["ok"], out["errors"])
+        candidate = out["evidence"]["candidates"][0]
+        self.assertIsNone(candidate["bytes"], "读不出的大小被填成了 0")
+        self.assertIn("size_problem", candidate)
+        self.assertEqual(out["evidence"]["bytes"], 0)
+        self.assertTrue(any("大小读不出" in line for line in out["warnings"]))
+
+
 if __name__ == "__main__":       # pragma: no cover
     unittest.main()

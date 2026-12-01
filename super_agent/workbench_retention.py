@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import agent_config, workbench_archive_index
+from . import agent_config, dev_quota, workbench_archive_index
 
 #: The private document inside a workbench root: the same file
 #: :mod:`super_agent.workbench_archive` reads when it asks where the bin is.
@@ -44,9 +44,10 @@ POLICIES = tuple(workbench_archive_index.RETENTION_DAYS)
 #: the last copy of a disaster-recovery path, and #161's 边界 keeps that closed.
 PRUNE_MODE = "manual_confirm"
 
-#: ``max_total_gb`` is counted in 1024³ bytes. Stated once, because a cap that is
-#: 7 % smaller than the operator worked out is a surprise at the first prune.
-GB = 1024 ** 3
+#: ``max_total_gb`` is counted in 1024³ bytes. Imported, not re-spelled: a cap
+#: that is 7 % smaller than the operator worked out is a surprise at the first
+#: prune, and ``dev_quota.GIB`` is the same number for the same reason.
+GB = dev_quota.GIB
 
 #: Where a day count came from. Non-empty so a listing can print it: "30 days"
 #: from the built-in table and "1 day" from configuration are different facts.
@@ -58,19 +59,31 @@ _MISSING = object()
 
 
 def document(root) -> tuple[dict, str]:
-    """``(doc, problem)`` for ``<root>/config/agent.json``.
+    """``(doc, problem)`` for ``<root>/config/agent.json``, **validated**.
 
-    ``problem`` is non-empty when the file exists but cannot be parsed. The
-    callers here decide a **deletion**, so "I could not read the limits" must
-    never become "there are no limits": they refuse with the message instead.
+    Two failures are reported as ``problem``, not raised:
+
+    * the file exists and cannot be parsed (``AgentConfigError``);
+    * it parses but the two sections are unusable (:func:`problem`).
+
+    The second half is what QA 7301275750 P0-1/P0-2 measured: ``backup_limits``
+    and ``days_for`` used to read the document without ever asking
+    :func:`problem`, so ``max_total_gb: -1`` listed every backup as a candidate
+    and ``retention.evidence: "abc"`` reached ``int()`` and left a traceback.
+    Validation therefore happens **here**, at the one door every caller uses —
+    a gate a caller can forget to call is not a gate.
     """
     path = Path(root).joinpath(*CONFIG_REL)
     if not path.is_file():
         return {}, ""
     try:
-        return agent_config.peek(path), ""
+        doc = agent_config.peek(path)
     except agent_config.AgentConfigError as exc:
         return {}, str(exc)
+    wrong = problem(doc)
+    if wrong:
+        return doc, f"{path}: {wrong}"
+    return doc, ""
 
 
 def days_for(row: dict, *, doc: dict) -> tuple[int | None, str]:
@@ -81,12 +94,16 @@ def days_for(row: dict, *, doc: dict) -> tuple[int | None, str]:
     when the policy is ``pinned`` or when the recorded value says so — both mean
     "keep forever", and the caller must treat that as "not a candidate" rather
     than as "expires now".
+
+    A configured value is returned as written only because :func:`document` has
+    already refused a bad one; :func:`_days` re-checks anyway so a direct caller
+    with a hand-built ``doc`` gets a named error instead of a traceback from
+    ``int()``.
     """
     policy = policy_of(row)
     section = (doc or {}).get("retention")
     if isinstance(section, dict) and policy in section:
-        value = section[policy]
-        return (None if value is None else int(value)), SOURCE_CONFIG
+        return _days(section[policy], policy), SOURCE_CONFIG
     recorded = (row.get("retention") or {}).get("days", _MISSING)
     if isinstance(recorded, int) and not isinstance(recorded, bool):
         return recorded, SOURCE_RECORDED
@@ -111,8 +128,7 @@ def table(doc: dict) -> dict:
     if isinstance(section, dict):
         for name in out:
             if name in section:
-                value = section[name]
-                out[name] = None if value is None else int(value)
+                out[name] = _days(section[name], name)
     return out
 
 
@@ -121,13 +137,36 @@ def backup_limits(doc: dict) -> dict:
 
     ``max_total_bytes`` is derived here rather than at the call site: one
     multiplication, one place to be wrong about, and the caller compares ints.
+
+    The sign is checked by :func:`_gb`, not by ``int(float(gb) * GB)`` alone:
+    QA 7301275750 P0-1 measured ``max_total_gb: -1`` producing a negative cap,
+    which made **every** package a candidate. A cap that deletes everything is
+    the one value this function must never return.
     """
     section = (doc or {}).get("backup")
     section = section if isinstance(section, dict) else {}
     gb = section.get("max_total_gb")
     return {"max_total_gb": gb,
-            "max_total_bytes": None if gb is None else int(float(gb) * GB),
+            "max_total_bytes": None if gb is None else _gb(gb),
             "prune_mode": PRUNE_MODE}
+
+
+def _days(value, policy: str) -> int | None:
+    """One configured window: ``None`` or an int >= 1. Anything else is an error."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"retention.{policy} 必须是 >= 1 的整数或 null，"
+                         f"实际 {value!r}（先过 problem() 再调用这里）")
+    return value
+
+
+def _gb(value) -> int:
+    """One configured cap as bytes: a positive number, never zero or negative."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(f"backup.max_total_gb 必须是正数或 null，实际 {value!r}"
+                         "（先过 problem() 再调用这里）")
+    return int(float(value) * GB)
 
 
 def problem(doc) -> str:

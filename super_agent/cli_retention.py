@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 import sys
 
+from .workbench_result import exit_code as _exit_code
+
 
 def cmd_archive_prune(args) -> int:
     """``archive-prune``: delete one listed batch, after ``--confirm``."""
@@ -62,19 +64,6 @@ def cmd_backup_prune(args) -> int:
     out = workbench_service.backup_plan(root=getattr(args, "root", None))
     return render_backup_prune(out, as_json=bool(getattr(args, "json", False)),
                                deleting=False)
-
-
-def _exit_code(out: dict) -> int:
-    """0 success, 1 refused, 2 nothing resolved -- one rule for all three commands.
-
-    ``root_missing`` is 2 here for the same reason ``cli_workbench`` and
-    ``cli_archive`` give it 2: "there is no workbench" is a different answer from
-    "the workbench refused", and a script that treats them alike retries the
-    wrong one.
-    """
-    if out["ok"]:
-        return 0
-    return 2 if out["code"] == "root_missing" else 1
 
 
 def render_archive_scan(out: dict, *, as_json: bool = False) -> int:

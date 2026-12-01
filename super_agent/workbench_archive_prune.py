@@ -83,25 +83,47 @@ def scan(*, root, now=None) -> dict:
     for row in index.get("batches") or []:
         if not isinstance(row, dict):
             continue
+        if row.get("deleted_at"):
+            # Already pruned (QA 7301275750 P1). Without this, a deleted batch
+            # stayed in the listing forever and a second ``--confirm`` rewrote
+            # its ``deleted_at`` — the stamp would be "when it was last deleted",
+            # which is not a fact about anything.
+            skipped.append({"archive_id": row.get("archive_id"),
+                            "reason": "deleted"})
+            continue
         row = _sized(row)
         expiry = expiry_of(row, doc=doc, now=instant)
         if expiry["state"] != "expired":
             skipped.append({"archive_id": row.get("archive_id"),
                             "reason": expiry["state"]})
             continue
-        candidates.append({**expiry, "archive_id": row.get("archive_id"),
-                           "kind": row.get("kind"), "target": row.get("target"),
-                           "files": row.get("files"), "bytes": row.get("bytes")})
+        candidate = {**expiry, "archive_id": row.get("archive_id"),
+                     "kind": row.get("kind"), "target": row.get("target"),
+                     "files": row.get("files"), "bytes": row.get("bytes")}
+        if row.get("size_problem"):
+            candidate["size_problem"] = row["size_problem"]
+        candidates.append(candidate)
     candidates.sort(key=lambda row: str(row.get("expired_at") or ""))
+    unknown = [row for row in candidates if row.get("size_problem")]
     evidence = {"root": str(base), "now": workbench_archive_index.stamp(instant),
                 "limits": workbench_retention.table(doc),
                 "candidates": candidates, "count": len(candidates),
-                "bytes": sum(int(row.get("bytes") or 0) for row in candidates),
-                **({"skipped": len(skipped)} if skipped else {})}
+                "bytes": sum(row["bytes"] for row in candidates
+                             if isinstance(row.get("bytes"), int)),
+                **({"skipped": len(skipped)} if skipped else {}),
+                **({"size_unknown": unknown} if unknown else {})}
     out = result("archive_scan_expired", code="ok" if candidates else "empty",
                  evidence=evidence)
+    warnings = []
     if not candidates:
-        out["warnings"] = ["没有到期且可删的归档批次"]
+        warnings.append("没有到期且可删的归档批次")
+    if unknown:
+        # Reported, not refused: the batch is still expired and still deletable —
+        # an operator who knows its size can act, and one who does not can look.
+        warnings.append(f"{len(unknown)} 个批次的大小读不出（见 evidence.size_unknown）："
+                        "合计字节数不含它们")
+    if warnings:
+        out["warnings"] = warnings
     return out
 
 
@@ -224,6 +246,12 @@ def _sized(row: dict) -> dict:
     The index is written by :func:`workbench_archive_apply` and carries both, so
     this is a repair path for an older or hand-edited entry: a listing without a
     size cannot answer "what will this free", which is the reason to run it.
+
+    An unreadable manifest leaves ``bytes``/``files`` as ``None`` and sets
+    ``size_problem`` (QA 7301275750 P2): it used to fill 0, which printed
+    "this batch occupies 0 bytes" — indistinguishable from an empty batch. The
+    listing sums only real ints, so a batch it could not measure does not make
+    the total look smaller than it is.
     """
     if isinstance(row.get("bytes"), int) and isinstance(row.get("files"), int):
         return row
@@ -233,9 +261,12 @@ def _sized(row: dict) -> dict:
         counts = doc.get("counts") or {}
         return {**row, "bytes": int(counts.get("bytes") or 0),
                 "files": int(counts.get("files") or 0)}
-    except (OSError, ValueError, AttributeError, TypeError):
-        return {**row, "bytes": int(row.get("bytes") or 0),
-                "files": int(row.get("files") or 0)}
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        known_bytes = row.get("bytes") if isinstance(row.get("bytes"), int) else None
+        known_files = row.get("files") if isinstance(row.get("files"), int) else None
+        return {**row, "bytes": known_bytes, "files": known_files,
+                "size_problem": (f"{manifest} 读不出（{type(exc).__name__}: {exc}）："
+                                 "这个批次的大小未知")}
 
 
 def _created_ts(value) -> float | None:

@@ -48,4 +48,18 @@ def result(operation: str, *, ok: bool = True, code: str = "ok",
             "warnings": list(warnings or [])}
 
 
-__all__ = ["KEYS", "result"]
+def exit_code(out: dict) -> int:
+    """The workbench family's exit codes: 0 done, 1 refused, 2 nothing resolved.
+
+    One definition for every renderer that prints one of these results
+    (QA 7301275750 P2: ``cli_archive`` and ``cli_retention`` each spelled
+    ``2 if code == "root_missing" else 1``). ``root_missing`` is 2 because "there
+    is no workbench" is a different answer from "the workbench refused", and a
+    script that treats them alike retries the wrong one.
+    """
+    if out.get("ok"):
+        return 0
+    return 2 if out.get("code") == "root_missing" else 1
+
+
+__all__ = ["ID_CHARS", "KEYS", "exit_code", "new_id", "result"]

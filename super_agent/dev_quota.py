@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-# -*- coding: utf-8 -*-
 """开发算力配额：机器自检默认值、配置读写、时段窗口与 heavy 并发计数。
 
 统一入口给 `tools/quiet.py` 与派单器使用。只用标准库；配置缺失或字段缺省时
@@ -21,6 +20,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+#: One gibibyte, in bytes. ``ram_gb`` and the "small machine" threshold both
+#: need it; ``workbench_retention.GB`` is the same number for the backup cap,
+#: and two spellings of it is how a cap and a memory check drift apart.
+GIB = 1024 ** 3
 CONFIG_REL = "config/dev_quota.json"
 CONFIG_PATH_ENV = "DEV_QUOTA_CONFIG"
 STATE_CORES_ENV = "DEV_QUOTA_CORES_DIR"
@@ -111,7 +115,7 @@ def machine_info(cpu_count: int | None = None, ram_bytes: int | None = None) -> 
                     total = int(pages) * int(page_size)
         except (AttributeError, OSError, ValueError) as exc:
             warn(f"物理内存自检失败（{type(exc).__name__}: {exc}），按保守小机处理")
-    ram_gb = round(total / (1024 ** 3), 1) if total else 0.0
+    ram_gb = round(total / GIB, 1) if total else 0.0
     return {"cores": cores, "ram_bytes": total, "ram_gb": ram_gb}
 
 
@@ -120,7 +124,7 @@ def self_check(cpu_count: int | None = None, ram_bytes: int | None = None) -> di
     global _SELF_CHECK_WARNED
     info = machine_info(cpu_count, ram_bytes)
     cores, ram_bytes_value = int(info["cores"]), int(info["ram_bytes"])
-    if cores <= 4 or ram_bytes_value <= 8 * (1024 ** 3):
+    if cores <= 4 or ram_bytes_value <= 8 * GIB:
         pinned = max(1, cores // 2)
         extra = 0
     else:

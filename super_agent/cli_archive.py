@@ -67,16 +67,16 @@ def cmd_archive_apply(args) -> int:
 
 def render_scan(out: dict, *, as_json: bool = False) -> int:
     """Print one ``archive_scan`` result and return its exit code."""
+    from .workbench_result import exit_code
+
     if as_json:
         sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2, default=str) + "\n")
-        if not out["ok"]:
-            return 2 if out["code"] == "root_missing" else 1
-        return 0
+        return exit_code(out)
     for line in out["errors"]:
         print(f"scan: {line}", file=sys.stderr)
     if not out["ok"]:
         print(f"scan REFUSED {out['code']}", file=sys.stderr)
-        return 2 if out["code"] == "root_missing" else 1
+        return exit_code(out)
     ev = out["evidence"]
     print(f"scan {out['code']}  kind={ev['kind']}")
     print(f"  source={ev['source']}")

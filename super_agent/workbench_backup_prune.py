@@ -57,9 +57,12 @@ def plan(*, root) -> dict:
     base = Path(root)
     doc, config_problem = workbench_retention.document(base)
     if config_problem:
+        # ``document`` validates the sections, so a negative cap, a string or a
+        # bool arrives here rather than as a listing of every package
+        # (QA 7301275750 P0-1).
         return result("backup_prune", ok=False, code="config_unreadable",
                       evidence={"root": str(base)},
-                      errors=[(f"{config_problem}：读不出上限就无法判断哪些包可删，"
+                      errors=[(f"{config_problem}：上限读不出或非法，无法判断哪些包可删，"
                                "拒绝列出")])
     limits = workbench_retention.backup_limits(doc)
     directory = base / BACKUPS_REL
