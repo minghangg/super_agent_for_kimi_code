@@ -218,10 +218,11 @@ def _models(models: dict) -> str:
 def _thresholds(data: dict) -> str:
     body = ["<h2>阈值（T2／T3，只读）</h2>"]
     body.append(table(
-        ["组", "名称", "值", "说明"],
+        ["组", "名称", "值", "默认", "来源", "说明"],
         [[html.escape(r["group"]), html.escape(r["name"]), str(r["value"]),
-          html.escape(r["note"])] for r in data["rows"]],
-        caption="硬编码阈值", empty="没有阈值"))
+          str(r.get("default", "")), html.escape(r.get("source", "代码")),
+          html.escape(r.get("problem") or r["note"])] for r in data["rows"]],
+        caption="生效阈值", empty="没有阈值"))
     body.append(f'<p class="hint">{html.escape(data["note"])}</p>')
     return "".join(body)
 

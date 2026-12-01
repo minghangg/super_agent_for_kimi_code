@@ -276,6 +276,7 @@ config/                白名单：允许碰哪个项目、哪张单、哪个动
 - **两张白名单，两个不同的问题。** 一张说「这个引擎能碰哪些单」，另一张说「它能做哪些动作」。分开检查，按这个顺序。
 
 设计与实际完成度：[docs/STATUS.md](docs/STATUS.md)。约定与隐私门禁：[AGENTS.md](AGENTS.md)。
+上下文闸的六条线及其配置写法：[docs/ctx_gate.md](docs/ctx_gate.md)。
 
 ## 关于数字
 

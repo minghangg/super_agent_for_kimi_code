@@ -198,36 +198,27 @@ def _available(catalog=None) -> dict:
 
 
 def thresholds(doc: dict) -> dict:
-    """T2/T3: the numbers that live in **code**, shown so nobody hunts for a key.
+    """T2/T3: the ctx-gate lines in force, plus growth/config numbers.
 
-    Read from the modules themselves rather than copied here: a threshold that
-    drifted from the code would be the worst kind of documentation. ``editable``
-    is false for all of them this milestone — configuring them is its own ticket,
-    and a page that implied otherwise would invite hand edits to a gate.
+    Since #173 the six ctx-gate numbers are **configuration**
+    (``ctx_gate.thresholds.*``), so the rows come from the one parser that also
+    feeds the gate: what this page shows is what the gate applies, with the
+    built-in default beside it and the source spelled out. ``editable`` stays
+    false -- this page is the read-only half; a wrong value is fixed in the file,
+    where the gate's WARN already points.
     """
-    from . import ctx_gate, decide_watch
+    from . import ctx_gate_thresholds, decide_watch
 
-    entries = [
-        {"group": "ctx_gate", "name": "oneshot_refuse", "value": ctx_gate.THRESHOLD_ONESHOT_REFUSE,
-         "note": "一次性 worker 的拒绝线"},
-        {"group": "ctx_gate", "name": "refuse", "value": ctx_gate.THRESHOLD_REFUSE,
-         "note": "长命角色的拒绝线"},
-        {"group": "ctx_gate", "name": "pm_warn", "value": ctx_gate.PM_TIERS["warn"],
-         "note": "pm- 系预警线"},
-        {"group": "ctx_gate", "name": "pm_refuse", "value": ctx_gate.PM_TIERS["refuse"],
-         "note": "pm- 系拒绝线"},
-        {"group": "ctx_gate", "name": "handoff", "value": ctx_gate.THRESHOLD_HANDOFF,
-         "note": "交接线"},
-        {"group": "ctx_gate", "name": "force_hard", "value": ctx_gate.THRESHOLD_FORCE_HARD,
-         "note": "硬顶"},
+    entries = ctx_gate_thresholds.page_rows(doc)
+    entries.append(
         {"group": "delivery", "name": "max_per_day",
          "value": decide_watch.DELIVERY_MAX_PER_DAY,
-         "note": "单张单每日交付提醒上限（熔断）"},
-    ]
-    for row in entries:
-        row["editable"] = False
+         "note": "单张单每日交付提醒上限（熔断）",
+         "default": decide_watch.DELIVERY_MAX_PER_DAY, "source": "代码",
+         "editable": False})
     return {"rows": entries,
-            "note": "阈值写死在代码里：改需改代码并重跑测试；配置化另立单（#151 T2/T3）"}
+            "note": "ctx_gate 六项取自 agent.json 的 ctx_gate.thresholds；"
+                    "未配置即默认值，非法值启动时 WARN 并回退。本页只读。"}
 
 
 def charters(doc: dict) -> dict:

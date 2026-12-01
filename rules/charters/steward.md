@@ -68,6 +68,8 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 **`ctx_gate.py --name steward` 返回 4 或 5**。
 动作：写 `state/asst_handoff/steward_<YYYYMMDD-HHmm>.md`（已验证／未验证／下一步），交新任 steward，旧会话归档。
 
+上面这些数字是**默认值**，部署可在 `agent.json` 的 `ctx_gate.thresholds` 里改；含义、配置写法与非法值处置见 `docs/ctx_gate.md`（#173）。改线不改判定顺序。
+
 ## 5. 新轨通用纪律
 
 派到新轨（safkc 引擎 / `new_workbench`）时，四条硬约束全部适用，条文只维护在一处：

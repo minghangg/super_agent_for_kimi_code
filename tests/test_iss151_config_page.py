@@ -107,16 +107,36 @@ class TestRows(_Base):
         self.assertEqual(data["trash"]["source"], "default")
         self.assertEqual(Path(data["trash"]["path"]), self.root / "trash")
 
-    def test_the_thresholds_are_read_from_the_code(self):
-        from super_agent import ctx_gate, decide_watch
+    def test_the_thresholds_come_from_the_config_with_the_default_beside(self):
+        from super_agent import ctx_gate_thresholds, decide_watch
 
         values = {row["name"]: row["value"]
                   for row in self.data()["thresholds"]["rows"]}
-        self.assertEqual(values["oneshot_refuse"], ctx_gate.THRESHOLD_ONESHOT_REFUSE)
+        self.assertEqual(values["oneshot_refuse"],
+                         ctx_gate_thresholds.DEFAULTS["oneshot_refuse"])
         self.assertEqual(values["max_per_day"], decide_watch.DELIVERY_MAX_PER_DAY)
         self.assertFalse(any(row["editable"]
                              for row in self.data()["thresholds"]["rows"]),
-                         "T2/T3 只展示：本单不做阈值配置化")
+                         "T2/T3 只展示：阈值只在文件里改")
+
+    def test_a_configured_threshold_shows_as_configured(self):
+        (self.root / "config" / "agent.json").write_text(json.dumps(
+            {**AGENT, "ctx_gate": {"thresholds": {"oneshot_refuse": 0.2}}}),
+            encoding="utf-8")
+        rows = {row["name"]: row for row in self.data()["thresholds"]["rows"]}
+        self.assertEqual(rows["oneshot_refuse"]["value"], 0.2)
+        self.assertEqual(rows["oneshot_refuse"]["source"], "配置")
+        self.assertEqual(rows["oneshot_refuse"]["default"], 0.35)
+        self.assertEqual(rows["refuse"]["source"], "默认")
+
+    def test_an_illegal_threshold_shows_the_default_and_the_reason(self):
+        (self.root / "config" / "agent.json").write_text(json.dumps(
+            {**AGENT, "ctx_gate": {"thresholds": {"refuse": 1.5}}}),
+            encoding="utf-8")
+        rows = {row["name"]: row for row in self.data()["thresholds"]["rows"]}
+        self.assertEqual(rows["refuse"]["value"], 0.60)
+        self.assertEqual(rows["refuse"]["source"], "默认")
+        self.assertIn("refuse=1.5", rows["refuse"]["problem"])
 
     def test_the_charters_are_listed_from_the_directory(self):
         data = self.data()["charters"]
