@@ -78,6 +78,31 @@ class StateMachine(unittest.TestCase):
         plan = state.back_plan(rec, "bound")
         self.assertIn("收不回", plan["reason"])
 
+    def test_back_from_dispatched_never_archives_a_reused_session(self):
+        """QA 7309923077 P0-1: being further along does not make it ours.
+
+        The dispatched branch used to bypass ``session_created_here``, so a
+        ``back`` from ``dispatched`` archived a worker somebody else was running.
+        """
+        rec = self.record(step="dispatched", session="session_" + "d" * 32,
+                          session_created_here=False)
+        plan = state.back_plan(rec, "checked")
+        self.assertFalse(plan["archive"])
+        self.assertNotIn("本工具建的", plan["reason"])
+        self.assertIn("收不回", plan["reason"])
+
+    def test_back_from_dispatched_archives_what_this_tool_created(self):
+        rec = self.record(step="dispatched", session="session_" + "e" * 32,
+                          session_created_here=True)
+        self.assertTrue(state.back_plan(rec, "checked")["archive"])
+
+    def test_back_from_bound_archives_only_a_created_session(self):
+        for created, expected in ((True, True), (False, False)):
+            rec = self.record(step="bound", session="session_" + "f" * 32,
+                              session_created_here=created)
+            self.assertEqual(state.back_plan(rec, "created")["archive"], expected,
+                             f"created_here={created}")
+
     def test_done_cannot_be_walked_back_by_this_tool(self):
         with self.assertRaises(state.StateError):
             state.back_plan(self.record(step="done"), "dispatched")
@@ -287,3 +312,162 @@ class CheckVerdicts(unittest.TestCase):
                            lambda sid: ({}, "门禁无输出"))
         self.assertIn("结论：blocked", text)
         self.assertNotIn("结论：create", text)
+
+
+class Round2Regressions(unittest.TestCase):
+    """The six findings of QA 7309923077, each as a refusal rather than a prose line."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def record(self, step="checked", **extra):
+        """The record **as the step will read it**: saved, then reloaded.
+
+        Handing back the in-memory copy would let a test pass on a dict the real
+        step never sees -- and ``cmd_*`` reloads from disk, so the fixture has to
+        be the file.
+        """
+        rec = state.new_record("demo", 51, "worker")
+        rec["step"] = step
+        rec.update(extra)
+        path = state.state_path(self.root, "demo", 51, "worker")
+        state.save(path, rec)
+        return state.load(path), path
+
+    # -- P0-2: a verdict with no executor is only a comment ------------------
+    def test_blocked_lands_in_the_record_not_only_in_the_printed_line(self):
+        decided = probe.verdict("worker", {"worker": ("session_" + "a" * 32, "wk")},
+                                {}, "门禁无输出")
+        self.assertEqual(decided["verdict"], "blocked")
+        self.assertEqual(decided["gate"]["verdict"], "blocked")
+        self.assertIn("门禁无输出", decided["gate"]["msg"])
+
+    def test_refuse_also_lands_in_the_record(self):
+        decided = probe.verdict("worker", {"worker": ("session_" + "a" * 32, "wk")},
+                                {"verdict": "refuse-35", "code": 8,
+                                 "msg": "≥35%", "kind": "one-shot"})
+        self.assertEqual(decided["gate"]["verdict"], "refuse-35")
+
+    def test_bind_refuses_after_a_blocked_check(self):
+        held = "session_" + "a" * 32
+        rec, path = self.record(session=held,
+                                gate={"verdict": "blocked", "code": None,
+                                      "msg": "x", "kind": ""},
+                                session_created_here=False)
+        self.assertTrue(probe.binding_blocker(rec))
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
+             "--create", "--cwd", "."])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             self.assertRaises(pd.Refused) as ctx:
+            pd.cmd_bind(args)
+        self.assertIn("blocked", str(ctx.exception))
+        self.assertEqual(rec["session"], held, "blocked 之后旧绑定不许被覆盖")
+        self.assertEqual(rec["step"], "checked")
+
+    def test_bind_refuses_after_a_refused_check(self):
+        rec, _path = self.record(session="session_" + "b" * 32,
+                                 gate={"verdict": "refuse-35", "code": 8,
+                                       "msg": "≥35%", "kind": "one-shot"})
+        self.assertIn("refuse-35", probe.binding_blocker(rec))
+
+    def test_bind_is_allowed_after_create_and_after_reuse(self):
+        for word in ("create", "reuse"):
+            rec, _ = self.record(session="", gate={"verdict": word, "code": 0})
+            self.assertEqual(probe.binding_blocker(rec), "", word)
+
+    # -- P0-3: the same sid gate issue_cli applies ---------------------------
+    def test_a_truncated_sid_is_refused_before_it_enters_the_ledger(self):
+        rec, path = self.record()
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
+             "--session", "session_deadbeef", "--activated"])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_thread_key", return_value="o/r#51"), \
+             self.assertRaises(pd.Refused) as ctx:
+            pd.cmd_bind(args)
+        self.assertIn("完整 sid 形态", str(ctx.exception))
+        self.assertEqual(rec.get("session") or "", "")
+        self.assertEqual(rec["step"], "checked")
+
+    def test_the_shape_rule_is_the_one_issue_cli_uses(self):
+        from super_agent import session_ledger
+        self.assertTrue(session_ledger.sid_problem("session_deadbeef"))
+        self.assertEqual(session_ledger.sid_problem(
+            "session_11111111-2222-3333-4444-555555555555"), "")
+
+    # -- P1-4: "cannot read" is not "nothing there" --------------------------
+    def test_a_corrupt_project_table_is_reported_not_swallowed(self):
+        bad = self.root / "projects.json"
+        bad.write_text("{not json", encoding="utf-8")
+        with mock.patch.object(probe.agent_config, "projects", return_value={}), \
+             mock.patch.object(probe.agent_config, "projects_file", return_value=str(bad)):
+            names, problem = probe.github_only_projects(["a"])
+        self.assertEqual(names, [])
+        self.assertIn("读不出", problem)
+
+    def test_an_absent_project_table_is_reported_with_its_path(self):
+        missing = self.root / "nope.json"
+        with mock.patch.object(probe.agent_config, "projects", return_value={}), \
+             mock.patch.object(probe.agent_config, "projects_file",
+                               return_value=str(missing)):
+            names, problem = probe.github_only_projects(["a"])
+        self.assertEqual(names, [])
+        self.assertIn("不存在", problem)
+        self.assertIn(str(missing), problem)
+
+    def test_an_unconfigured_table_is_the_only_silent_empty_answer(self):
+        with mock.patch.object(probe.agent_config, "projects", return_value={}), \
+             mock.patch.object(probe.agent_config, "projects_file", return_value=""):
+            self.assertEqual(probe.github_only_projects(["a"]), ([], ""))
+
+    # -- P1-5: a relative cwd is anchored at the deployment -------------------
+    def test_a_relative_cwd_is_not_resolved_against_the_callers_directory(self):
+        deploy = Path(self.root) / "deploy"
+        with mock.patch.object(probe, "deployment_root", return_value=deploy):
+            got = probe.absolute_cwd(".")
+        self.assertEqual(Path(got), deploy.resolve())
+        self.assertNotEqual(Path(got), Path.cwd().resolve())
+
+    def test_an_absolute_cwd_passes_through(self):
+        given = str(Path(self.root) / "checkout")
+        self.assertEqual(Path(probe.absolute_cwd(given)), Path(given))
+
+    def test_an_empty_cwd_is_refused_rather_than_defaulted(self):
+        with self.assertRaises(LookupError):
+            probe.absolute_cwd("")
+
+    def test_an_undeclared_root_refuses_instead_of_guessing_the_cwd(self):
+        missing = pd.agent_config.WorkbenchRootMissing("未声明")
+        with mock.patch.object(pd.agent_config, "root", side_effect=missing), \
+             mock.patch("super_agent.workbench_root.infer_from_runtime",
+                        return_value=None), \
+             self.assertRaises(LookupError) as ctx:
+            probe.deployment_root(self.root, None)
+        self.assertIn("不要把相对 cwd 按调用方当前目录解析", str(ctx.exception))
+
+    # -- P2-6: one sentence, one place ---------------------------------------
+    def test_the_two_readers_of_a_binding_say_the_same_thing(self):
+        from super_agent import issue_prefix
+        threads = {"o/r#6": {"worker": {"session": "session_" + "a" * 32,
+                                        "name": "wk-x"}}}
+        self.assertEqual(probe.describe_previous("o/r#6", "worker", threads),
+                         issue_prefix.previous_binding("o/r#6", "worker", threads))
+
+    # -- 另记: check is re-runnable ------------------------------------------
+    def test_check_can_run_twice_without_walking_back(self):
+        rec, path = self.record(step="created")
+        args = pd.build_parser().parse_args(
+            ["check", "--project", "demo", "--issue", "51", "--role", "worker"])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_thread_key", return_value="o/r#51"), \
+             mock.patch.object(probe, "bound_sessions", return_value={}), \
+             redirect_stdout(io.StringIO()):
+            pd.cmd_check(args)
+            self.assertEqual(rec["step"], "checked")
+            pd.cmd_check(args)
+        self.assertEqual(rec["step"], "checked")

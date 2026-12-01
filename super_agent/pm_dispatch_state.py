@@ -149,6 +149,12 @@ def back_plan(record: dict, to: str) -> dict:
     the way back (restorable), a session that already existed and was reused must
     be left alone -- archiving somebody else's live worker is not a rollback, it
     is an outage.
+
+    ``session_created_here`` therefore gates **every** branch, including the
+    ``dispatched`` one: being further along does not make a reused session ours
+    to archive (QA 7309923077 P0-1 -- the dispatched branch used to bypass it,
+    and a ``back`` from ``dispatched`` would archive a worker somebody else was
+    running).
     """
     current = record["step"]
     if to not in STEPS:
@@ -157,12 +163,16 @@ def back_plan(record: dict, to: str) -> dict:
         raise StateError(f"back 只能往回走：当前 {current}，目标是 {to}")
     if BACK_COST.get(current) == "refuse":
         raise StateError(f"{current} 不能回退：这一步已交出去，退回请找 supervisor")
-    archive = bool(record.get("session")) and (
-        (to in ("created", "checked") and record.get("session_created_here"))
-        or (to == "checked" and current == "dispatched"))
+    ours = bool(record.get("session")) and bool(record.get("session_created_here"))
+    leaving_bound = current in ("bound", "dispatched")
+    archive = ours and leaving_bound and to in ("created", "checked")
     sent = current == "dispatched"
-    reason = f"{current} → {to}："
-    reason += "会话是本工具建的，回退会归档它（可 restore）" if archive else "无副作用"
+    if archive:
+        reason = f"{current} → {to}：会话是本工具建的，回退会归档它（可 restore）"
+    elif record.get("session"):
+        reason = f"{current} → {to}：无副作用（会话是复用的，不归档别人的活会话）"
+    else:
+        reason = f"{current} → {to}：无副作用"
     if sent:
         reason += "；**已发出的帧收不回**，对方可能已经在做"
     return {"allowed": True, "archive": archive, "reason": reason}

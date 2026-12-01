@@ -104,11 +104,11 @@ def cmd_start(args) -> int:
     table = _allowlist(args.allowlist)
     projects = probe.project_names(table)
     if args.list:
-        for name in projects:
-            entry = probe.entry_of(table, name)
-            print(f"{name}\t{entry.get('repo', '')}\t{entry.get('cwd', '')}"
-                  f"\tmode={entry.get('mode', '')}")
-        extra = probe.github_only_projects(projects)
+        for line in probe.list_rows(table, _runtime_root(), ROOT):
+            print(line)
+        extra, problem = probe.github_only_projects(projects)
+        if problem:
+            print(f"\n[警告] {problem}", file=sys.stderr)
         if extra:
             print(f"\n另有 {len(extra)} 个在 GitHub 项目表里、但不在 allowlist"
                   f"（派了也会被 allowlist 拒）：{', '.join(extra)}", file=sys.stderr)
@@ -149,7 +149,13 @@ def cmd_check(args) -> int:
     decided = probe.verdict(record["role"], bound, gate, gate_error)
     record["gate"] = decided["gate"]
     record["notes"].append(f"check verdict={decided['verdict']}: {decided['reason']}")
-    state.advance(record, "checked")
+    # Re-checking a checked record is legal (QA 7309923077 另记): refusing it
+    # left `blocked`/`refuse` with no way to re-run the gate, so the only way
+    # forward was a `back` that also dropped the record a step. Everything the
+    # gate answers is re-derived here, so a second `check` overwrites rather
+    # than advances.
+    if record["step"] == "created":
+        state.advance(record, "checked")
     state.save(path, record)
     lines = [f"{record['step']} → checked  单 {thread}"]
     lines.append(f"  已绑定 {record['role']} = {sid[:16]}…" if sid else "  未绑定")
@@ -161,8 +167,12 @@ def cmd_check(args) -> int:
 def cmd_bind(args) -> int:
     """Step 3: bind one session, after proving it came up.
 
-    Two refusals protect the ordering (``pm.md`` §3.4, hard constraints 5 and 6):
+    Three refusals protect the ordering (``pm.md`` §3.4, hard constraints 5/6):
 
+    * ``check`` said ``blocked`` or ``refuse`` -- the position is occupied and
+      the gate did not clear it, so this step refuses instead of overwriting a
+      live binding (QA 7309923077 P0-2: the verdict used to live only in the
+      printed line, and ``bind`` never read it);
     * ``--session`` must already be up. A session given here is accepted only
       with ``--activated`` (the operator read the ``activated (`` line) or when
       this tool created it in the same run and saw the line itself;
@@ -172,6 +182,9 @@ def cmd_bind(args) -> int:
     record, path = _load_record(args)
     if record["step"] != "checked":
         raise state.StateError(f"bind 之前必须是 checked，当前 {record['step']}")
+    blocker = probe.binding_blocker(record)
+    if blocker:
+        raise Refused(blocker)
     thread = _thread_key(record, _allowlist(args.allowlist))
     sid, created_here, output = _obtain_session(record, args)
     previous = _previous_binding(thread, record["role"])
@@ -196,6 +209,14 @@ def _obtain_session(record: dict, args) -> tuple[str, bool, str]:
                 "bind 一个已存在的会话必须给 --activated（你亲眼看到 warm-up 打了 "
                 "`[dispatch] activated (`）。没看到就 bind，等于让一个没读章程的会话"
                 "跑完整轮，事后看不出来")
+        # QA 7309923077 P0-3: the same shape gate ``issue_cli bind`` applies, by
+        # calling the same function. A truncated id can never be delivered to,
+        # and ``session_broker.bind_role`` only does ``str(sid)`` -- so this is
+        # the last place that can refuse one, and there is nothing to gain from
+        # a second pattern that could disagree with the first.
+        problem = session_ledger.sid_problem(args.session)
+        if problem:
+            raise Refused(f"--session 不是完整 sid 形态；{problem}")
         return args.session, False, ""
     if not args.create:
         raise Refused("bind 需要 --session <sid> --activated，或 --create 让本工具建一个")
@@ -218,15 +239,24 @@ def _session_cwd(record: dict, args) -> str:
     worker -> the project's ``cwd`` from ``allowlist.json``; qa/at/pm -> the
     declared ``agent.session_root`` (``pm.md`` §3.4's three directories, which do
     not derive from one another).
+
+    A **relative** project ``cwd`` is resolved against the deployment root, not
+    the process's working directory (QA 7309923077 P1-5). ``dispatch_cli`` calls
+    ``os.path.abspath`` on what it is given, so handing it ``"."`` from an
+    allowlist entry would put the worker in whichever directory the PM happened
+    to run from -- measured as the exact accident the Issue's addendum records
+    (a worker created inside the workbench directory because its name looked
+    like the place to put one). The declaration is a fact about the deployment;
+    it cannot mean "wherever the caller stands".
     """
     if args.cwd:
         return str(Path(args.cwd).expanduser())
     if record["role"] == "worker":
-        cwd = str(probe.entry_of(_allowlist(args.allowlist), record["project"])
-                  .get("cwd") or "")
-        if not cwd:
-            raise Refused(f"项目 {record['project']} 在 allowlist 里没有 cwd")
-        return cwd
+        try:
+            return probe.worker_cwd(_allowlist(args.allowlist), record["project"],
+                                    _runtime_root(), ROOT)
+        except LookupError as exc:
+            raise Refused(str(exc)) from None
     try:
         return session_root.session_root()
     except session_root.SessionRootMissing as exc:
