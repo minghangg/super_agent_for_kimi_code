@@ -64,10 +64,45 @@ def role_of(name: str) -> str:
     """
     text = str(name or "").strip().lower()
     for role in ("supervisor", "analyst", "auditor", "reviewer", "steward",
-                 "scout", "worker", "wk", "pm", "qa", "at"):
+                 "scout", "planner", "worker", "wk", "pm", "qa", "at"):
         if text == role or text.startswith(role + "-"):
             return role
     return ""
+
+
+#: Session-key prefix → the exact role name the envelope already enumerates.
+#:
+#: ``role_of`` answers the **prefix as written** (``wk``, ``at``) because two
+#: callers compare it against the role they asked for. Identity needs the other
+#: answer: ``wk-`` is a ``worker`` and ``scout-`` is a ``scout``. Before #174 the
+#: only table that knew this lived in ``envelope.PREFIX_ROLES``, while every
+#: ``envelope_actions`` decision folded all six long-lived prefixes into
+#: ``worker`` - so a scout's ``交接完成`` was recorded under the wrong role.
+#:
+#: ``worker`` appears twice on purpose: ``worker-`` is a legacy spelling of the
+#: same role, and ``at`` is the renamed analyst (#92 §P0-2 归一表).
+EXACT_ROLES = {"supervisor": "supervisor", "pm": "pm", "qa": "qa",
+               "worker": "worker", "wk": "worker", "scout": "scout",
+               "steward": "steward", "auditor": "auditor",
+               "reviewer": "reviewer", "analyst": "analyst", "at": "analyst",
+               "planner": "planner"}
+
+#: The prefixes of the long-lived assistants - the roles a rotation hands over.
+#: ``wk``/``worker`` are absent: a one-shot worker neither rotates nor hands
+#: off, and ``rotation.md`` §8 says so. ``envelope_actions`` reads it to know
+#: which keys the rotation cells apply to.
+ASSISTANT_PREFIXES = ("scout", "steward", "auditor", "reviewer", "analyst",
+                      "at", "planner")
+
+
+def exact_role(name: str) -> str:
+    """The role name a key belongs to (``scout-…`` → ``scout``), else ``""``.
+
+    One table for every reader of an identity: the envelope's ``from_role``, the
+    coverage table's role column, and the rotation route. ``PREFIX_ROLES`` in
+    ``envelope`` is now this dict, so the two cannot answer differently.
+    """
+    return EXACT_ROLES.get(role_of(name), "")
 
 
 def scoped_by(name: str, role: str, project: str) -> bool:

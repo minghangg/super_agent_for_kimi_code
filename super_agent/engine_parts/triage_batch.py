@@ -21,7 +21,7 @@ The host supplies the routers, the allowlist and the event log.
 from __future__ import annotations
 
 from .. import markers
-from . import supervisor_signal
+from . import rotation_route, supervisor_signal
 
 
 def now() -> str:
@@ -90,6 +90,15 @@ def _triage_one(host, index: dict, issue: int, key: str, rec: dict,
     # while staying quiet about the ones that never needed an envelope.
     signal_state = supervisor_signal.wake(host, index, key, issue, comment, env)
     supervisor_signal.record_mismatch(host, env, key, comment, state)
+    # #174: a rotation comment (`交接要求`/`交接就绪`/`交接完成`) rings the session
+    # its `notify` segment names. `supervisor_signal` cannot do it: its recipient
+    # is this thread's PM, and a handoff talks to a named session on either side.
+    rotation_state = rotation_route.wake(host, index, key, issue, comment, env)
+    if rotation_state and state not in ("delivery", "review", "pm_verdict",
+                                        "at_verdict"):
+        summary["rotation_frames"] = int(
+            summary.get("rotation_frames") or 0) + 1
+        return
     if signal_state and state not in ("delivery", "review", "pm_verdict",
                                       "at_verdict"):
         summary["supervisor_signals"] = int(

@@ -43,6 +43,22 @@ def supervisor_signal_text(issue, cid, kind: str, who: str = "") -> str:
     return f"【主管{word}】#{int(issue)}，cid {cid}，请 PM 处理{origin}"
 
 
+def rotation_text(issue, cid, action: str, who: str = "") -> str:
+    """The line a rotation handoff carries (#174).
+
+    ``rotation.md`` §6.1 step 4 promises a frame per rotation comment, and
+    before #174 all three actions produced none: the supervisor learned about a
+    finished handoff from the user.
+
+    ``who`` is the key the author **proved** (a session key resolved to a live
+    session), never the title's text - the title is typed by hand, so it names
+    a claim, not an identity.
+    """
+    origin = f"（{who}）" if who else ""
+    word = str(action or "交接")
+    return f"【{word}】#{int(issue)}，cid {int(cid)}，请接手{origin}"
+
+
 def qa_notice_text(project, issue, cid, verdict, round_no: int = 0) -> str:
     """One QA verdict, addressed to the project PM.
 

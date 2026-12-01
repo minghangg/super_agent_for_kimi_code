@@ -173,6 +173,7 @@ class RoleMapping(unittest.TestCase):
                           ("auditor-x", "auditor"),
                           ("reviewer-x", "reviewer"),
                           ("analyst-x", "analyst"),
+                          ("planner-x", "planner"),
                           ("at-x", "analyst")):
             with self.subTest(key=key):
                 self.assertEqual(envelope.from_role_of(key, verified=True), want)
@@ -188,7 +189,7 @@ class RoleMapping(unittest.TestCase):
         reachable = {envelope.from_role_of(k, verified=True)
                      for k in ("pm-x", "qa-x", "wk-x", "scout-x", "steward-x",
                                "analyst-x", "auditor-x", "reviewer-x",
-                               "supervisor")}
+                               "planner-x", "supervisor")}
         self.assertEqual(reachable, set(envelope.FROM_ROLES))
 
 

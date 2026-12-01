@@ -32,9 +32,9 @@ from __future__ import annotations
 
 from . import sessionkeys
 
-#: The four role families a session key can belong to, in table order. ``worker``
-#: absorbs every delivery role (wk/scout/steward/auditor/reviewer/analyst) because
-#: ``_five_leaf`` treats them alike for a five-part title.
+#: The four role **families** the matrix columns are written in, in table order.
+#: A family decides which cell speaks; the *recorded* role is the exact name
+#: (``scout``, not ``worker``) - see :func:`role_name` (#174).
 ROLES = ("supervisor", "pm", "qa", "worker")
 
 #: The twelve legal actions (``markers.NOTIFY_ACTIONS``), in charter order.
@@ -47,7 +47,10 @@ NOT_NEEDED = "not_needed"
 FORBIDDEN = "forbidden"
 UNREGISTERED = "unregistered"
 
-_MATRIX = {
+#: The four columns #165 wrote, unchanged. ``worker`` here means the **one-shot**
+#: delivery role; the long-lived prefixes read the same cell unless
+#: ``_ASSISTANT_OVERRIDES`` says otherwise (#174).
+_WORKER_CELLS = {
     # ``完工`` is every role's "I finished"; only QA's is a review, and only a
     # non-QA session key is a delivery (``parse_delivery``/``parse_review``
     # already decide the two, so these cells never add a type here).
@@ -80,12 +83,23 @@ _MATRIX = {
              "qa": NOT_NEEDED, "worker": NOT_NEEDED},
     "接单": {"supervisor": NOT_NEEDED, "pm": NOT_NEEDED, "qa": NOT_NEEDED,
              "worker": NOT_NEEDED},
-    "交接要求": {"supervisor": NOT_NEEDED, "pm": NOT_NEEDED, "qa": NOT_NEEDED,
-                 "worker": NOT_NEEDED},
-    "交接完成": {"supervisor": NOT_NEEDED, "pm": NOT_NEEDED, "qa": NOT_NEEDED,
-                 "worker": NOT_NEEDED},
-    "交接就绪": {"supervisor": NOT_NEEDED, "pm": NOT_NEEDED, "qa": NOT_NEEDED,
-                 "worker": NOT_NEEDED},
+    # #174: the three rotation actions. ``rotation.md`` §6.1 step 4 promises a
+    # frame per rotation comment, and every cell here used to say
+    # ``not_needed`` - so a real handoff produced ``envelope.none`` and the
+    # supervisor learned about it from the user.
+    #
+    # ``交接要求`` is the supervisor ordering a handoff. An assistant may not
+    # order its own: that is ``forbidden``, the same shape as a worker's
+    # ``裁决`` - a role typing one word must not start a rotation.
+    "交接要求": {"supervisor": "rotation_request", "pm": FORBIDDEN,
+                 "qa": FORBIDDEN, "worker": FORBIDDEN},
+    # ``交接完成`` / ``交接就绪`` are reports **to** the supervisor: the outgoing
+    # assistant says the handoff doc is written, the new one says it is ready.
+    # A PM rotates too (``rotation.md`` §1), so its cell carries the same type.
+    "交接完成": {"supervisor": NOT_NEEDED, "pm": "rotation_done",
+                 "qa": NOT_NEEDED, "worker": NOT_NEEDED},
+    "交接就绪": {"supervisor": "rotation_ready", "pm": NOT_NEEDED,
+                 "qa": NOT_NEEDED, "worker": NOT_NEEDED},
     "已归档": {"supervisor": NOT_NEEDED, "pm": NOT_NEEDED, "qa": NOT_NEEDED,
                "worker": NOT_NEEDED},
     # A probe is not work. ``parse_delivery`` reads it as a delivery so a probe
@@ -94,22 +108,56 @@ _MATRIX = {
              "worker": "delivery"},
 }
 
+#: Cells where a long-lived assistant differs from the one-shot worker. Absent
+#: actions mean "the worker column already answers it": a scout's ``完工`` is a
+#: delivery, its ``退回`` is forbidden, exactly as before.
+_ASSISTANT_OVERRIDES = {
+    "交接完成": "rotation_done",
+    "交接就绪": "rotation_ready",
+}
+
+#: The long-lived prefixes (``sessionkeys.ASSISTANT_PREFIXES``) as roles.
+ASSISTANTS = ("scout", "steward", "auditor", "reviewer", "analyst", "planner")
+
+_MATRIX = _WORKER_CELLS
+
 _KINDS = frozenset({NOT_NEEDED, FORBIDDEN, UNREGISTERED})
 
 
-def role_family(who: str) -> str:
-    """``supervisor``/``pm``/``qa``/``worker`` for a session key, else ``""``.
+def role_name(who: str) -> str:
+    """The **exact** role of a session key (``scout-…`` → ``scout``), else ``""``.
 
-    The mapping is ``sessionkeys.role_of`` (eleven spellings) folded into the
-    four families the table is written in. Anything else - a bare ``QB``, a
-    name with no role prefix - answers ``""``, which no cell matches.
+    This is what a record should say. ``role_family`` folds an assistant into
+    ``worker`` because that is the column that answers for it; reporting that
+    column as the identity is what made ``events.jsonl`` show ``role: "worker"``
+    for a scout (#174 判据 2).
     """
-    role = sessionkeys.role_of(str(who or ""))
+    return sessionkeys.exact_role(str(who or ""))
+
+
+def role_family(who: str) -> str:
+    """The **column** a session key reads (``supervisor``/``pm``/``qa``/``worker``).
+
+    The six long-lived assistants read the ``worker`` column, which is what
+    keeps #165's 12×4 matrix meaning what it meant; they differ only where
+    ``_ASSISTANT_OVERRIDES`` says so. Identity is :func:`role_name`.
+    """
+    role = sessionkeys.exact_role(str(who or ""))
     if role in ("supervisor", "pm", "qa"):
         return role
-    if role:
-        return "worker"
-    return ""
+    return "worker" if role else ""
+
+
+def _resolve(who: str, action: str) -> str:
+    """The cell for one title: the column's answer, overridden for assistants."""
+    family = role_family(who)
+    if not family:
+        return FORBIDDEN
+    exact = sessionkeys.exact_role(str(who or ""))
+    if exact in ASSISTANTS and action in _ASSISTANT_OVERRIDES:
+        return _ASSISTANT_OVERRIDES[action]
+    row = _MATRIX.get(action)
+    return UNREGISTERED if row is None else row.get(family, FORBIDDEN)
 
 
 def classify(who: str, action: str) -> dict:
@@ -120,16 +168,19 @@ def classify(who: str, action: str) -> dict:
     ``kind`` is one; otherwise ``""`` - a caller that wants "does this message
     carry an envelope?" reads ``type``, and one that wants "should this have
     been recognized?" reads ``kind``.
+
+    ``role`` is the **exact** role (:func:`role_name`), not the column: a record
+    that said ``worker`` for a scout is the misattribution #174 fixes.
     """
     action = str(action or "").strip()
-    family = role_family(who)
+    role = role_name(who)
     if action not in _MATRIX:
-        return {"kind": UNREGISTERED, "type": "", "role": family,
+        return {"kind": UNREGISTERED, "type": "", "role": role,
                 "action": action}
-    cell = _MATRIX[action][family] if family else FORBIDDEN
+    cell = _resolve(who, action) if role else FORBIDDEN
     if cell in _KINDS:
-        return {"kind": cell, "type": "", "role": family, "action": action}
-    return {"kind": "type", "type": cell, "role": family, "action": action}
+        return {"kind": cell, "type": "", "role": role, "action": action}
+    return {"kind": "type", "type": cell, "role": role, "action": action}
 
 
 def unknown_part(body: str, cid) -> dict:
@@ -172,7 +223,11 @@ def five_part(five: dict, *, body: str, cid) -> dict:
 
 
 def cell(who_family: str, action: str) -> str:
-    """The raw table cell, for the coverage printer and its tests."""
+    """The raw table cell for a **column**, for the coverage printer and its tests.
+
+    A column answers for the whole family, so the assistant overrides do not
+    apply here; a caller holding a key passes it to :func:`classify`.
+    """
     row = _MATRIX.get(action)
     if row is None:
         return UNREGISTERED

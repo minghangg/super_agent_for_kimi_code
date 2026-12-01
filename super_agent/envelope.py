@@ -26,22 +26,27 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
+from . import sessionkeys
+
 #: The schema this build speaks. A frame from any other version is refused -
 #: forward compatibility is a decision, never a silent guess (#92 §A.5 反例 3).
 SCHEMA_VERSION = 1
 
 #: The closed type set. Matches ``engine._triage``'s returns plus ``pm_task``
 #: and ``escalation``; ``""`` is what an unrecognised marker maps to (§C.3).
-#: The four #165 names label messages this engine already routes: a five-part
-#: title whose action no stricter parser owned used to read as "unknown marker".
+#: #165's four names and #174's three rotation names label messages this engine
+#: already routes: a five-part title no stricter parser owned used to read as
+#: "unknown marker", and a rotation handoff as "nothing to send".
 TYPES = ("delivery", "review", "pm_verdict", "pm_task", "at_verdict",
          "escalation", "note", "supervisor_reject", "supervisor_close",
-         "supervisor_dispatch", "pm_dispatch")
+         "supervisor_dispatch", "pm_dispatch", "rotation_request",
+         "rotation_ready", "rotation_done")
 
 #: The roles a message may claim. `worker` covers the ``wk-`` prefix; `analyst`
 #: covers both ``analyst-`` and the renamed ``at-`` (#92 §P0-2 归一表).
+#: `planner` joined in #174: a long-lived key prefix nothing could name before.
 FROM_ROLES = ("supervisor", "pm", "qa", "worker", "scout", "steward",
-              "analyst", "auditor", "reviewer")
+              "analyst", "auditor", "reviewer", "planner")
 
 #: Where a message belongs when it names no single thread (#92 §附).
 THREAD_SCOPES = ("issue", "project", "global", "none")
@@ -230,10 +235,9 @@ MARKER_ROLES = {"WK": "worker", "SC": "scout", "ST": "steward",
                 "AT": "analyst"}
 
 #: Which ``from_role`` a ``role_of`` prefix normalises to (§P0-2 末表).
-PREFIX_ROLES = {"supervisor": "supervisor", "pm": "pm", "qa": "qa",
-                "wk": "worker", "worker": "worker", "scout": "scout",
-                "steward": "steward", "auditor": "auditor",
-                "reviewer": "reviewer", "analyst": "analyst", "at": "analyst"}
+#: One table for every reader since #174 (``sessionkeys.EXACT_ROLES``): the
+#: coverage table's role column and this answer must not disagree.
+PREFIX_ROLES = sessionkeys.EXACT_ROLES
 
 #: Every legacy first line this module can read, by the shape it opens with.
 LEGACY_MARKERS = ("WK", "SC", "ST", "AU", "RV", "AT", "PL", "QA", "PM:TASK",
@@ -268,14 +272,14 @@ def from_role_of(claimed_key: str = "", marker: str = "",
     * no claimed key at all → ``""`` as well. Unverified is a meaning, not a
       gap to be filled from the text.
 
-    ``MARKER_ROLES`` and ``PREFIX_ROLES`` are consulted here and nowhere else,
-    so the two tables cannot drift apart from what is actually used.
+    ``MARKER_ROLES`` and ``sessionkeys.EXACT_ROLES`` are consulted here and
+    nowhere else, so the two tables cannot drift apart from what is used.
     """
     if not verified:
         return ""
     from . import sessionkeys
 
-    role = PREFIX_ROLES.get(sessionkeys.role_of(claimed_key), "")
+    role = sessionkeys.exact_role(claimed_key)
     if role:
         return role
     return MARKER_ROLES.get(str(marker or "").upper(), "")
