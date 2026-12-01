@@ -361,7 +361,7 @@ class TestBothEventWritersShareTheBound(Bench):
     create or a restore.
     """
 
-    CFG = {"logs": {"events_max_lines": 10}}
+    CFG = {"logs": {"events_max_lines": 10}}  # noqa: RUF012  只读常量
 
     def test_sess_events_honours_the_configured_bound(self):
         from super_agent import sess_events
@@ -374,7 +374,7 @@ class TestBothEventWritersShareTheBound(Bench):
         self.assertLessEqual(log_rotate.data_rows(live), 10)
 
     def test_both_writers_count_the_same_file(self):
-        from super_agent import session_ledger, sess_events
+        from super_agent import sess_events, session_ledger
 
         for index in range(11):
             session_ledger.emit("session.created", cfg=dict(
@@ -437,14 +437,11 @@ class TestSplitUnderAnOpenHandle(Bench):
             ledger_split.append(self.root, {"t": f"2026-01-0{index + 1}T00:00:00"},
                                 split="monthly")
         live = ledger_split.active_path(self.root)
-        held = open(live, "a", encoding="utf-8")
-        try:
+        with open(live, "a", encoding="utf-8") as held:
             held.write('{"t":"2026-01-09T00:00:00"}\n')
             held.flush()
             result = ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
                                          split="monthly")
-        finally:
-            held.close()
         self.assertEqual(result["archived_to"], "ledger-2026-01.jsonl")
         rows, _bad = ledger_split.read_rows(self.root)
         self.assertEqual(len(rows), 5, "归档 + 当月合计必须一行不少")
@@ -467,10 +464,9 @@ class TestSplitUnderAnOpenHandle(Bench):
         def short_write(self_path, data):
             real(self_path, data[:2])
 
-        with mock.patch.object(Path, "write_bytes", short_write):
-            with self.assertRaises(ledger_split.LedgerSplitError):
-                ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
-                                    split="monthly")
+        with mock.patch.object(Path, "write_bytes", short_write),                 self.assertRaises(ledger_split.LedgerSplitError):
+            ledger_split.append(self.root, {"t": "2026-02-01T00:00:00"},
+                                split="monthly")
         self.assertEqual(live.read_bytes(), before, "未截断，历史仍在当月文件里")
 
 
@@ -617,8 +613,7 @@ class TestNothingArrivesLostBetweenCopyAndTruncate(Bench):
             if target.name.startswith("ledger-") and not state["fired"]:
                 state["fired"] = True
                 with open(live, "a", encoding="utf-8") as fh:
-                    for row in rows:
-                        fh.write(json.dumps(row) + "\n")
+                    fh.write("".join(json.dumps(row) + "\n" for row in rows))
             return written
 
         Path.write_bytes = hooked
