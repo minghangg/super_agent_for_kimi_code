@@ -14,13 +14,21 @@ this action, and does that action produce an envelope?" Every cell of the
 ``type``
     a registered envelope type (``envelope.TYPES``); the message carries meaning.
 ``not_needed``
-    a legal action that needs no envelope (``接单``, ``已归档``, and - since
-    #174 - ``交接要求`` from a one-shot ``wk-`` key or ``交接完成`` from the
-    supervisor): the dispatch/receipt path already carries it, so treating it
-    as an unknown marker is noise, not a defect. The three rotation actions are
-    **not** in this group any more: ``交接就绪``/``交接完成`` from a rotating
-    role carry ``rotation_ready``/``rotation_done``, and ``交接要求`` from the
-    supervisor carries ``rotation_request``.
+    a legal action that needs no envelope: the dispatch/receipt path already
+    carries it, so treating it as an unknown marker is noise, not a defect.
+    ``coverage()`` answers ``not_needed`` for **17 of the 48 cells** -
+    ``接单`` (all four roles), ``已归档`` (all four), ``收口``/``告警``/``派单``
+    from the roles that only annotate, ``调试`` from QA, and from the rotation
+    column **one cell only**: ``交接完成`` from the supervisor.
+    Every other rotation cell carries a type: ``交接要求`` from the supervisor
+    is ``rotation_request``; ``交接就绪``/``交接完成`` from ``pm``/``qa`` and
+    from the long-lived prefixes that read the ``worker`` column are
+    ``rotation_ready``/``rotation_done``. ``交接要求`` from a non-supervisor is
+    ``forbidden``, not ``not_needed``.
+    A one-shot ``wk-`` key is the exception the table cannot spell: ``_resolve``
+    answers ``not_needed`` for its ``交接完成``/``交接就绪`` (``rotation.md`` §8:
+    a one-shot worker does not rotate), which is why those two are not among
+    the 17.
 ``forbidden``
     a role that may **not** use this action (``[wk-…]-[裁决]``). It stays
     untyped on purpose - a worker typing one word must never release its own

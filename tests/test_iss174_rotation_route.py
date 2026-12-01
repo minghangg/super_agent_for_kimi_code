@@ -181,6 +181,65 @@ class OneSetNotThree(unittest.TestCase):
                          "rotation_done")
 
 
+class TheDocstringMatchesTheMatrix(unittest.TestCase):
+    """#174 r5 (SR cid 7327553689, QA r4 cid 7318747408): prose must not lie.
+
+    Round 3 rewrote the ``not_needed`` paragraph into per-cell claims without
+    checking them against ``coverage()``, and produced two false statements: a
+    one-shot ``wk-`` key's ``交接要求`` described as needing no envelope (it is
+    ``forbidden``), and ``交接就绪`` pinned to ``not_needed`` (it is
+    ``rotation_ready``). No code reads the paragraph, so nothing caught it.
+
+    These assertions pin the facts the paragraph states, so the next wording
+    change has a failing test instead of a reviewer.
+    """
+
+    def test_the_not_needed_count_and_its_rotation_member(self):
+        rows = [r for r in envelope_actions.coverage()
+                if r["cell"] == envelope_actions.NOT_NEEDED]
+        self.assertEqual(len(rows), 17, "docstring 写的就是 17 格")
+        rotation = {(r["action"], r["role"]) for r in rows
+                    if r["action"].startswith("交接")}
+        self.assertEqual(rotation, {("交接完成", "supervisor")},
+                         "交接类 not_needed 只有这一格")
+
+    def test_the_cells_the_docstring_lists_are_exactly_the_not_needed_ones(self):
+        rows = [r for r in envelope_actions.coverage()
+                if r["cell"] == envelope_actions.NOT_NEEDED]
+        by_action = {}
+        for row in rows:
+            by_action.setdefault(row["action"], set()).add(row["role"])
+        self.assertEqual(by_action["接单"], {"supervisor", "pm", "qa", "worker"})
+        self.assertEqual(by_action["已归档"], {"supervisor", "pm", "qa", "worker"})
+        self.assertEqual(by_action["收口"], {"pm", "qa", "worker"})
+        self.assertEqual(by_action["告警"], {"qa", "worker"})
+        self.assertEqual(by_action["派单"], {"qa", "worker"})
+        self.assertEqual(by_action["调试"], {"qa"})
+
+    def test_the_four_sentences_the_reviewer_probed(self):
+        # QA r4's exact reproduction, kept as assertions.
+        self.assertEqual(envelope_actions.classify("wk-x-1", "交接要求")["kind"],
+                         envelope_actions.FORBIDDEN)
+        self.assertEqual(envelope_actions.cell("worker", "交接要求"),
+                         envelope_actions.FORBIDDEN)
+        self.assertEqual(envelope_actions.cell("supervisor", "交接就绪"),
+                         "rotation_ready")
+        self.assertEqual(envelope_actions.cell("supervisor", "交接完成"),
+                         envelope_actions.NOT_NEEDED)
+
+    def test_a_one_shot_worker_is_exempt_but_not_in_the_table(self):
+        # The docstring says these two are not among the 17 because ``_resolve``
+        # answers them, not because the matrix does.
+        for action in ("交接完成", "交接就绪"):
+            with self.subTest(action=action):
+                self.assertEqual(
+                    envelope_actions.classify("wk-x-1", action)["kind"],
+                    envelope_actions.NOT_NEEDED)
+                self.assertEqual(envelope_actions.cell("worker", action),
+                                 "rotation_" + ("done" if action == "交接完成"
+                                                else "ready"))
+
+
 class TheRole(unittest.TestCase):
     """Criterion 2: ``scout-`` is a scout, not a worker."""
 
