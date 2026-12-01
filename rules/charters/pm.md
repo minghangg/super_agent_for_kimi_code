@@ -45,7 +45,7 @@ IDX=$(python -m super_agent.cli inspect --json | python -c "import json,sys,path
 # 2) 再路由
 python -m super_agent.pm_router --packet <packet.json> --event <事件> \
   --verdict <QA 结论> --index "$IDX" \
-  --task-output D:/temp_safkc/<assignment>.txt
+  --task-output <临时目录>/<assignment>.txt
 # 其他事件同样使用 --task-output，PM 不改写生成文本。
 ```
 

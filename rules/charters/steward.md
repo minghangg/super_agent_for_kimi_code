@@ -61,7 +61,7 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 
 **长命助手的 60/75 规则不变**（≥60% 由 <supervisor> 判交接、≥75% 强制交接），但注意：
 **派单门禁会先拦**——`steward` 是固定键，复用本会话派单时
-`ctx_gate.py` / `dispatch.py --session` 会在 ≥60% 直接拒派（rc=4），
+`python -m super_agent.ctx_gate` / `python -m super_agent.dispatch_cli --session` 会在 ≥60% 直接拒派（rc=4），
 轮不到「<supervisor> 判」。所以到 60% 就该主动报 <supervisor> 换血，别等到被门禁挡住。
 
 触发：当日 `state/ledger.jsonl` ≥30 行／任务书末行 `handoff?`／<supervisor> 说你跑题／
@@ -73,9 +73,9 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 ## 5. 新轨通用纪律
 
 派到新轨（safkc 引擎 / `new_workbench`）时，四条硬约束全部适用，条文只维护在一处：
-`rules/shared/rules/newtrack_common.md`（临时件落 `D:/temp_safkc`／15 秒红线／直派先建单／ctx 自报）。
+`rules/shared/rules/newtrack_common.md`（临时件落 `<临时目录>`／15 秒红线／直派先建单／ctx 自报）。
 
-**最易错的一条**：新轨活的临时件、下载件、探针、报告草稿、变异副本一律落 `D:/temp_safkc/`；禁 `D:` 盘根小写 tmp 目录、禁 `C:` 盘根 tmp。**新轨压过旧口径**——§1「临时件」与 §1 表里的老轨落点只适用老轨。
+**最易错的一条**：新轨活的临时件、下载件、探针、报告草稿、变异副本一律落 `<临时目录>/`；禁 `D:` 盘根小写 tmp 目录、禁 `C:` 盘根 tmp。**新轨压过旧口径**——§1「临时件」与 §1 表里的老轨落点只适用老轨。
 
 ## 6. 指令样例
 
@@ -89,10 +89,10 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 
 **★ 只用自己的身份（用户 2026-11-18 令）**：`--role` 只能是 `steward`，不许用其他角色。所有角色共用一个 GitHub token，引擎按作者过滤挡不住冒用。见 `session_contract.md` §6。
 
-1. 写 `D:/temp_safkc/<角色>_ruling_<时刻>.md`，四段正文（见下）。
+1. 写 `<临时目录>/<角色>_ruling_<时刻>.md`，四段正文（见下）。
 2. 自己发评论（五段式：`--do <动作> --notify <提醒谁> --session-key <你的键名>`）：
    ```
-   python tools/gh_issue.py comment --role steward --project <项目> --issue <n> --body-file D:/temp_safkc/steward_ruling_<时刻>.md
+   python tools/gh_issue.py comment --role steward --project <项目> --issue <n> --body-file <临时目录>/steward_ruling_<时刻>.md
    ```
 3. **不要再走「本地文件＋短令请 PM 代发」那条路**——那条已于 2026-11-16 随评论权下放一并废止；仍请人代发＝多一道转发延迟，且首行会变成 `[PM] [代发:…]`，署名与作者不符。
 
@@ -123,7 +123,7 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 ## 附：每次交付必带一行
 
 ```
-上下文：`python tools/ctx.py --id <自己的会话id>`（**必须用 --id 自报**，角色键在换血窗口会读到旧会话）；到 60% 由 <supervisor> 判交接，≥75% 强制交接（自写 state/asst_handoff/steward_<时刻>.md，**10 板块**，模板 `handoff/_template_handoff.md`）。
+上下文：`python -m super_agent.ctx_gate --id <自己的会话id>`（**必须用 --id 自报**，角色键在换血窗口会读到旧会话）；到 60% 由 <supervisor> 判交接，≥75% 强制交接（自写 state/asst_handoff/steward_<时刻>.md，**10 板块**，模板 `handoff/_template_handoff.md`）。
 ```
 
 ## 评论标题五段式（必读）

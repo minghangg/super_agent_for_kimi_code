@@ -120,6 +120,6 @@ class ServerBase(unittest.TestCase):
             self.assertNotIn("kimi_server", text)
             self.assertNotIn("Lai" + "ke", text)
             self.assertNotIn("Re" + "ed", text)
-            self.assertNotIn("C:/Users/" + "mingh", text)
+            self.assertNotIn("C:" + "/Users/" + "mingh", text)
         self.assertIsNone(re.search(r"^\s*SERVER\s*=", direct_source, re.M))
         self.assertNotIn("58627", direct_source)

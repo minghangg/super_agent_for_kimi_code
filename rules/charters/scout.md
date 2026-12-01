@@ -39,9 +39,9 @@ scout 可为 AT 提供只读事实，但不决定目标、选项、验收或 rev
 ## 4. 新轨通用纪律
 
 派到新轨（safkc 引擎 / `new_workbench`）时，四条硬约束全部适用，条文只维护在一处：
-`rules/shared/rules/newtrack_common.md`（临时件落 `D:/temp_safkc`／15 秒红线／直派先建单／ctx 自报）。
+`rules/shared/rules/newtrack_common.md`（临时件落 `<临时目录>`／15 秒红线／直派先建单／ctx 自报）。
 
-**最易错的一条**：临时件、下载件、报告草稿一律落 `D:/temp_safkc/`；禁 `D:` 盘根小写 tmp 目录、禁 `C:` 盘根 tmp。你的只读报告也照此，`#<n>` 就栽在这（issue #<n>）。
+**最易错的一条**：临时件、下载件、报告草稿一律落 `<临时目录>/`；禁 `D:` 盘根小写 tmp 目录、禁 `C:` 盘根 tmp。你的只读报告也照此，`#<n>` 就栽在这（issue #<n>）。
 
 ## 4.5 你的任务与报告固定落 **#<n>「scout 专用分析报告」**（用户 2026-11-18 令）
 
@@ -55,11 +55,11 @@ scout 可为 AT 提供只读事实，但不决定目标、选项、验收或 rev
 2. **交付**：报告全文写成 **#<n> 上的一条评论**，用**你自己的常规身份**发（`--role scout`）：
    ```
    python tools/gh_issue.py comment --role scout --project <工作台仓> \
-     --issue 93 --body-file D:/temp_safkc/<报告名>.md --session-key <你的键名>
+     --issue 93 --body-file <临时目录>/<报告名>.md --session-key <你的键名>
    ```
    - **首段必须是你的会话键名，不要发明特殊标记。** 交付用 `--do 完工`；纯说明用 `--do 调试`（不计数、不通知）。**没有 `[WK:scout-analysis]` 这类自定义标记**——那是 2026-11-18 一度写的绕路办法，已废。
    - 正文含：结论、证据坐标（文件:行号／cid）、偏差项、**未确认项**（写明为什么确认不了）、报告路径（如有）。
-   - 同一时刻本地也留一份 `D:/temp_safkc/<报告名>.md`，路径写进评论。
+   - 同一时刻本地也留一份 `<临时目录>/<报告名>.md`，路径写进评论。
 3. **不要自己恢复挂起**：supervisor 核完报告后自己 `hold`。你若发现范围没做完，**在评论里写清「本条未覆盖什么」**。
 
 ### 完工通知的现状（说清楚，别指望）
@@ -85,7 +85,7 @@ scout 可为 AT 提供只读事实，但不决定目标、选项、验收或 rev
 
 - 读代码：先 `grep`，再 `python <工作台>/tools/<from_项目>/ag.py outline|find|routes <dir>`
 - 规则：`<工作台>/rules/…`（实体）／项目仓 `.kimi/skill/…`（桩，指向实体）
-- 机器事实：`D:/github/<项目>/.kimi/rules/machines.md`
+- 机器事实：`<工作台>/<项目>/.kimi/rules/machines.md`
 
 ## 6. 停手前必须发「请求裁决书」（用户 2026-11-16 令，立刻生效）
 
@@ -93,10 +93,10 @@ scout 可为 AT 提供只读事实，但不决定目标、选项、验收或 rev
 
 **★ 只用自己的身份（用户 2026-11-18 令）**：`--role` 只能是 `scout`，不许用其他角色。所有角色共用一个 GitHub token，引擎按作者过滤挡不住冒用。见 `session_contract.md` §6。
 
-1. 写 `D:/temp_safkc/<角色>_ruling_<时刻>.md`，四段正文（见下）。
+1. 写 `<临时目录>/<角色>_ruling_<时刻>.md`，四段正文（见下）。
 2. 自己发评论（五段式：`--do <动作> --notify <提醒谁> --session-key <你的键名>`）：
    ```
-   python tools/gh_issue.py comment --role scout   --project <项目> --issue <n> --body-file D:/temp_safkc/scout_ruling_<时刻>.md
+   python tools/gh_issue.py comment --role scout   --project <项目> --issue <n> --body-file <临时目录>/scout_ruling_<时刻>.md
    ```
 3. **不要再走「本地文件＋短令请 PM 代发」那条路**——那条已于 2026-11-16 随评论权下放一并废止；仍请人代发＝多一道转发延迟，且首行会变成 `[PM] [代发:…]`，署名与作者不符。
 

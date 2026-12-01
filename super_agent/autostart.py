@@ -235,8 +235,8 @@ def resolve_root(override: str | None = None) -> Path:
         except workbench_root.WorkbenchRootMissing:
             raise AutostartError(
                 "工作台根未配置：$SAFKC_WORKBENCH 未设。\n"
-                '  设环境变量：setx SAFKC_WORKBENCH "D:/github/<工作台>"\n'
-                "  或跑：safkc init --root D:/github/<工作台>") from None
+                '  设环境变量：setx SAFKC_WORKBENCH "D:/<工作台>"\n'
+                "  或跑：safkc init --root D:/<工作台>") from None
         note = SOURCE_NOTES.get(source, source)
     if not root.is_dir():
         raise AutostartError(f"工作台根不存在：{root}（来自 {note}）")

@@ -65,9 +65,27 @@ PATTERNS = {
     "project name": re.compile(_joined("lai", "ke"), re.IGNORECASE),
     "private account": re.compile(_joined("yuan", "hai", "|", "ming", "hangg"),
                                   re.IGNORECASE),
+    # The first spelling below survives for one reason: it names the actual
+    # owner+repository, so it stays red even in a tree where the generic form
+    # is exempt (see ``EXEMPT``). The generic form is what the gate was missing
+    # (#167 项 4): the old pattern matched one literal owner path and
+    # ``Users/mingh``, so a maintainer's own checkout -- or a scratch directory
+    # under ``temp_<x>`` -- was written into a tracked file and the gate still
+    # said clean. Measured 2026-12-01 on ``rules/shared/skills/delivery_check.md``
+    # before this fix: one such line, zero hits.
+    #
+    # Generic install locations (``Program Files``, ``python3xx``) are
+    # deliberately out of scope: they are the same on every Windows machine, so
+    # they identify nobody, and a documented command line has to show one.
     "host path": re.compile(
-        r"[A-Za-z]:[/\\](?:" + _joined("github[/\\\\]Lai", "ke")
-        + r"|" + _joined("Users[/\\\\]ming", "h") + r")", re.IGNORECASE),
+        r"(?<![A-Za-z0-9])[A-Za-z]:[/\\](?:"
+        + _joined("github(/|\\\\)Lai", "ke")
+        + r"|" + _joined("Users(/|\\\\)ming", "h")
+        + r")", re.IGNORECASE),
+    "drive path": re.compile(
+        r"(?<![A-Za-z0-9])[A-Za-z]:[/\\](?:"
+        + "github|users|temp_[a-z0-9_]+"
+        + r")[/\\]", re.IGNORECASE),
     "machine code": re.compile(r"\bM[12]\b"),
 
     # Token shapes. Every form carries a length floor so ordinary prose and

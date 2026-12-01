@@ -47,7 +47,7 @@ Usage::
 
     python tools/delivery_check.py --issue 149 --base HEAD~1
     python tools/delivery_check.py --issue 149 --base HEAD~1 \\
-        --comment-file D:/temp_safkc/iss149_delivery.md
+        --comment-file <临时目录>/iss149_delivery.md
     python tools/delivery_check.py --json
 """
 from __future__ import annotations

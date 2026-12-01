@@ -27,11 +27,11 @@ description: |
 ## 怎么跑
 
 ```bash
-cd D:/github/super_agent_for_kimi_code
+cd <本仓根>
 
 python tools/delivery_check.py --issue <单号> --base HEAD~1 \
-    --comment-file D:/temp_safkc/iss<单号>_delivery_<日期>.md \
-    --issue-body-file D:/temp_safkc/iss<单号>_body.md
+    --comment-file <临时目录>/iss<单号>_delivery_<日期>.md \
+    --issue-body-file <临时目录>/iss<单号>_body.md
 ```
 
 | 参数 | 用途 |

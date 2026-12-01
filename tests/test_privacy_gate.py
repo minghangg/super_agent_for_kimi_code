@@ -248,6 +248,77 @@ class RuntimePrefixes(unittest.TestCase):
         self.assertIn("data/", gate.RUNTIME_PREFIXES)
 
 
+class DrivePath(unittest.TestCase):
+    """#167 项 4: a maintainer's own drive path must turn the gate red.
+
+    The old ``host path`` pattern matched one literal owner+repository and one
+    user profile, so a shipped skill's ``cd`` into a private checkout scanned
+    clean. Measured 2026-12-01: 36 such lines across the tree, none reported.
+    The two directions matter equally: a pattern that fired on every ``D:/``
+    would force the teaching placeholders (``D:/my_workbench``) out of the
+    README, which is the one thing the fix must not do.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        git(self.root, "init", "-q", "-b", "main")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def track(self, name: str, text: str) -> None:
+        (self.root / name).write_text(text, encoding="utf-8")
+        git(self.root, "add", name)
+
+    def test_a_private_checkout_path_turns_red(self):
+        self.track("skill.md", "cd D:/" + "github/my_checkout\n")
+        hits = gate.scan_files(self.root)
+        self.assertTrue(any("drive path" in h for h in hits), hits)
+
+    def test_a_backslash_spelling_turns_red_too(self):
+        self.track("skill.md", "cd D:\\" + "github\\my_checkout\n")
+        self.assertTrue(any("drive path" in h for h in gate.scan_files(self.root)))
+
+    def test_a_scratch_directory_on_another_drive_turns_red(self):
+        self.track("skill.md", "落 `E:/" + "temp_scratch/x.md`\n")
+        self.assertTrue(any("drive path" in h for h in gate.scan_files(self.root)))
+
+    def test_the_gate_fails_through_main(self):
+        self.track("skill.md", "cd D:/" + "github/my_checkout\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = gate.main([], root=self.root)
+        self.assertEqual(rc, 1, buf.getvalue())
+        self.assertIn("drive path", buf.getvalue())
+
+    def test_teaching_placeholders_stay_green(self):
+        """The half that keeps the fix usable: an example root is not a leak."""
+        self.track("README.md",
+                   "python -m super_agent.cli init --root D:/my_workbench\n"
+                   "{\"cwd\": \"D:/my-project\"}\n"
+                   "D:/definitely/not/here\n")
+        self.assertEqual(gate.scan_files(self.root), [])
+
+    def test_install_locations_are_not_identity(self):
+        """``Program Files``/``python3xx`` are the same everywhere."""
+        self.track("charter.md",
+                   '"D:/program files/python310/python.exe" -m super_agent.cli run\n')
+        self.assertEqual(gate.scan_files(self.root), [])
+
+    def test_the_old_pattern_would_miss_it(self):
+        """Counter-example: the pre-#167 rule answers clean on the same line.
+
+        Without this the fix is unfalsifiable -- an added pattern "works"
+        whether or not it was the thing that was missing.
+        """
+        old = re.compile(r"[A-Za-z]:[/\\](?:github[/\\]Lai"
+                         r"|Users[/\\]mingh)", re.IGNORECASE)
+        text = "cd D:/" + "github/my_checkout"
+        self.assertIsNone(old.search(text))
+        self.assertIsNotNone(gate.PATTERNS["drive path"].search(text))
+
+
 class CredentialValue(unittest.TestCase):
     """The ``credential value`` shape: key name, assignment, long literal.
 

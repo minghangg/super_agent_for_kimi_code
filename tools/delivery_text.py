@@ -53,7 +53,7 @@ def check_counterexample_evidence(comment: str, report: Report) -> None:
     if not cited:
         report.add("warn", "no_ce_script",
                    "交付里没有反例脚本路径",
-                   fix="写 `D:/temp_safkc/<名字>.py`，便于复核")
+                   fix="写 `<临时目录>/<名字>.py`，便于复核")
         return
     for raw in cited:
         path = Path(raw)

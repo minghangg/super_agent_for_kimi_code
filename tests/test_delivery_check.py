@@ -151,7 +151,7 @@ class CounterexampleEvidence(unittest.TestCase):
     def test_a_cited_script_that_does_not_exist_blocks(self):
         report = delivery_core.Report()
         delivery_text.check_counterexample_evidence(
-            "反例见 `D:/temp_safkc/nonexistent_probe_xyz.py`", report)
+            "反例见 `D:/no-such-root/nonexistent_probe_xyz.py`", report)
         self.assertIn("ce_script_missing", [f.code for f in report.blocks])
 
     def test_a_cited_script_that_exists_is_fine(self):
@@ -196,7 +196,7 @@ class ExitCodes(unittest.TestCase):
 
     def test_a_missing_comment_file_is_rc_2(self):
         rc = dc.main(["--base", "HEAD", "--comment-file",
-                      "D:/temp_safkc/definitely_not_here_xyz.txt"])
+                      "D:/no-such-root/definitely_not_here_xyz.txt"])
         self.assertEqual(rc, 2)
 
     def test_clean_reports_exit_zero(self):

@@ -44,10 +44,10 @@
 
 **★ 只用自己的身份（用户 2026-11-18 令）**：`--role` 只能是 `reviewer`，不许用其他角色。所有角色共用一个 GitHub token，引擎按作者过滤挡不住冒用。见 `session_contract.md` §6。
 
-1. 写 `D:/temp_safkc/<角色>_ruling_<时刻>.md`，四段正文（见下）。
+1. 写 `<临时目录>/<角色>_ruling_<时刻>.md`，四段正文（见下）。
 2. 自己发评论（五段式：`--do <动作> --notify <提醒谁> --session-key <你的键名>`）：
    ```
-   python tools/gh_issue.py comment --role reviewer --project <项目> --issue <n> --body-file D:/temp_safkc/reviewer_ruling_<时刻>.md
+   python tools/gh_issue.py comment --role reviewer --project <项目> --issue <n> --body-file <临时目录>/reviewer_ruling_<时刻>.md
    ```
 3. **不要再走「本地文件＋短令请 PM 代发」那条路**——那条已于 2026-11-16 随评论权下放一并废止；仍请人代发＝多一道转发延迟，且首行会变成 `[PM] [代发:…]`，署名与作者不符。
 

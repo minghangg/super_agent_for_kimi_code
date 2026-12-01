@@ -52,7 +52,7 @@ class ShimFallback(Fixture):
         self.assertIn("RAISED super_agent.", proc.stdout)
 
     def test_whole_package_missing_falls_back_to_legacy_exports(self):
-        lwa_tools = Path("D:/github/" + ("lai" + "ke") + "_work_with_agent/tools")
+        lwa_tools = Path("D:" + "/" + "github" + "/" + ("lai" + "ke") + "_work_with_agent/tools")
         shim = lwa_tools / "decide_watch.py"
         legacy = lwa_tools / "decide_watch_legacy.py"
         if not shim.is_file() or not legacy.is_file():

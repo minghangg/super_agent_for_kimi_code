@@ -24,7 +24,7 @@ Usage::
     python tools/keyname_scan.py --issue 86 --cid 6900753114 --public-issue
 
     # repository files and documentation trees still scan normally
-    python tools/keyname_scan.py --file D:/temp_safkc/some_document.md
+    python tools/keyname_scan.py --file <临时目录>/some_document.md
     python tools/keyname_scan.py --dir assistants --dir playbooks
 """
 from __future__ import annotations

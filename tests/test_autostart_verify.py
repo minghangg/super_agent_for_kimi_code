@@ -167,9 +167,9 @@ class TokenTest(unittest.TestCase):
     """P0-1: absolute path tokens, not basenames."""
 
     def test_two_checkouts_are_distinguishable(self) -> None:
-        lwa = autostart.token_paths(PYW + r' "D:\github\lwa\tools\wss_bus.py" --daemon')
+        lwa = autostart.token_paths(PYW + r' "X:\wb-a\tools\wss_bus.py" --daemon')
         saf = autostart.token_paths(
-            PYW + r' "D:\github\safkc\tools\wss_bus.py" --daemon')
+            PYW + r' "X:\wb-b\tools\wss_bus.py" --daemon')
         self.assertEqual(len(lwa), 1)
         self.assertEqual(len(saf), 1)
         self.assertNotEqual(autostart._normalize(lwa[0]),
@@ -183,7 +183,7 @@ class TokenTest(unittest.TestCase):
 
     def test_unquoted_path_is_found(self) -> None:
         tokens = autostart.token_paths(
-            r'"D:\program files\python310\pythonw.exe" D:\github\lwa\tools\wss_bus.py --daemon')
+            r'"D:\program files\python310\pythonw.exe" X:\wb-a\tools\wss_bus.py --daemon')
         self.assertEqual([Path(t).name for t in tokens], ["wss_bus.py"])
 
     def test_zero_tokens_is_reported(self) -> None:

@@ -78,7 +78,7 @@ python -m super_agent.dispatch_cli --session <目标 sid> \
 
 **判据（缺一不算送达）**：
 
-- `python tools/ctx.py <目标键名>` 的 `busy=` 变 **True**；或
+- `python -m super_agent.ctx_gate --name <目标键名>` 的 `busy=` 变 **True**；或
 - `state/events.jsonl` 出现对应 `task` 事件。
 
 **只看「评论已发出」不算送达。** 声称「已通知 PM」但无上述证据 ⇒ 视为未通知。
@@ -102,7 +102,7 @@ python -m super_agent.dispatch_cli --session <目标 sid> \
 ```bash
 # 前台启动，直接看报错（不要继续 Hidden 盲试）
 SAFKC_AGENT_CONFIG=<工作台>/new_workbench/config/agent.json \
-  "D:/program files/python310/python.exe" -m super_agent.cli run \
+  "<python>" -m super_agent.cli run \
   --mode assist --interval 60 --source live \
   --state-dir <工作台>/new_workbench/data \
   --config <工作台>/new_workbench/engine.json \

@@ -7,7 +7,7 @@ directory **outside** the clone, and runs the commands a new machine would run.
 It is scaffolding, not a product capability: it lives in ``tests/`` so it adds
 no module to ``super_agent/``.
 
-    python tests/change_machine_check.py --clone D:/temp_safkc/cm_<ts> [--forbid <name>]
+    python tests/change_machine_check.py --clone <临时目录>/cm_<ts> [--forbid <name>]
 
 Two environment rules, both measured, both load-bearing:
 
