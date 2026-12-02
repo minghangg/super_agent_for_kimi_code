@@ -91,17 +91,28 @@ def create_session(name: str, cwd: str, timeout: int = 300) -> dict:
 
 
 def post_comment(project: str, issue, body: str, session_key: str, *,
-                 dry_run: bool = False, timeout: int = 120) -> str:
+                 full_name: str, dry_run: bool = False,
+                 timeout: int = 120) -> str:
     """Post the short order through ``issue_cli comment``.
+
+    ``full_name`` is the **GitHub project-table key**, not the allowlist key
+    (SR 7339285191). ``issue_cli`` resolves ``--project`` against that table
+    only, so passing the allowlist key made every ``--post-comment`` fail with
+    ``未知项目`` -- and the "one command, both actions" rule in ``pm.md`` §3 was
+    therefore not executable. The caller maps the name (``probe.github_project_name``)
+    because mapping is a read of the same tables ``start``/``check`` already
+    loaded.
 
     The body goes through a temp **file**, because the short order is full of
     backticks and a shell would eat them (``session_contract.md`` §3.1). The temp
     root comes from :mod:`tempfile`, never a literal path (hard constraint 4).
     """
+    if not full_name:
+        raise OpFailed(f"没有可用于 issue_cli 的项目全名（allowlist 键 {project!r}）")
     tmp = Path(tempfile.gettempdir()) / f"pm_dispatch-{int(issue)}-{session_key[-8:]}.md"
     tmp.write_text(body, encoding="utf-8")
     cmd = [sys.executable, "-m", "super_agent.issue_cli", "comment",
-           "--role", "pm", "--project", project, "--issue", str(int(issue)),
+           "--role", "pm", "--project", full_name, "--issue", str(int(issue)),
            "--body-file", str(tmp), "--session-key", session_key]
     if dry_run:
         cmd.append("--dry-run")
