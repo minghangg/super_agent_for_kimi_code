@@ -143,6 +143,15 @@ class NoticeFixture(unittest.TestCase):
         self.steers.append((sid, text))
         return self.steer_answer
 
+    def retire(self, sid: str) -> None:
+        """Register ``sid`` in this run's retired list (the gate reads the root)."""
+        path = self.state / "retired_sids.json"
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {
+            "version": 1, "retired": {}}
+        data["retired"][sid] = {"at": "2026-12-01T00:00:00+00:00", "key": "pm-fixture",
+                                "replaced_by": "session_newer", "reason": "blood swap"}
+        path.write_text(json.dumps(data), encoding="utf-8")
+
     def notice(self, seq=10, sid="session_probe_fixture", text="【可关单】#55，QA cid 1（P0=0，无必修项）",
                kind=None, **payload):
         body = {"thread": "owner/repo#55", "issue": 55, "sid": sid,
@@ -312,6 +321,89 @@ class BusySteersIdleSends(NoticeFixture):
         self.assertEqual(row["state"], "retry_later")
         self.assertIn("OSError", row["detail"])
         self.assertEqual(self.sends, [], "steer 异常不等于可以改走 send 重投")
+
+
+class RetiredGateAndSeams(NoticeFixture):
+    """#190 QA P0-1 / P1-1 / P1-4: the gate and the two reply shapes.
+
+    Each case is a defect QA reproduced on the first delivery, and each is stated
+    as "which transport ran and what the ledger says".
+    """
+
+    def test_a_retired_sid_is_refused_on_the_steer_branch_too(self):
+        """The retired gate used to live only inside ``sess.py send`` (rc=4).
+
+        Steer talks to the session API directly, so a busy target woke a retired
+        sid while the same sid was refused on the idle path.
+        """
+        self.retire("session_probe_fixture")
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        dw.handle_supervisor_notices([self.notice(seq=400)])
+        self.assertEqual(self.steers, [])
+        self.assertEqual(self.sends, [])
+        row = self.ledger_rows()[-1]
+        self.assertEqual(row["state"], "refused_retired")
+        self.assertIn("退役", row["detail"])
+
+    def test_a_retired_sid_is_refused_on_the_send_branch(self):
+        self.retire("session_probe_fixture")
+        dw.handle_supervisor_notices([self.notice(seq=401)])
+        self.assertEqual(self.sends, [])
+        self.assertEqual(self.ledger_rows()[-1]["state"], "refused_retired")
+
+    def test_a_subprocess_steer_reply_is_read_by_its_exit_code(self):
+        """``(ok, detail)`` and a ``subprocess`` reply must both be understood.
+
+        Reading only the tuple turned ``rc=1``/``rc=2`` into ``ok=True``: a
+        failed steer filed as delivered - the defect this ticket removes, on the
+        other channel.
+        """
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        self.steer_answer = subprocess.CompletedProcess(
+            ["sess.py", "steer"], 1, "", "steer: upstream refused")
+        dw.handle_supervisor_notices([self.notice(seq=402)])
+        row = self.ledger_rows()[-1]
+        self.assertEqual(row["state"], "retry_later")
+        self.assertIn("upstream refused", row["detail"])
+        self.assertEqual(self.sends, [])
+
+    def test_a_subprocess_steer_success_is_delivered(self):
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        self.steer_answer = subprocess.CompletedProcess([], 0, "", "")
+        dw.handle_supervisor_notices([self.notice(seq=403)])
+        self.assertEqual(self.ledger_rows()[-1]["state"], "delivered")
+
+    def test_a_no_active_turn_reply_on_the_subprocess_shape_falls_back_to_send(self):
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        self.steer_answer = subprocess.CompletedProcess(
+            ["sess.py", "steer"], 2, "",
+            "steer: 409 当前没有 active turn —— steer 只能并入正在跑的轮次。")
+        dw.handle_supervisor_notices([self.notice(seq=404)])
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(self.ledger_rows()[-1]["state"], "delivered")
+
+    def test_the_seams_probe_shape_still_steers_a_busy_target(self):
+        """``launcher_parts.seams.probe_session`` returns ``(info, error)``.
+
+        The leg used to unpack it as ``(exists, detail)``, so ``info`` became an
+        empty dict and ``choose()`` always answered SEND - the whole fix was
+        inert on the ``launcher run`` entry.
+        """
+        self.probe_answer = ({"sid": "session_probe_fixture",
+                              "activity": "turn"}, "")
+        dw.handle_supervisor_notices([self.notice(seq=405)])
+        self.assertEqual(len(self.steers), 1)
+        self.assertEqual(self.sends, [])
+
+    def test_the_seams_probe_shape_reports_an_unreachable_console_as_unknown(self):
+        self.probe_answer = ({}, "TimeoutError: console unreachable")
+        dw.handle_supervisor_notices([self.notice(seq=406)])
+        self.assertEqual(self.ledger_rows()[-1]["state"], "retry_later")
+        self.assertIn("TimeoutError", self.ledger_rows()[-1]["detail"])
 
 
 class AtMostOnce(NoticeFixture):

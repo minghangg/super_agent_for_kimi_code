@@ -64,6 +64,13 @@ def choose(detail) -> str:
 def outcome(res) -> tuple[str, str]:
     """``(state, reason)`` for one steer transport reply.
 
+    **Both reply shapes go through :func:`send_result`**, the same one the send
+    branch uses. A subprocess reply (``sess.py steer``) carries its verdict in
+    ``returncode``; a ``(ok, detail)`` tuple carries it in the first element.
+    Reading only the tuple turned ``rc=1``/``rc=2`` into ``ok=True`` - a failed
+    steer reported as delivered, which is the exact defect this ticket exists to
+    remove, reproduced on the other channel.
+
     Three outcomes, and the middle one is the load-bearing case: the 2.5.x
     fallback inside ``direct.steer`` **submits a prompt first** and steers it by
     id afterwards. When that second step fails the frame is already queued as a
@@ -72,24 +79,69 @@ def outcome(res) -> tuple[str, str]:
     ``SUBMITTED``: the caller must treat it like a send whose receipt is
     unknown, never like a miss.
     """
-    ok, detail = _unpair(res)
-    if ok:
+    rc, tail = send_result(res)
+    if rc == SEND_RC_DELIVERED:
         return STEERED, ""
-    reason = _reason_of(detail)
-    if "no active turn" in reason:
-        return NO_TURN, reason
-    if isinstance(detail, dict) and detail.get("prompt_id"):
-        return SUBMITTED, (reason or "steer rejected after the prompt was queued")
-    return FAILED, reason or "steer refused"
+    if _is_no_turn(res, rc):
+        return NO_TURN, tail
+    if _has_prompt_id(res):
+        return SUBMITTED, tail or "steer rejected after the prompt was queued"
+    return FAILED, tail or "steer refused"
+
+
+#: 「没有 active turn」的两种写法。`direct.steer` 返回英文 `err`；`sess.py steer`
+#: 打印中文提示。**判据不能只看截断后的 tail**：`send_result` 压到 160 字符，
+#: 中文提示在前的形态会把中间的英文标记整段截掉。
+_NO_TURN_MARKERS = ("no active turn", "没有 active turn", "没有正在跑的轮次")
+
+
+def _is_no_turn(res, rc: int) -> bool:
+    """这一条 steer 是否「turn 已结束」——唯一的可改走 send 的失败。
+
+    `sess.py steer` 对「无 active turn」用退出码 2（与参数错同档，见
+    `console.py:cmd_steer` 的注释：409 在 Windows 上被截成 153，脚本不便判读）。
+    但 rc=2 **也可能真的是参数错**，两种都必须能分辨：只有文本里出现「没有
+    active turn」才算 no_turn。文本不可读时才退回按码判——那种情况下改走 send
+    的代价是多一轮消息，比把这一轮永久卡在 retry 里小。
+    """
+    text = _raw_tail(res)
+    if text.strip():
+        return any(marker in text for marker in _NO_TURN_MARKERS)
+    return rc == SEND_RC_BAD_ARGS
+
+
+def _raw_tail(res) -> str:
+    """回执的**完整**文本：子进程的 ``stderr``/``stdout``，或 tuple 的第二格。"""
+    if isinstance(res, tuple):
+        detail = res[1] if len(res) > 1 else ""
+        if isinstance(detail, dict):
+            return " ".join(str(detail.get(k) or "") for k in ("err", "error", "reason"))
+        return "" if detail is None else str(detail)
+    return (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "")
+
+
+def _has_prompt_id(res) -> bool:
+    """Did the transport return a prompt id, i.e. queue a prompt before failing?"""
+    if isinstance(res, tuple):
+        return isinstance(res[1] if len(res) > 1 else None, dict) and bool(
+            res[1].get("prompt_id"))
+    return False
 
 
 def deliver(session, text: str, info, *, send, steer, log=None,
-            ) -> tuple[str, str, bool]:
+            retired: str = "") -> tuple[str, str, bool]:
     """Run the chosen action; return the ledger's ``(state, detail, unknown)``.
 
     ``info`` is the session object taken from the probe that just proved the
     target alive - the same probe, not a second one, so the decision and the
     liveness answer describe one instant.
+
+    ``retired`` is :func:`super_agent.retired_sids.check_detail`'s refusal reason
+    for this sid, resolved by the host. **The retired gate lives here, in front of
+    both transports**, because the two channels reach the server differently: the
+    send transport is ``sess.py send``, whose gate is inside that script (rc=4),
+    while steer talks to the session API directly and never passes it. Leaving
+    the gate on one channel refused a retired sid on send and woke it on steer.
 
     ``unknown`` is only ever ``True`` for "cannot tell", and that word has a
     precise meaning here: the notice ledger counts consecutive unknowns and
@@ -97,6 +149,8 @@ def deliver(session, text: str, info, *, send, steer, log=None,
     not that - it has a name and a reason, so it takes the total retry limit and
     finishes as ``undelivered``.
     """
+    if retired:
+        return "refused_retired", retired, False
     if choose(info) == STEER:
         return _by_steer(session, text, send=send, steer=steer, log=log)
     return _by_send(session, text, send=send)
@@ -113,6 +167,9 @@ def _by_steer(session, text, *, send, steer, log) -> tuple[str, str, bool]:
     try:
         res = steer(session, text)
     except Exception as exc:  # noqa: BLE001  transport error = nothing landed this round
+        # ``unknown=False``: the transport said no. It is a *delivery* failure, not
+        # "cannot tell", so it takes the total retry limit instead of converging to
+        # ``probe_unknown`` in three rounds under a name that blames the probe.
         return "retry_later", f"steer 异常 {type(exc).__name__}: {exc}", False
     state, why = outcome(res)
     if state == STEERED:
@@ -131,8 +188,13 @@ def _by_send(session, text, *, send) -> tuple[str, str, bool]:
     try:
         res = send(session, text)
     except Exception as exc:  # noqa: BLE001  send error = nothing landed this round
-        return "retry_later", f"send 异常 {type(exc).__name__}: {exc}", True
-    rc, tail = _send_result(res)
+        # ``unknown=False`` for the same reason as the steer branch above: a
+        # transport that timed out told us *this round failed*, not that the
+        # session's state is unknowable. ``unknown=True`` here used to stop at
+        # ``probe_unknown`` after three rounds - a delivery failure filed under
+        # the probe's name, with 17 of its 20 retries taken away.
+        return "retry_later", f"send 异常 {type(exc).__name__}: {exc}", False
+    rc, tail = send_result(res)
     if rc == SEND_RC_DELIVERED:
         return "delivered", "", False
     if rc == SEND_RC_RETIRED:
@@ -151,7 +213,7 @@ def _by_send(session, text, *, send) -> tuple[str, str, bool]:
     return "indeterminate", f"send rc={rc}（契约外）：按不确定处理 {tail[:160]}", False
 
 
-def _send_result(res) -> tuple[int, str]:
+def send_result(res) -> tuple[int, str]:
     """``(rc, tail)`` for the two reply shapes ``send_transport`` returns.
 
     ``seams.send_transport`` returns ``direct.send``'s ``(ok, detail)``; older
@@ -167,19 +229,3 @@ def _send_result(res) -> tuple[int, str]:
     rc = int(getattr(res, "returncode", 0) or 0)
     tail = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
     return rc, tail[:160]
-
-
-def _unpair(res) -> tuple[bool, object]:
-    if isinstance(res, tuple):
-        return (bool(res[0]) if res else False), (res[1] if len(res) > 1 else "")
-    return bool(res), ""
-
-
-def _reason_of(detail) -> str:
-    if isinstance(detail, dict):
-        for key in ("err", "error", "reason"):
-            value = detail.get(key)
-            if value:
-                return str(value)
-        return str(detail)
-    return str(detail or "")

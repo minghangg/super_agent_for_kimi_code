@@ -17,7 +17,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -33,9 +32,9 @@ from . import autostart as autostart
 from . import ledger_split
 from . import markers
 from .decide_watch_parts import delivery_action as _action
+from . import retired_sids as retired_sids
 from . import session_health as health_mod
 from . import sessionkeys
-from . import paths as kimi_paths
 
 
 @dataclass(frozen=True)
@@ -118,7 +117,7 @@ def missing_injections(config: DecideWatchConfig | None = None) -> list[str]:
     cfg = config or DEFAULT_CONFIG
     required = ("state_root", "workspace_root", "event_source", "heartbeat",
                 "inject_event", "ps_json", "windowless_python", "probe_session",
-                "send_transport", "session_script")
+                "send_transport", "steer_transport", "session_script")
     return [n for n in required if getattr(cfg, n) is None]
 
 
@@ -233,28 +232,27 @@ def _windowless():
     return cfg.windowless_python()
 
 
-def _send(sid: str, text: str, *, timeout: float = 60.0):
+def _send(sid: str, text: str, *, timeout: float = 60.0, channel: str = "send"):
+    """投递通道：`channel="send"` 开新轮，`"steer"` 并进当前 turn。
+
+    **未注入即拒绝**，两条通道同语义（#190 QA P0-1）。回落 `direct.steer` 会让
+    「没装配」等价于「直连生产」——那条路径不经过 `sess.py` 的退役／归档闸，也没过
+    bus 门面的三态 journal。所以这里只读配置，不猜实现。
+    """
     cfg = _cfg()
+    if channel == "steer":
+        if cfg.steer_transport is None:
+            raise RuntimeError("未注入 steer_transport，拒绝静默连生产")
+        return cfg.steer_transport(sid, text)
     if cfg.send_transport is None:
         raise RuntimeError("未注入 send_transport，拒绝静默连生产")
     return cfg.send_transport(sid, text, timeout=timeout)
 
 
-def _send_result(res) -> tuple[int, str]:
-    """``send_transport`` 的两种返回形态 → ``(rc, tail)``。
-
-    ``seams.send_transport`` 返回 ``direct.send`` 的 ``(ok, detail)``；更早的
-    实现返回带 ``returncode`` 的子进程对象。两种都必须接受：只认后者会每轮抛
-    ``AttributeError``（该条不记为已发，于是无限重发）；只认前者会把失败的
-    tuple 读成 ``rc=0``（静默假报已投）。
-    """
-    if isinstance(res, tuple):
-        ok = bool(res[0]) if res else False
-        detail = res[1] if len(res) > 1 else ""
-        return (0 if ok else 1), str(detail or "").strip()[:160]
-    rc = int(getattr(res, "returncode", 0) or 0)
-    tail = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
-    return rc, tail[:160]
+#: ``send_transport``／``steer_transport`` 的两种回执形态 → ``(rc, tail)``。
+#: **只有这一份实现**（#190 QA P1-3）：两份逐字相同的副本会在下一次修其中一个时
+#: 漂移，而漂移的后果就是把失败读成 `rc=0`。
+_send_result = _action.send_result
 
 
 def _probe_session(sid: str):
@@ -685,351 +683,24 @@ def handle(events: list[dict], rsid: str, dry: bool, max_age: float) -> int:
 
 
 # --------------------------------------------------------------------- 主管投递哨（ISS-55）
-# `event.agent.supervisor` 与 `event.agent.project_pm` 的**投递消费端**：事件由
-# engine 注入，本段把它真投进对应会话。三条硬约束（ISS-55 任务书）：
-#   ① 独立一腿，**不进 `WATCH_TYPES`**——`handle()` 用「此刻的 supervisor 键」作目标，
-#      而 `payload.sid` 是发件那一刻解析的，换血后两者会指向不同会话；
-#   ② at-most-once 靠**事件指纹台账**，seq 游标与拍板哨共用（`/events` 排他：
-#      只有 `seq > since` 才会返回，所以「本轮不投且不退游标」＝永久漏投）；
-#   ③ `retry_later` 必须**台账驱动**重试，且台账存**完整 text**（截断会发半句话）。
-SUPERVISOR_NOTICE_EVENT = "event.agent.supervisor"
-PM_NOTICE_EVENT = "event.agent.project_pm"
-NOTICE_EVENT_TYPES = frozenset({SUPERVISOR_NOTICE_EVENT, PM_NOTICE_EVENT})
-SUPERVISOR_FAILED_EVENT = "event.session.supervisor_delivery_failed"
-SUPERVISOR_NOTICE_HEARTBEAT = "supervisor_notice"
-NOTICE_RETRY_LIMIT = 3          # 连续这么多轮仍 unknown ⇒ probe_unknown 终态
-NOTICE_RETRY_MAX_TOTAL = 20     # 总重试上限（任意原因）⇒ undelivered 终态
-# 单次 `/events` 取多少条。**必须等于 daemon 的环容量**（`super_agent/wss_bus.py:97`
-# `RING_SIZE = 5000`）：回退重扫靠 `since=0` 重拉整个环，写小了就等于只重扫环的
-# 尾部，更早的未投事件永远拿不到，而 `since` 随后会跳到环尾 ⇒ 它们永不重扫。
-# 服务端会 `min(limit, RING_SIZE)` 钳住，所以写大安全，写小才是缺陷。
-NOTICE_FETCH_LIMIT = 5000
-EXIT_NOTICE_UNREGISTERED = 12   # 心跳名未注册（启动即报错，绝不带病起跑）
-_NOTICE_LAST_KEYS = ("last_ok_at", "last_ok_seq", "last_fail_at", "last_fail_state",
-                     "last_fail_seq", "pending_indeterminate", "delta")
+# `event.agent.supervisor` 与 `event.agent.project_pm` 的**投递消费端**搬到了
+# ``decide_watch_parts.notice_leg``（#190 QA P0-2）：它是一条自闭环的腿，只拥有
+# 一个台账、一个 last.json 和一条心跳，不碰收单游标、单实例锁和收单 tick。
+# 这里保留同名转发，因为测试与 ``launcher_parts.c2`` 按名字访问它们。
+from .decide_watch_parts import notice_leg as _notice   # noqa: E402
+from .decide_watch_parts.notice_leg import (             # noqa: E402,F401
+    EXIT_NOTICE_UNREGISTERED, NOTICE_EVENT_TYPES, NOTICE_FETCH_LIMIT,
+    NOTICE_RETRY_LIMIT, NOTICE_RETRY_MAX_TOTAL, PM_NOTICE_EVENT,
+    SUPERVISOR_FAILED_EVENT, SUPERVISOR_NOTICE_EVENT,
+    SUPERVISOR_NOTICE_HEARTBEAT, handle_supervisor_notices,
+    notice_cursor_rollback, notice_fingerprint, _notice_append, _notice_last_path,
+    _notice_last_read, _notice_last_write, _notice_rows, _probe_notice_target,
+    _retry_pending, _run_notice_row, _attempt_notice)
 
 
-def _notice_ledger_path() -> Path:
-    return _path("supervisor_notice_ledger_path", "supervisor_notice_ledger.jsonl")
-
-
-def _notice_last_path() -> Path:
-    return _path("supervisor_notice_last_path", "supervisor_notice_last.json")
-
-
-def notice_fingerprint(ev: dict) -> str:
-    """事件指纹：`sha1(seq|ts|type|md5(payload 规范 JSON))[:16]`。
-
-    `sort_keys=True` 是硬要求：同一 payload 只要键序不同就该是同一条，
-    否则 daemon 重启重扫会把「重放」当「新事件」再投一遍。
-    """
-    payload = ev.get("payload")
-    payload = payload if isinstance(payload, dict) else {}
-    canon = json.dumps(payload, sort_keys=True, ensure_ascii=False,
-                       separators=(",", ":"))
-    digest = hashlib.md5(canon.encode("utf-8")).hexdigest()
-    raw = f"{int(ev.get('seq') or 0)}|{ev.get('ts')}|{ev.get('type')}|{digest}"
-    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
-
-
-def _notice_rows() -> dict:
-    """台账**最新态**：同一指纹后写的行覆盖先写的行（追加式，只读时折叠）。"""
-    out: dict = {}
-    try:
-        text = _notice_ledger_path().read_text(encoding="utf-8")
-    except OSError:
-        return out
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and row.get("fp"):
-            out[str(row["fp"])] = row
-    return out
-
-
-def _notice_append(row: dict) -> None:
-    try:
-        p = _notice_ledger_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    except OSError as exc:
-        log(f"[supervisor-notice] 台账写盘失败：{exc}")
-
-
-def _notice_last_read() -> dict:
-    try:
-        d = json.loads(_notice_last_path().read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _notice_last_write(**fields) -> None:
-    st = _notice_last_read()
-    for key in _NOTICE_LAST_KEYS:
-        st.setdefault(key, None)
-    st.update(fields)
-    st["updated"] = datetime.now().isoformat(timespec="seconds")
-    try:
-        p = _notice_last_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, p)
-    except OSError as exc:
-        log(f"[supervisor-notice] last.json 写盘失败：{exc}")
-
-
-def _probe_notice_target(sid: str) -> tuple[bool | None, str, dict]:
-    """三态探测，**查不到 ≠ 死了**：`exists is None` 一律 unknown（走 retry_later）。
-
-    探针异常也只降成 unknown：一次网络抖动不该把通知判死。这层 catch 只包**单次探测**，
-    不是新腿的业务 try（业务异常必须冲出 `_loop`，否则腿死了而进程心跳照旧 ok）。
-
-    第三个返回值是会话对象本身（可能是 `{}`）：#190 要用它的 `activity` 挑投递动作，
-    而再探一次既多花一次往返、又可能读到不同的时刻。
-    """
-    try:
-        exists, detail = _probe_session(sid)
-    except Exception as exc:  # noqa: BLE001
-        return None, f"probe 异常 {type(exc).__name__}: {exc}", {}
-    info = detail if isinstance(detail, dict) else {}
-    if exists is None:
-        why = detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)[:200]
-        return None, why or "无法判定目标会话", info
-    if exists is False:
-        return False, "会话不存在（probe=False）", info
-    if info.get("archived"):
-        return False, "会话已归档（archived=True）", info
-    return True, "", info
-
-
-# `tools/sess.py:72-75` 的退出码契约与逐档映射现在只有一处：`decide_watch_parts.
-# delivery_action`（#190 把投递动作选择与执行放在同一个模块里）。这里不再留副本——
-# 两份常量必然漂移，而漂移的后果是「可能已投」被重发。
-#
-# 契约原文（照抄）：0 = 已投递；1 = 上游明确拒绝（未投，可重试）；2 = 参数错
-# （重试无意义）；3 = 不确定（**可能已投、禁止重发**）；4 = 退役清单拦下；
-# 5 = daemon 已受理但 wire 未见该 promptId（**可能已投**）。
-
-
-def _attempt_notice(row: dict, dry: bool) -> tuple[str, str, bool]:
-    """尝试投递一行台账，返回 `(state, detail, unknown)`。**绝不使用事件外层 sid**。
-
-    `send` 的退出码按 `tools/sess.py:72-75` 逐档映射（见上方常量）：
-    `0`→delivered、`1`→retry_later、`2`→refused_payload、`3|5`→indeterminate、
-    `4`→refused_retired。**rc=3/5 绝不重试**：契约写着「可能已投」。
-
-    第三个返回值 `unknown` 只为 `retry_later` 服务：只有「**无法判定**」才该在
-    连续 N 轮后升级成 `probe_unknown`。`rc=1` 是**原因明确**的上游拒绝，它也待重试，
-    但把它算进 probe 未知会让台账把「对方说不行」记成「我们看不清」。
-    """
-    sid = str(row.get("sid") or "")
-    text = str(row.get("text") or "")
-    if not sid.strip() or not text.strip():
-        return "refused_payload", "payload 缺 sid/text（事件外层 sid 恒为 file，绝不用它）", False
-    exists, why, info = _probe_notice_target(sid)
-    if exists is None:
-        return "retry_later", why, True          # 探测无法判定
-    if exists is False:
-        return "refused_archived", why, False
-    if dry:
-        log(f"[dry-run] 将投递给 {sid[:14]}…：{text[:60]}")
-        return "delivered", "(dry-run 未真发)", False
-    # #190：投递动作二选一（busy ⇒ 并进当前 turn，idle ⇒ 照常发）。判据取自
-    # **同一次探测**的会话对象，不重探；两条通道都用包内客户端，未注入 steer
-    # 时回落 `direct.steer`，与 `send_transport` 包着的 `direct.send` 同源。
-    steer = _cfg().steer_transport
-    if steer is None:
-        from . import direct
-
-        steer = direct.steer
-    return _action.deliver(sid, text, info, send=_send, steer=steer, log=log)
-
-
-def _inject_notice_failure(row: dict, port: int, detail: str) -> None:
-    """出声通道 a1：往 daemon 注入 `event.session.supervisor_delivery_failed`。
-
-    复用 `_emit_supervisor_dead_event` 的同款调用；注入失败要**留一行日志**，
-    否则事后看日志会以为「既没告警也没问题」。
-    """
-    try:
-        body = {
-            "type": "file",
-            "event": SUPERVISOR_FAILED_EVENT,
-            "payload": {
-                "sid": row.get("sid"),
-                "seq": row.get("seq"),
-                "kind": row.get("kind"),
-                "assignment": row.get("assignment"),
-                "state": row.get("state"),
-                "reason": str(detail or "")[:300],
-                "checked_at": datetime.now().isoformat(timespec="seconds"),
-            },
-        }
-        _event_post("/events/inject", body, port=port or wss_bus().PORT)
-    except Exception as exc:  # noqa: BLE001
-        log(f"[supervisor-notice] 事件腿不可用（daemon down：{type(exc).__name__}）"
-            f"——日志那条腿已写，但 /healthz 看不到本次投递失败")
-
-
-def _notice_row_from_event(ev: dict) -> dict:
-    payload = ev.get("payload")
-    payload = payload if isinstance(payload, dict) else {}
-    event_type = str(ev.get("type") or "")
-    text = payload.get("text")
-    text = text if isinstance(text, str) else ""
-    if not text and event_type == PM_NOTICE_EVENT:
-        text = (f"【QA 结论】{payload.get('project')}#{payload.get('issue')} "
-                f"{payload.get('verdict')}，QA cid {payload.get('review_comment_id')}")
-    return {
-        "fp": notice_fingerprint(ev),
-        "seq": int(ev.get("seq") or 0),
-        "ts": ev.get("ts"),
-        "sid": str(payload.get("sid") or payload.get("pm_sid") or ""),
-        "kind": str(payload.get("kind") or
-                    ("qa_review" if event_type == PM_NOTICE_EVENT else "close_ok")),
-        "assignment": str(payload.get("assignment") or ""),
-        "text": text,             # **完整正文**：重试要发全文
-        "text_head": text[:100],  # 给人看的前缀，重试绝不用它
-        "attempts": 0,
-    }
-
-
-def _run_notice_row(row: dict, *, dry: bool, port: int, rows: dict) -> str:
-    state, detail, unknown = _attempt_notice(row, dry)
-    attempts = int(row.get("attempts") or 0) + 1
-    if state == "retry_later" and unknown and attempts >= NOTICE_RETRY_LIMIT:
-        state = "probe_unknown"
-        detail = f"连续 {attempts} 轮无法判定 ⇒ 终态，不再重试：{detail}"
-    elif state == "retry_later" and attempts >= NOTICE_RETRY_MAX_TOTAL:
-        # 原因明确的失败（如 rc=1 上游一直拒绝）也必须收敛：没有总上限就是每轮
-        # 真发一次、永不终止；而 `retry_later` 只写日志、不出声 ⇒ 典型的「只上弦不响」。
-        state = "undelivered"
-        detail = (f"重试 {attempts} 轮仍失败（上限 {NOTICE_RETRY_MAX_TOTAL}）"
-                  f"⇒ 终态，不再重试：{detail}")
-    out = {**row, "state": state, "attempts": attempts,
-           "detail": detail,
-           "state_at": datetime.now().isoformat(timespec="seconds")}
-    _notice_append(out)
-    rows[row["fp"]] = out
-    if state == "delivered":
-        _notice_last_write(last_ok_at=out["state_at"], last_ok_seq=out["seq"])
-        log(f"[supervisor-notice] 已投 seq={out['seq']} kind={out['kind']}"
-            f" sid={str(out['sid'])[:14]}…")
-    elif state != "retry_later":
-        _notice_last_write(last_fail_at=out["state_at"], last_fail_state=state,
-                           last_fail_seq=out["seq"])
-        _inject_notice_failure(out, port, detail)
-        log(f"[supervisor-notice] ⚠ seq={out['seq']} 终态 {state}：{detail}")
-    else:
-        log(f"[supervisor-notice] seq={out['seq']} 本轮未投（{detail}）"
-            f"⇒ 存台账，第 {attempts}/{NOTICE_RETRY_MAX_TOTAL} 轮"
-            f"（探测未知时 {NOTICE_RETRY_LIMIT} 轮即收敛）")
-    return state
-
-
-def handle_supervisor_notices(evs, now: float | None = None, *,
-                              dry: bool = False, port: int = 0,
-                              attempted: set | None = None) -> int:
-    """消费本轮的 supervisor／project_pm 事件，返回实际投出的条数。
-
-    指纹已在台账里 ⇒ 跳过（同 seq 重放、daemon 重启重扫都不重发）。
-    `attempted` 是**本轮**已试过的指纹集合，与 `_retry_pending` 共用一个，
-    这样一轮只算一轮（`NOTICE_RETRY_LIMIT` 数的是轮，不是调用次数）。
-    **不要给它包 try**：腿异常必须冲出 `_loop`，否则「腿死而进程心跳照旧 ok」。
-    """
-    now = time.time() if now is None else now
-    attempted = set() if attempted is None else attempted
-    rows = _notice_rows()
-    delivered = 0
-    for ev in evs or []:
-        if str(ev.get("type") or "") not in NOTICE_EVENT_TYPES:
-            continue
-        fp = notice_fingerprint(ev)
-        if fp in rows:
-            continue
-        row = _notice_row_from_event(ev)
-        if dry:
-            log(f"[dry-run] 将投递 seq={row['seq']} kind={row['kind']}：{row['text'][:60]}")
-            continue
-        attempted.add(fp)
-        if _run_notice_row(row, dry=dry, port=port, rows=rows) == "delivered":
-            delivered += 1
-    _notice_tick_tail(rows, delivered)
-    return delivered
-
-
-def _retry_pending(*, dry: bool = False, port: int = 0,
-                   attempted: set | None = None) -> int:
-    """台账驱动重试：取所有 `state == "retry_later"` 的行逐条重判并重投。
-
-    `/events` 是排他的（只返回 `seq > since`）且 `_loop` 每轮无条件推进游标，
-    所以**等事件重投等于永远等不到**——必须从台账里拿回完整 text 再发一次。
-
-    `attempted` 里已有的指纹本轮跳过：同一进程轮里「消费＋重试」各试一次
-    会偷偷把 3 轮折成 2 轮就升级。
-    """
-    attempted = set() if attempted is None else attempted
-    rows = _notice_rows()
-    delivered = 0
-    for fp, row in list(rows.items()):
-        if row.get("state") != "retry_later" or fp in attempted:
-            continue
-        if dry:
-            log(f"[dry-run] 台账重试 seq={row.get('seq')}：{str(row.get('text'))[:60]}")
-            continue
-        attempted.add(fp)
-        if _run_notice_row(row, dry=dry, port=port, rows=rows) == "delivered":
-            delivered += 1
-    _notice_tick_tail(rows, delivered)
-    return delivered
-
-
-def _notice_tick_tail(rows: dict, delivered: int) -> None:
-    """收尾：pending_indeterminate 落 last.json（a2）＋ 腿心跳（a3）。"""
-    pending = sum(1 for r in rows.values() if r.get("state") == "retry_later")
-    # 终态 indeterminate（rc=3/5，可能已投）与「等重试」是两件事：前者已经不能再发，
-    # 后者还会再试。心跳分两个计数，免得把「已定的悬案」误读成「还在排队」。
-    stuck = sum(1 for r in rows.values() if r.get("state") == "indeterminate")
-    failed = sum(1 for r in rows.values()
-                 if str(r.get("state") or "").startswith("refused_")
-                 or r.get("state") in ("undelivered", "probe_unknown"))
-    last = _notice_last_read()
-    _notice_last_write(pending_indeterminate=pending)
-    # 未注册时 wss_bus 的 write_heartbeat 直接 return ⇒ 心跳文件不生成；
-    # 那种情况已被 notice_registration_problem() 在启动时拦死。
-    _write_hb(SUPERVISOR_NOTICE_HEARTBEAT, {
-        "pending_indeterminate": pending, "indeterminate": stuck,
-        "delivered": delivered, "failed": failed,
-        "last_fail_state": last.get("last_fail_state"),
-        "last_fail_seq": last.get("last_fail_seq")})
-
-
-def notice_cursor_rollback(cursor_seq: int, daemon_seq: int) -> int | None:
-    """游标超前 daemon ⇒ 回退。返回 `delta = cursor - daemon`，否则 None。
-
-    判据用 `cursor > data["seq"]`，**不用 `oldest_seq`**：事件环不持久，重启后为 0。
-    恢复动作在 `_loop` 里做：把 `since` 退回 0 做**全量重扫**——**不是**退到
-    `daemon_seq`，那反而一条都取不到（`/events?since` 排他，窗口事件的 seq 恰好
-    ≤ 现 daemon 的 `seq`）。重扫时已投的靠指纹判重不再发，未投的正好补上。
-    只记 `delta` 不重扫＝把窗口内的事件永久丢掉。
-    """
-    if daemon_seq and int(cursor_seq) > int(daemon_seq):
-        delta = int(cursor_seq) - int(daemon_seq)
-        log(f"[supervisor-notice] ⚠ 游标回退：cursor={cursor_seq} > "
-            f"daemon_seq={daemon_seq}（delta={delta}）——游标归零做全量重扫")
-        _notice_last_write(delta=delta,
-                           rollback_at=datetime.now().isoformat(timespec="seconds"))
-        return delta
-    return None
-
+# 把宿主交给搬走的腿。**在两个模块都 import 完之后**调用（文件末尾），否则会读到
+# 尚未定义的 ``_path``／``log``／``_send``。
+_notice.bind(sys.modules[__name__])
 
 
 # --------------------------------------------------------------------- 活性网（ISS-69 / E61）

@@ -99,6 +99,7 @@ class Fixture(unittest.TestCase):
             windowless_python=lambda: (sys.executable, ""),
             probe_session=lambda sid: (True, {"sid": sid}),
             send_transport=self._transport,
+            steer_transport=self._steer,
             self_test_root=self.root / "selftest",
             fixture_sessions_path=self.fixtures / "sessions.json",
             fixture_bind_path=self.fixtures / "issue_sessions.json",
@@ -107,6 +108,11 @@ class Fixture(unittest.TestCase):
         dw.configure(self.config)
 
     def _transport(self, sid, text, timeout=60.0):
+        self.sends.append((sid, text))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    def _steer(self, sid, text):
+        """#190：steer 通道也是必需注入项，与 `_transport` 同一套记录口径。"""
         self.sends.append((sid, text))
         return subprocess.CompletedProcess([], 0, "", "")
 
@@ -153,7 +159,7 @@ class InjectionBoundary(Fixture):
 
     def test_no_injection_is_parameter_error_and_no_production_access(self):
         dw.configure(dw.DecideWatchConfig())
-        self.assertEqual(len(dw.missing_injections()), 10)
+        self.assertEqual(len(dw.missing_injections()), 11)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             rc = dw.self_check()
@@ -181,7 +187,7 @@ class InjectionBoundary(Fixture):
              "d.DEFAULT_CONFIG.send_transport, len(d.missing_injections()))"],
             cwd=str(ROOT), capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "None None None 10")
+        self.assertEqual(proc.stdout.strip(), "None None None 11")
 
     def test_missing_state_root_raises_instead_of_guessing(self):
         dw.configure(dw.DecideWatchConfig())

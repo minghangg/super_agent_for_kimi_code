@@ -84,6 +84,19 @@ def send_transport(sid: str, text: str, timeout: float = 60.0):
     return direct.send(sid, text)
 
 
+def steer_transport(sid: str, text: str):
+    """``direct.steer`` - the other half of #190's delivery choice.
+
+    Present because the two channels **must be assembled at one point**: the
+    notice leg refuses to start without it (``missing_injections``), and a
+    fallback inside the leg would make "not assembled" read as "talk to
+    production directly" (#190 QA P0-1).
+    """
+    from .. import direct
+
+    return direct.steer(sid, text)
+
+
 def boot_id() -> str:
     """The daemon's boot id, or ``""`` when it is down (which is not an error)."""
     try:
@@ -277,6 +290,7 @@ def config(cfg: dict, store, *, bus=None, port: int = 0,
         windowless_python=windowless_python,
         probe_session=probe_session,
         send_transport=send_transport,
+        steer_transport=steer_transport,
         session_script=workspace / "tools" / "session_client.py",
         liveness_state_path=state / "worker_liveness_state.json",
         lock_path=state / "decide_watch.lock",
