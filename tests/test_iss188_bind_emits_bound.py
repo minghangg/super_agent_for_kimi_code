@@ -203,6 +203,94 @@ class BindEmitsSessionBound(unittest.TestCase):
         self.assertEqual(len(made), 1, f"只许建一个会话，实际 {made}")
         self.assertEqual(state.load(path)["session"], SID)
 
+    # -- r3 P0-1: an archived session must never be rebound -------------------
+    def test_back_after_archive_forgets_the_session(self):
+        """`back` that archived a session must drop the claim on it.
+
+        Otherwise the next `bind --create` reuses the dead sid and writes a
+        `session.bound` nothing can be delivered to (QA 7352830716 P0-1).
+        """
+        rec = state.new_record("demo", 51, "worker")
+        rec.update(step="bound", session=SID, session_created_here=True,
+                   history=["created", "checked", "bound"])
+        path = state.state_path(self.root, "demo", 51, "worker")
+        state.save(path, rec)
+        args = pd.build_parser().parse_args(
+            ["back", "--project", "demo", "--issue", "51", "--role", "worker",
+             "--to", "checked"])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_runtime_root", return_value=self.root), \
+             mock.patch.object(pd.ops, "archive"), redirect_stdout(io.StringIO()):
+            pd.cmd_back(args)
+        held = state.load(path)
+        self.assertEqual(held["step"], "checked")
+        self.assertEqual(held["session"], "", "归档后不许再留着这个 sid")
+        self.assertFalse(held["session_created_here"])
+
+    def test_a_dry_run_back_keeps_the_session_it_did_not_archive(self):
+        """The rehearsal archives nothing, so it must forget nothing either."""
+        rec = state.new_record("demo", 51, "worker")
+        rec.update(step="bound", session=SID, session_created_here=True,
+                   history=["created", "checked", "bound"])
+        path = state.state_path(self.root, "demo", 51, "worker")
+        state.save(path, rec)
+        args = pd.build_parser().parse_args(
+            ["back", "--project", "demo", "--issue", "51", "--role", "worker",
+             "--to", "checked", "--dry-run"])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_runtime_root", return_value=self.root), \
+             mock.patch.object(pd.ops, "archive") as arch, \
+             redirect_stdout(io.StringIO()):
+            pd.cmd_back(args)
+        arch.assert_not_called()
+        held = state.load(path)
+        self.assertEqual((held["step"], held["session"]), ("bound", SID))
+
+    def test_the_reuse_branch_refuses_a_session_the_record_says_is_archived(self):
+        """Second guard: a record naming an archived sid must not be rebound."""
+        rec = state.new_record("demo", 51, "worker")
+        rec.update(step="checked", gate={"label": "create"}, session=SID,
+                   session_created_here=True, history=["created", "checked"])
+        path = state.state_path(self.root, "demo", 51, "worker")
+        state.save(path, rec)
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
+             "--create"])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_thread_key", return_value=THREAD), \
+             mock.patch.object(pd, "_previous_binding", return_value="none"), \
+             mock.patch.object(pd, "_cfg", side_effect=self.cfg), \
+             mock.patch.object(pd, "_allowlist"), \
+             mock.patch.object(pd.session_ops.console, "archived_state",
+                               return_value=("yes", "服务端说 archived=true")), \
+             mock.patch.object(pd.ops, "create_session") as create, \
+             redirect_stdout(io.StringIO()), \
+             self.assertRaises(pd.Refused) as ctx:
+            pd.cmd_bind(args)
+        self.assertIn(SID[:16], str(ctx.exception))
+        create.assert_not_called()
+        self.assertEqual(state.load(path)["step"], "checked")
+
+    def test_a_dry_run_create_is_refused_even_when_a_session_is_on_record(self):
+        """#188 r3: the rehearsal refusal must not be skipped by the reuse branch."""
+        rec = state.new_record("demo", 51, "worker")
+        rec.update(step="checked", gate={"label": "create"}, session=SID,
+                   session_created_here=True, history=["created", "checked"])
+        path = state.state_path(self.root, "demo", 51, "worker")
+        state.save(path, rec)
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
+             "--create", "--dry-run"])
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_thread_key", return_value=THREAD), \
+             mock.patch.object(pd, "_previous_binding", return_value="none"), \
+             mock.patch.object(pd, "_cfg", side_effect=self.cfg), \
+             mock.patch.object(pd, "_allowlist"), \
+             redirect_stdout(io.StringIO()), \
+             self.assertRaises(pd.Refused) as ctx:
+            pd.cmd_bind(args)
+        self.assertIn("--dry-run", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

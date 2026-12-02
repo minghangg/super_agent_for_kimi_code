@@ -206,6 +206,24 @@ def back_plan(record: dict, to: str) -> dict:
     return {"allowed": True, "archive": archive, "reason": reason}
 
 
+def forget_session(record: dict) -> dict:
+    """Drop the claim on a session that was archived on the way back.
+
+    An archived session takes no new turn, so a record that keeps pointing at it
+    is a claim nothing can honour. #188 r3 P0-1 measured the consequence: the
+    reuse branch bound the dead sid, ``session.bound`` named it, and the engine
+    registered a live worker that could never receive a delivery -- the silent
+    state #187 removed, one layer over.
+
+    Called by ``back`` **after** the archive succeeded, never before: a failed
+    archive leaves a live session, and forgetting it would lose the only handle
+    on it.
+    """
+    record["session"] = ""
+    record["session_created_here"] = False
+    return record
+
+
 def _now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 

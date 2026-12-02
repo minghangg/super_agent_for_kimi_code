@@ -326,12 +326,15 @@ def cmd_back(args) -> int:
     record, path = _load_record(args)
     plan = state.back_plan(record, args.to)
     print(f"回退 {record['step']} → {args.to}：{plan['reason']}")
-    if plan["archive"] and record.get("session"):
-        if args.dry_run:
-            print(f"[dry-run] 归档 {record['session'][:16]}…（可 restore）")
-        else:
-            _op(ops.archive, record["session"])
-            print(f"  已归档 {record['session'][:16]}…（可 restore；未删除任何文件）")
+    sid = str(record.get("session") or "")
+    if plan["archive"] and sid and args.dry_run:
+        print(f"[dry-run] 归档 {sid[:16]}…（可 restore）")
+    elif plan["archive"] and sid:
+        # Archive first, forget second: a failed archive leaves a live session,
+        # and forgetting it first would lose the only handle on it (#188 r3).
+        _op(ops.archive, sid)
+        state.forget_session(record)
+        print(f"  已归档 {sid[:16]}…（可 restore；未删除任何文件）")
     if not args.dry_run:
         record["step"] = args.to
         state.save(path, record)

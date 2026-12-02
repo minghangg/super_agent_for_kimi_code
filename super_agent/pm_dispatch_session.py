@@ -18,10 +18,11 @@ This module is asked only "give me a session id, or tell me why not".
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
+from super_agent import console, session_ledger, session_root
 from super_agent import pm_dispatch_ops as ops
-from super_agent import session_ledger, session_root
 
 
 class SessionRefused(RuntimeError):
@@ -48,13 +49,6 @@ def obtain(record: dict, args, *, allowlist, create) -> tuple[str, bool, str]:
     if not args.create:
         raise SessionRefused(
             "bind 需要 --session <sid> --activated，或 --create 让本工具建一个")
-    # #188 P1-1: a previous run of THIS step may have created a session and then
-    # failed to emit ``session.bound``. The record keeps that sid (and
-    # ``session_created_here``), so creating another one would leave the first
-    # running with nothing naming it. Reuse it and say so.
-    held = str(record.get("session") or "")
-    if held and record.get("session_created_here"):
-        return held, True, ""
     if getattr(args, "dry_run", False):
         # QA 7337724052 P2-3: the flag says "print only, touch nothing outside",
         # and session creation was the one side effect it did not suppress --
@@ -62,9 +56,42 @@ def obtain(record: dict, args, *, allowlist, create) -> tuple[str, bool, str]:
         # preview that leaves a live session behind is worse than no preview,
         # because the operator cannot tell what it proved. Refusing is honest:
         # there is nothing to show before the dispatcher has run.
+        #
+        # Checked **before** the reuse branch (#188 r3): the branch used to
+        # return first, so a record holding a created session ran a rehearsal
+        # that answered a different question from the one this refusal answers.
         raise SessionRefused(
             "--dry-run 不能配 --create：建会话会真的起一个进程，没有「只打印」的形态。"
             "要预览请去掉 --create，或用 --session <sid> --activated 演练其余步骤")
+    # #188 P1-1: a previous run of THIS step may have created a session and then
+    # failed to emit ``session.bound``. The record keeps that sid (and
+    # ``session_created_here``), so creating another one would leave the first
+    # running with nothing naming it. Reuse it and say so.
+    held = str(record.get("session") or "")
+    if held and record.get("session_created_here"):
+        # #188 r3 P0-1: the id is only reusable while the session can still take
+        # work. ``back`` now clears the field, but a record written before that
+        # fix can name an archived session, and binding it writes a
+        # ``session.bound`` nothing can deliver to. Ask the one authority that
+        # answers this -- ``console.archived_state`` is what ``send`` refuses on.
+        #
+        # ``yes`` refuses; ``no`` and ``unknown`` do not. That split is ISS-76's
+        # own: an unreachable session API is not evidence of archiving, and
+        # refusing on it would make this repair stop working exactly when the
+        # service is down -- the retry would then need ``--session`` by hand,
+        # which is the duplicate-session hole P1-1 closed. ``unknown`` says so
+        # on stderr instead of passing silently.
+        state_word, why = console.archived_state(held)
+        if state_word == "yes":
+            raise SessionRefused(
+                f"记录里的会话 {held[:16]}… 已归档，不能复用（{why}）。"
+                f"先 console restore {held}，或 back --to checked 清掉这条记录再 bind --create")
+        if state_word != "no":
+            print(f"[警告] 无法确认会话 {held[:16]}… 是否已归档（{why}）；"
+                  f"按 ISS-76 的口径放行，若投递失败请检查 console restore",
+                  file=sys.stderr)
+        return held, True, ""
+        return held, True, ""
     try:
         made = create(session_name(record, args), session_cwd(record, args, allowlist),
                       timeout=args.timeout)
