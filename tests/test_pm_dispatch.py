@@ -418,7 +418,8 @@ class Round2Regressions(unittest.TestCase):
              mock.patch.object(pd, "_previous_binding", return_value="x"), \
              mock.patch.object(ops, "create_session", return_value=made), \
              mock.patch("super_agent.session_ledger.bind_session", return_value={}), \
-             mock.patch.object(pd, "_cfg", return_value={}), \
+             mock.patch.object(pd, "_cfg", return_value={
+                 "engine": {"session_state_dir": str(self.root)}}), \
              redirect_stdout(io.StringIO()):
             return pd.cmd_bind(args)
 

@@ -212,10 +212,18 @@ def cmd_bind(args) -> int:
         print(f"[dry-run] 会绑定 {thread} {record['role']} = {sid[:16]}…")
         print(f"  {previous}")
         return EXIT_OK
-    walk.record_bind(record, path, thread=thread, sid=sid,
-                     created_here=created_here, previous=previous,
-                     bind=session_ledger.bind_session,
-                     name=record.get("session_key") or "", cfg=_cfg())
+    try:
+        walk.record_bind(record, path, thread=thread, sid=sid,
+                         created_here=created_here, previous=previous,
+                         bind=session_ledger.bind_session,
+                         emit=session_ledger.emit,
+                         name=record.get("session_key") or "", cfg=_cfg())
+    except (session_ledger.SessionLedgerError, OSError) as exc:
+        # #188: the engine rebuilds assignments from the event stream, so a bind
+        # whose ``session.bound`` row did not land is invisible to it -- exactly
+        # the silent state #187 found. The record stays ``checked`` (the walk
+        # emits before advancing), so re-running bind is the repair.
+        raise Refused(f"session.bound 未落盘，绑定不算完成：{exc}") from None
     print(f"bound {thread} {record['role']} = {sid[:16]}…")
     print(f"  {previous}")
     if output:

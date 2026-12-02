@@ -661,7 +661,8 @@ class AutoWalksTheWholeChain(unittest.TestCase):
             mock.patch.object(pd.probe, "cwd_note", return_value="/x"),
             mock.patch.object(pd.probe, "bound_sessions", return_value={}),
             mock.patch.object(pd.probe, "describe_previous", return_value="none"),
-            mock.patch.object(pd, "_cfg", return_value={}),
+            mock.patch.object(pd, "_cfg", return_value={
+                "engine": {"session_state_dir": str(self.root)}}),
             mock.patch.object(pd.session_ledger, "bind_session"),
             mock.patch.object(walk.flow, "decide", return_value=(chosen, "note")),
             mock.patch.object(walk.flow, "fetch_packet", return_value=PACKET),

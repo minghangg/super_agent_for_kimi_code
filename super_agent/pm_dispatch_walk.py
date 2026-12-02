@@ -110,19 +110,28 @@ def _route(args, record: dict, packet_data: dict, *, runtime_root) -> None:
 
 
 def record_bind(record: dict, path: Path, *, thread: str, sid: str,
-                created_here: bool, previous: str, bind, name: str,
+                created_here: bool, previous: str, bind, emit, name: str,
                 cfg: dict) -> None:
     """Write the binding and advance the record -- the non-preview half of ``bind``.
 
-    ``bind`` is passed in rather than imported, for the same reason the walk
-    takes its step callables: this module decides *order and rehearsal rules*,
-    not which ledger writer the deployment uses.
+    ``bind`` and ``emit`` are passed in rather than imported, for the same reason
+    the walk takes its step callables: this module decides *order and rehearsal
+    rules*, not which ledger writer the deployment uses.
 
-    The order is ledger first, then the record: a record saying ``bound`` while
-    the ledger has no row would make the engine look for a worker that was never
-    registered, and the failure would surface as "no session" much later.
+    The order is ledger, then the event, then the record. Writing the maps alone
+    is what #187 found: the engine rebuilds assignments from the **event
+    stream** (``session_events.replay`` -> ``assignments.live_bindings``), so a
+    binding that never emitted ``session.bound`` is invisible to it and every
+    delivery goes unmatched while nothing reports an error. The map write is a
+    cross-check, not the source of truth.
+
+    ``emit`` failing propagates **before** the record advances: a record saying
+    ``bound`` while the stream has no row would make the next run skip the step
+    that is still missing, and the silence would come back one level deeper.
     """
     bind(thread, record["role"], sid, name=name, cfg=cfg)
+    emit("session.bound", cfg=cfg, issue=int(record["issue"]),
+         role=record["role"], sid=sid, **({"key": name} if name else {}))
     record.update(session=sid, session_created_here=bool(created_here))
     state.advance(record, "bound")
     state.save(path, record)
