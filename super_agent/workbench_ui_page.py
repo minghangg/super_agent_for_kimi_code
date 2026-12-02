@@ -232,12 +232,19 @@ def render_token_form(message: str = "", *, status: str = "") -> str:
 
 
 def render_not_found(paths: list[str]) -> str:
+    """The 404 body. Reachable **only** with a valid token.
+
+    ``workbench_ui_serve`` answers 401 before it ever reaches a page route, so a
+    request that lands here is authenticated — the head therefore says 「已登录」.
+    r1 passed ``logged_in=False``, which made the one page a logged-in visitor
+    sees after mistyping a URL claim the opposite (QA 7347713886 P1-1).
+    """
     body = ('<h2>没有这个页面</h2>'
             '<p class="empty">这个服务只回答下表列出的路径，不提供静态文件。'
             '任何其他路径一律 404，以免变成任意文件读取。</p>'
              "<ul>" + "".join(f"<li><code>{html.escape(p)}</code></li>" for p in paths)
             + "</ul>")
-    return page("404", body, logged_in=False)
+    return page("404", body)
 
 
 def _refusal(view: dict) -> str:

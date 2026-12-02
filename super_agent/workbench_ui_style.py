@@ -30,6 +30,17 @@ _RULES = """
 }
 
 @layer base {
+  /* A paragraph keeps its paragraph spacing (#175 r2, QA 7347713886 P1-3).
+
+     ``reporter_style``'s reset zeroes ``p`` because its layout carries every gap
+     in a grid (``.shell-gap``/``.card-gap``). This page is ordinary flow: no grid
+     wraps the body text, so the same reset made adjacent ``<p>`` touch —
+     ``/config/write`` printed ten ``</p><p>`` pairs with no space between them.
+     The rule that restores it belongs in ``base`` rather than by deleting the
+     reset line, so the reset stays one predictable zeroing and the page's own
+     vertical rhythm is stated where a reader looks for it. */
+  p { margin-block: 0 var(--ui-space-3); }
+  p:last-child { margin-block-end: 0; }
   body {
     background: var(--ui-paper);
     color: var(--ui-ink);
@@ -161,13 +172,16 @@ _RULES = """
   }
   th { color: var(--ui-muted); font-size: var(--size-s); letter-spacing: .04em; }
   tbody tr:last-child td { border-block-end: 0; }
-  section.notices {
+  section.notices, p.notices {
     margin-block: var(--ui-space-3);
     padding: var(--ui-space-3) var(--ui-space-4);
     border: 1px solid var(--ui-warn);
     border-radius: var(--ui-radius-card);
     background: var(--ui-surface);
   }
+  /* The paragraph form of the same box (#175 r2): five modules print a
+     one-line notice as a paragraph rather than a section, and a section-only
+     selector never reached them, so those alerts rendered as bare text. */
   section.notices h2 { margin: 0 0 var(--ui-space-2); font-size: 14px; color: var(--ui-warn); }
   section.notices ul { margin: 0; padding-inline-start: var(--ui-space-5); }
   /* A refused read (#148): "could not read" must not look like "read, and it was
@@ -204,6 +218,10 @@ _RULES = """
      nothing, and a muted note is how a page teaches a reader to scroll past it. */
   section.block.state--unknown { border: 2px solid var(--ui-bad); border-inline-start-width: 6px; }
   section.block.state--unknown h2 { color: var(--ui-bad); }
+  /* The bare-badge form on /audit: a span, not a block, so the block rules
+     above never reached it and 成功/失败 rendered as ordinary text. */
+  span.state--ok { color: var(--ui-ok); font-weight: 600; }
+  span.state--bad { color: var(--ui-bad); font-weight: 600; }
   form.token {
     display: flex;
     flex-wrap: wrap;

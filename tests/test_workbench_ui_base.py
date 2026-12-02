@@ -39,24 +39,73 @@ STYLE_MODULE = ROOT / "super_agent" / "workbench_ui_style.py"
 LAYERS = ("reset", "base", "theme", "components", "utilities")
 
 
+#: A ``class=`` attribute in either quote style. Single quotes were silently
+#: skipped in r1, which is the same hole in a narrower form (QA P1-2 附带).
+CLASS_ATTR = re.compile(r"""class=(?:"([^"]*)"|'([^']*)')""")
+
+
+def _markup_modules() -> list[Path]:
+    """Every module that can emit a ``class=`` attribute.
+
+    Not ``*page*.py``: since #175 the shell and the two shared fragments
+    (``workbench_ui_shell``, ``workbench_ui_states``, ``workbench_ui_envelope``)
+    emit markup without being named "page", and r1's glob left them unscanned —
+    an injected ``class="eyebrow zzneverstyled"`` in the shell stayed green
+    (QA 7347713886 P1-2). The scan is by content, not by filename, so the next
+    module that grows markup is covered the moment it exists.
+    """
+    return [path for path in sorted((ROOT / "super_agent").glob("workbench_ui_*.py"))
+            if CLASS_ATTR.search(path.read_text(encoding="utf-8"))]
+
+
+def _class_tokens(raw: str) -> tuple[list[str], list[str]]:
+    """Split one ``class`` attribute into ``(literal names, placeholder prefixes)``.
+
+    ``class="block {cls}"`` and ``class="expiry expiry--{state}"`` are both real
+    markup, and treating the second word as a literal name would ask the
+    stylesheet to define the string ``expiry--{state}`` (r2 red). What can be
+    checked without running the page is the **prefix**: if a token interpolates,
+    at least one styled class must start with the part before the brace, or the
+    page is naming a family the base never styles.
+    """
+    names, prefixes = [], []
+    for token in raw.split():
+        if "{" not in token:
+            names.append(token)
+            continue
+        prefix = token.split("{", 1)[0]
+        if prefix:
+            prefixes.append(prefix)
+    return names, prefixes
+
+
 def _classes_used() -> dict[str, set[str]]:
-    """``class -> files that name it``, read from every page module.
+    """``class -> files that name it``, read from every markup module.
 
     A regular expression rather than the AST on purpose: the class attribute is
     built by f-strings in several places (``class="block {cls}"``), and the point
-    is which *names* appear, not which values. ``{cls}`` is a placeholder and is
-    skipped, so a page that interpolates its verdict class still has to come from
-    one of the four literal names.
+    is which *names* appear, not which values.
     """
     used: dict[str, set[str]] = {}
-    for path in sorted((ROOT / "super_agent").glob("workbench_ui_*page*.py")):
+    for path in _markup_modules():
         text = path.read_text(encoding="utf-8")
-        for raw in re.findall(r'class="([^"]*)"', text):
-            for name in raw.split():
-                if name.startswith("{"):
-                    continue
+        for double, single in CLASS_ATTR.findall(text):
+            names, _prefixes = _class_tokens(double or single)
+            for name in names:
                 used.setdefault(name, set()).add(path.name)
     return used
+
+
+def _class_prefixes() -> dict[str, set[str]]:
+    """``placeholder prefix -> files``, the half a static scan can still check."""
+    out: dict[str, set[str]] = {}
+    for path in _markup_modules():
+        text = path.read_text(encoding="utf-8")
+        for double, single in CLASS_ATTR.findall(text):
+            _names, prefixes = _class_tokens(double or single)
+            for prefix in prefixes:
+                out.setdefault(prefix, set()).add(path.name)
+    return out
 
 
 def _selectors(sheet: str) -> list[str]:
@@ -84,21 +133,50 @@ def _selectors(sheet: str) -> list[str]:
     return out
 
 
-def _styled(sheet: str) -> set[str]:
-    """Classes that a rule styles **on the element itself**.
+def _used_elements() -> dict[str, dict[str, set[str]]]:
+    """``class -> tag -> co-classes``, read from every markup module.
 
-    Only the *last* compound selector of each comma-separated part counts. That
-    is the difference this test exists to see: ``, .grid button { ... }`` styles a
-    button inside the grid, and reading that as "``grid`` is styled" is exactly
-    how ``/config/write`` shipped a bare form — a name appearing somewhere is not
-    the same as the name having a rule.
+    ``_classes_used`` answers "is this name mentioned"; this answers "*where*",
+    which is what a selector has to match. The difference is the whole of QA
+    7347713886's second half: ``notices`` was "defined" only as
+    ``section.notices`` while five modules print ``<p class="notices">``, and
+    ``state--ok`` only as ``section.block.state--ok`` while the audit page prints
+    ``<span class="state--ok">``. Both read as covered to a name-only check.
     """
-    styled: set[str] = set()
+    used: dict[str, dict[str, set[str]]] = {}
+    for path in _markup_modules():
+        text = path.read_text(encoding="utf-8")
+        for tag, double, single in ELEMENT_ATTR.findall(text):
+            names, _prefixes = _class_tokens(double or single)
+            for name in names:
+                peers = used.setdefault(name, {}).setdefault(tag, set())
+                peers.update(other for other in names if other != name)
+    return used
+
+
+#: A start tag that carries a ``class=`` attribute, in either quote style.
+ELEMENT_ATTR = re.compile(
+    r"""<([a-zA-Z][\w-]*)\b[^>]*?\bclass=(?:"([^"]*)"|'([^']*)')""")
+
+
+def _compounds(sheet: str) -> list[tuple[str | None, frozenset[str]]]:
+    """``(type selector or None, classes)`` for the last compound of each part.
+
+    Only the last compound: ``, .grid button { ... }`` styles a button *inside*
+    the grid, and reading that as "``grid`` is styled" is how ``/config/write``
+    shipped a bare form.
+    """
+    out: list[tuple[str | None, frozenset[str]]] = []
     for selector in _selectors(sheet):
         for part in selector.split(","):
-            compound = part.strip().split()[-1] if part.strip() else ""
-            styled.update(re.findall(r"\.([A-Za-z][\w-]*)", compound))
-    return styled
+            tokens = part.strip().split()
+            if not tokens:
+                continue
+            compound = tokens[-1]
+            tag = re.match(r"([a-zA-Z][\w-]*)", compound)
+            out.append((tag.group(1).lower() if tag else None,
+                        frozenset(re.findall(r"\.([A-Za-z][\w-]*)", compound))))
+    return out
 
 
 class TheClassVocabularyIsClosed(unittest.TestCase):
@@ -106,11 +184,48 @@ class TheClassVocabularyIsClosed(unittest.TestCase):
 
     def test_every_class_a_page_uses_is_defined(self):
         used = _classes_used()
-        styled = _styled(workbench_ui_style.STYLE)
+        styled = {name for _tag, classes in _compounds(workbench_ui_style.STYLE)
+                  for name in classes}
         missing = {name: files for name, files in used.items() if name not in styled}
         self.assertEqual(missing, {},
                          "页面用了但样式表没定义的类（/config/write 的表单就是这样变成"
                          f"裸控件的）：{missing}")
+
+    def test_an_interpolated_class_names_a_family_the_base_styles(self):
+        """``expiry--{state}`` cannot be resolved statically, its prefix can.
+
+        The alternative — skipping the token — is what let the three
+        ``expiry--*`` rules sit unused until r2: nobody noticed the markup never
+        named them. Requiring a styled class to start with the prefix keeps the
+        interpolated form honest without pretending to evaluate the f-string.
+        """
+        styled = {name for _tag, classes in _compounds(workbench_ui_style.STYLE)
+                  for name in classes}
+        missing = {prefix: files for prefix, files in _class_prefixes().items()
+                   if not any(name.startswith(prefix) for name in styled)}
+        self.assertEqual(missing, {},
+                         f"这些插值类的前缀在样式表里没有对应类：{missing}")
+
+    def test_every_class_is_defined_on_the_element_that_uses_it(self):
+        """A name with a rule for another tag is not a styled element.
+
+        The second half of QA 7347713886 P1-2: ``notices`` was defined only as
+        ``section.notices`` while five modules print ``<p class="notices">``, and
+        ``span.state--ok`` had no rule at all — the audits page's 成功/失败 badge
+        was unstyled. A name-only check calls both covered.
+        """
+        compounds = _compounds(workbench_ui_style.STYLE)
+        problems = []
+        for name, by_tag in _used_elements().items():
+            for tag, peers in by_tag.items():
+                if not any(classes and name in classes
+                           and (rule_tag is None or rule_tag == tag)
+                           and peers <= classes | {name}
+                           for rule_tag, classes in compounds):
+                    problems.append(f"<{tag} class=\"{name}\">（同元素还有 "
+                                    f"{sorted(peers) or '无'}）没有匹配的规则")
+        self.assertEqual(problems, [],
+                         "这些标记没有对应的元素级规则：\n" + "\n".join(sorted(problems)))
 
     def test_the_four_classes_that_were_missing_are_defined(self):
         """The named regressions, checked by name so the fix cannot be undone.
@@ -118,7 +233,8 @@ class TheClassVocabularyIsClosed(unittest.TestCase):
         ``grid`` and ``tag`` are the configuration form (#151), ``chip`` the home
         page's bucket count, ``expiry`` the age of a needs-person row.
         """
-        styled = _styled(workbench_ui_style.STYLE)
+        styled = {name for _tag, classes in _compounds(workbench_ui_style.STYLE)
+                  for name in classes}
         for name in ("chip", "expiry", "tag", "grid"):
             self.assertIn(name, styled, name)
 
@@ -136,6 +252,21 @@ class OneTokenSource(unittest.TestCase):
     #: Selectors may write a hex or an ``hsl()`` only in the token module; a rule
     #: that writes one is a colour the dark theme cannot reach.
     LITERAL = re.compile(r"#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(")
+
+    def test_every_token_a_rule_references_is_defined(self):
+        """``var(--ui-ok)`` with no ``--ui-ok`` is silent: it inherits, no error.
+
+        Found while fixing r2 — the badge rule I had just written named a token
+        that r1's rewrite dropped, and nothing complained. CSS does not fail on an
+        undefined custom property; it falls back to the inherited value, so the
+        page looks *nearly* right. This is the check that makes that loud.
+        """
+        defined = set(re.findall(r"(--[\w-]+)\s*:", workbench_ui_tokens.TOKENS))
+        declared: set[str] = set()
+        for module in (workbench_ui_style, at_style):
+            declared.update(re.findall(r"var\((--[\w-]+)", module.STYLE))
+        self.assertEqual(sorted(declared - defined), [],
+                         "这些 var() 在 token 源里没有定义，浏览器会静默继承")
 
     def test_the_sheets_write_no_colour_of_their_own(self):
         """Everything after the shared tokens is rules only — no colour literal.
@@ -185,6 +316,38 @@ class OneTokenSource(unittest.TestCase):
         self.assertIn("--hue", tokens)
 
 
+class ParagraphRhythm(unittest.TestCase):
+    """P1-3: the reset must not leave adjacent paragraphs touching.
+
+    QA 7347713886 measured ``/config/write`` as ten ``</p><p>`` pairs with no
+    space. The measurement was markup adjacency, which no stylesheet can change —
+    what a stylesheet decides is the *computed* margin, so that is what is pinned
+    here. A test on the markup count would fail forever and teach nothing.
+    """
+
+    def test_a_paragraph_keeps_a_bottom_margin(self):
+        sheet = workbench_ui_style.STYLE
+        base = re.search(r"@layer base \{(.*?)\n\}", sheet, re.S)
+        self.assertIsNotNone(base)
+        rule = re.search(r"(?:^|\n)\s*p \{([^}]*)\}", base.group(1))
+        self.assertIsNotNone(rule, "base 层没有给 p 定段距，reset 的 margin:0 就没人翻回来")
+        self.assertRegex(rule.group(1), r"margin-block:\s*0 var\(--ui-space-\d\)",
+                         "p 的下边距必须是一个非零 token，不能用 0")
+
+    def test_the_rule_is_not_in_the_reset_layer(self):
+        """Order, not preference: the same declaration in ``reset`` loses.
+
+        ``reset`` is declared first, so a ``p`` margin there is overridden by
+        nothing — but it also means the page has no stated rhythm anywhere. The
+        margin belongs after the zeroing, in the layer a reader looks to for the
+        page's own vertical spacing.
+        """
+        reset = re.search(r"@layer reset \{(.*?)\n\}", workbench_ui_style.STYLE, re.S)
+        self.assertIsNotNone(reset)
+        self.assertNotRegex(reset.group(1), r"(?:^|\n)\s*p \{",
+                            "reset 只负责清零，段距写进 base")
+
+
 class DarkMode(unittest.TestCase):
     """Every semantic colour is overridden, so a dark page has no light leak."""
 
@@ -212,12 +375,27 @@ class DarkMode(unittest.TestCase):
 class NoPageLocalCss(unittest.TestCase):
     """Criterion 1: the styling lives in the base, not in a page."""
 
-    def test_no_page_module_carries_an_inline_style_attribute(self):
-        offenders = []
-        for path in sorted((ROOT / "super_agent").glob("workbench_ui_*page*.py")):
-            if 'style="' in path.read_text(encoding="utf-8"):
-                offenders.append(path.name)
+    def test_no_markup_module_carries_an_inline_style_attribute(self):
+        offenders = [path.name for path in _markup_modules()
+                     if 'style="' in path.read_text(encoding="utf-8")]
         self.assertEqual(offenders, [], "内联样式不能用主题覆盖，也不能被基础样式统一")
+
+    def test_the_class_scan_covers_every_markup_module(self):
+        """The guard that r1 lacked: 「扫不到」 must itself be a failure.
+
+        P1-2 was not "a class was missing" but "the suite could not see the file
+        it was missing from". This case pins the set, so moving markup into a new
+        module cannot quietly take it out of the scan again.
+        """
+        emitting = {path.name for path in sorted(
+            (ROOT / "super_agent").glob("workbench_ui_*.py"))
+            if re.search(r"<[a-zA-Z][\w-]*\s+class=", path.read_text(encoding="utf-8"))}
+        scanned = {path.name for path in _markup_modules()}
+        self.assertEqual(emitting - scanned, set(),
+                         "这些模块发 class= 却没被类覆盖测试扫到")
+        for name in ("workbench_ui_shell.py", "workbench_ui_states.py",
+                     "workbench_ui_envelope.py"):
+            self.assertIn(name, scanned, f"{name} 必须被扫")
 
     def test_the_base_defines_the_element_defaults_pages_rely_on(self):
         """A page writes ``<table>`` and gets the base's table, not a browser's."""

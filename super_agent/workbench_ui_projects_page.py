@@ -15,7 +15,10 @@ is carried by markup, not only by colour:
 * ``<section class="error" role="alert">`` — the read failed; the reason is
   printed and **no number is shown**;
 * ``<p class="empty">`` — the read worked and there is nothing to list;
-* ``<td class="none">—</td>`` — this cell could not be counted.
+* a ``td`` marked ``none`` with an em dash — this cell could not be counted.
+  The rule is ``.none`` for any element, not a ``td``-scoped one: the same marker
+  is printed inside a ``span`` where a cell holds a link, and a tagged selector
+  would miss it.
 """
 from __future__ import annotations
 

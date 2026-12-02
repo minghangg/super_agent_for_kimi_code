@@ -190,23 +190,27 @@ def _time_cell(row: dict, tz: str | None) -> str:
         return '<span class="none">时间未知</span>'
     from . import timefmt
 
-    label = _age(expiry)
+    label, state = _age(expiry)
+    # The state picks the colour (#175 r2): ``expiry--fresh/stale/unknown`` were
+    # defined with no markup naming them, which is a dead rule — and a stale row
+    # is exactly what a reader must not have to compute from the hour count.
     return (f'{html.escape(timefmt.local(stamp, tz))}'
-            f'<br><span class="expiry">{html.escape(label)}</span>')
+            f'<br><span class="expiry expiry--{state}">{html.escape(label)}</span>')
 
 
-def _age(expiry: dict) -> str:
+def _age(expiry: dict) -> tuple[str, str]:
+    """``(label, state)``; the state is one of the three the stylesheet colours."""
     state = str(expiry.get("state") or "unknown")
     if state == "stale":
         mark = "过期"
     elif state == "fresh":
         mark = "新鲜"
     else:
-        mark = "时间未知"
+        mark, state = "时间未知", "unknown"
     age = expiry.get("age_s")
     if age is None:
-        return mark
-    return f"{mark}（{float(age) / 3600.0:.1f}h）"
+        return mark, state
+    return f"{mark}（{float(age) / 3600.0:.1f}h）", state
 
 
 def _num(value) -> str:

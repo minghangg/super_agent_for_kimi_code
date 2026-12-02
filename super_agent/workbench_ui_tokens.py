@@ -43,6 +43,7 @@ LITERALS = """    /* tier 1 — literals: the only place a value is written */
     --hue: 205;
     --hue-warn: 35;
     --hue-bad: 356;
+    --hue-ok: 152;
     --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC",
                  "Microsoft YaHei", sans-serif;
     --font-mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Consolas,
@@ -68,6 +69,7 @@ SEMANTIC = """    /* tier 2 — semantic: what a colour means, never where it is
     --ui-on-accent:  hsl(var(--hue) 40% 100%);
     --ui-warn:       hsl(var(--hue-warn) 88% 30%);
     --ui-bad:        hsl(var(--hue-bad) 82% 38%);
+    --ui-ok:         hsl(var(--hue-ok) 42% 28%);
 """
 
 #: Tier 3 — component: geometry. Kept as literals rather than derived from tier 2
@@ -104,6 +106,7 @@ DARK = """    --ui-paper:      hsl(var(--hue) 20% 10%);
     --ui-on-accent:  hsl(var(--hue) 30% 12%);
     --ui-warn:       hsl(var(--hue-warn) 90% 72%);
     --ui-bad:        hsl(var(--hue-bad) 90% 76%);
+    --ui-ok:         hsl(var(--hue-ok) 58% 72%);
 """
 
 #: The theme layer, complete. One string so the two stylesheets that import it
