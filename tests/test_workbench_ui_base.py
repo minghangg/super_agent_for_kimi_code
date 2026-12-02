@@ -327,7 +327,7 @@ class ParagraphRhythm(unittest.TestCase):
 
     def test_a_paragraph_keeps_a_bottom_margin(self):
         sheet = workbench_ui_style.STYLE
-        base = re.search(r"@layer base \{(.*?)\n\}", sheet, re.S)
+        base = re.search(r"@layer base \{(.*?)\n\}", sheet, re.DOTALL)
         self.assertIsNotNone(base)
         rule = re.search(r"(?:^|\n)\s*p \{([^}]*)\}", base.group(1))
         self.assertIsNotNone(rule, "base 层没有给 p 定段距，reset 的 margin:0 就没人翻回来")
@@ -342,7 +342,7 @@ class ParagraphRhythm(unittest.TestCase):
         margin belongs after the zeroing, in the layer a reader looks to for the
         page's own vertical spacing.
         """
-        reset = re.search(r"@layer reset \{(.*?)\n\}", workbench_ui_style.STYLE, re.S)
+        reset = re.search(r"@layer reset \{(.*?)\n\}", workbench_ui_style.STYLE, re.DOTALL)
         self.assertIsNotNone(reset)
         self.assertNotRegex(reset.group(1), r"(?:^|\n)\s*p \{",
                             "reset 只负责清零，段距写进 base")
