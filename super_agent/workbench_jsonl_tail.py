@@ -110,7 +110,7 @@ def failure_text(read: dict, name: str) -> str:
     One implementation for both audit pages, with the file name as a parameter
     (QA 7292403991 P1): the two copies differed by exactly one constant, which is
     the third time a page-local duplicate of a shared helper was returned
-    (``worker_conduct.md`` §8.2).
+    (``worker.md`` §3.1.0 禁止重复实现).
 
     The condition is ``segments_read == 0``, not merely "there were errors". A
     stream whose ``.1`` rotation cannot be opened still has a readable live file,

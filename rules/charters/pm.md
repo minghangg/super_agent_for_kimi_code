@@ -92,6 +92,8 @@ python -m super_agent.pm_router --packet <packet.json> --event <事件> \
 
 ## 3. 派单（**唯一入口**）
 
+**派令最低字段自检**（原 `worker_conduct.md` §六；缺项即补再派）：目标与不在范围／可写目录（默认无）／交付物路径与命名／可复现验收命令／可用工具与禁装新工具／规模上限与停手线／时间盒／行为约束一行引用 `session_contract.md` §9。
+
 **派单一律走 `pm_dispatch`，普通单与 AT 单是同一条命令**（#185，用户 2026-12-02 令：「pm 派单支持普通模式和 AT 模式，减少 PM 思考调用命令时间，减少出错」）。
 
 **禁止绕过 skill 直调 `dispatch_cli` 派工。** 这是「`bind`／`dispatch` 两步零使用」的根治：只要有人能直接 `dispatch_cli --task`，链就永远只走前半段，状态文件不落 `bound`／`dispatched`，`back` 也就没有可回退的位置。

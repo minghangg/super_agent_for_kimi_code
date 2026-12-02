@@ -49,7 +49,7 @@ def _role_items(root: Path | None, role: str) -> list[Item]:
         "playbooks/workflow_12steps.md",
         "playbooks/closeout_checklist.md",
         "playbooks/review_checklist.md",
-        "rules/shared/rules/worker_conduct.md",
+        "rules/charters/session_contract.md",
     ]
     items = []
     for rel in wanted:

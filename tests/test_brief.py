@@ -59,7 +59,7 @@ def _make_workbench(root: Path, sessions: dict) -> Path:
     (state / "sessions.json").write_text(json.dumps(sessions), encoding="utf-8")
     for rel in ("playbooks/workflow_12steps.md", "playbooks/closeout_checklist.md",
                 "playbooks/review_checklist.md",
-                "rules/shared/rules/worker_conduct.md",
+                "rules/charters/session_contract.md",
                 "assistants/supervisor.md"):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)

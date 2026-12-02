@@ -210,7 +210,7 @@ def warmup_prompt(charter: str = "", name: str = "",
 # `state/evidence/session_control_api_20261031.md`；日常用 `python -m super_agent.console abort <sid>`。
 # 本守卫仍保留：它是**协作式**停手，能保住已读上下文并留下进度档，与硬 abort 互补。
 # 2026-11-01 精简（用户要求）：supervisor 已能强中止（`sess.py abort`），细则不必每份任务书都塞，
-# 一句话即可；细则原文仍在 .kimi/rules/worker_conduct.md §七。
+# 一句话即可；协作式停手已于 2026-11-09 退役（abort/steer 实测成熟），STOP_GUARD 仅供自愿约定。
 # 任务书措辞闸（2026-11-01 用户重申：派单一律完全自动，不许开放式问询）。
 # 命中即在派单时打警告：这类措辞会让 worker 中途停下来等人，比 bug 更贵。
 ASK_PATTERNS = ("必要时询问", "必要时问询", "先问我", "等我确认", "等你确认",
@@ -257,10 +257,10 @@ def lint_task_text(text: str) -> list[str]:
 
 
 # 已退役（2026-11-09 用户令）：dispatch 不再调用 stop_guard() 追加守卫句；
-# 保留常量与函数仅供外部工具脚本自愿使用。细则退役说明见 worker_conduct.md §七。
+# 保留常量与函数仅供外部工具脚本自愿使用（abort/steer 已实测成熟，无需协作式停手）。
 STOP_GUARD = (
     "\n\n【停手】随时可自查 `test -f {marker} && echo STOP`；命中即停，把进度写进 {progress}，"
-    "并在答复首段说明。细则见 worker_conduct.md §七。"
+    "并在答复首段说明。（协作式停手已退役，本句仅供自愿约定使用。）"
 )
 
 
