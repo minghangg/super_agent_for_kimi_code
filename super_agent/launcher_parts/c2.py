@@ -22,19 +22,105 @@ unreachable daemon **backs off** instead of raising (the runner would turn the
 raise into a health row, which reads as a fault of the leg rather than of the
 daemon).
 
+The **sixth** guard is the single-instance probe (#158): the old daemon holds an
+OS lock on ``decide_watch.lock``, and this leg used to start regardless - two
+writers on one state root, so ``delivery_watch_state.json`` and
+``decision_watch.log`` were appended twice. The probe is read-only by
+construction: the OS trial lock is the only authority (a pid is never a reason to
+start or refuse), it is taken and released on a ``"rb"`` handle, and it runs
+before ``gate_check()`` because a resource clash must not be reported as an
+unrelated configuration error.
+
 State that must survive between rounds (``liveness_next``, ``backoff``,
 ``since``) lives on :class:`C2Leg`, one instance per launcher. A module-level
 dict would be shared by two launchers in one process - which a test can do.
 """
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
-from .seams import config  # noqa: F401  re-exported: the assembly is a host seam
+from .seams import config  # re-exported: the assembly is a host seam
 
 #: Default long-poll wait, matching ``decide_watch.main``'s ``--wait``.
 DEFAULT_WAIT_S = 20.0
+
+#: Placeholder for the holder pid when the record cannot be read. The refusal
+#: never depends on it - it only stops "could not read" from looking like a pid.
+PID_UNKNOWN = "unknown"
+
+
+def _holder_pid(fh) -> str:
+    """The pid in the lock record, or :data:`PID_UNKNOWN`. Never a decision.
+
+    ``decide_watch`` truncates the file and writes the record *over* the locked
+    first byte, so a whole-file read raises ``PermissionError`` while the lock is
+    held (measured). Reading from offset 1 skips the locked byte; the first byte
+    it skips is the ``{`` of that JSON, so it is prepended before parsing.
+    """
+    try:
+        fh.seek(1)
+        text = fh.read().decode("utf-8", "replace")
+        pid = json.loads("{" + text).get("pid")
+        return str(int(pid)) if pid is not None else PID_UNKNOWN
+    except (OSError, ValueError, TypeError, AttributeError):
+        return PID_UNKNOWN
+
+
+def lock_holder(lock_path) -> tuple[bool, str]:
+    """``(held, holder)`` for ``lock_path``, read-only.
+
+    ``held`` comes from the OS trial lock and nothing else: it is refused only
+    when the operating system says the byte is owned. A missing file, an empty
+    file, and a lock left behind by a dead process are all "free" - the old daemon
+    not running is the normal state, and refusing on it would take the leg down
+    exactly when it is the only reader left.
+
+    ``holder`` is the recorded pid for the message, or ``"unknown"``. It is
+    deliberately **not** a gate: a record that cannot be parsed, or a pid that has
+    exited, must still refuse, otherwise the OS verdict is silently downgraded to
+    a pid verdict (the #158 counter-example N7).
+
+    The file is never created: ``"rb"`` on a missing path raises
+    ``FileNotFoundError``, which is the "free" answer, not an error to report.
+
+    The two OS calls are ``decide_watch._os_lock`` itself - the owner's own
+    primitive - so the probe cannot drift from the dialect it is asking about.
+    Both are made from offset 0 because ``msvcrt.locking`` locks and unlocks
+    starting at the current position (measured: without the ``seek`` the release
+    lands on offset 1 and raises, leaving a phantom holder behind).
+    """
+    from .. import decide_watch as dw
+
+    path = Path(lock_path)
+    try:
+        fh = path.open("rb")
+    except FileNotFoundError:
+        return False, ""
+    except OSError as exc:
+        # The path exists but cannot be opened at all (a directory, a locked
+        # ACL). Unreadable is not "free": whoever owns it is unknown, so refuse.
+        raise RuntimeError(
+            f"{path.name} 无法读取（{type(exc).__name__}: {exc}）"
+            f"；C2 腿拒绝启动") from exc
+    with fh:
+        try:
+            fh.seek(0)
+            dw._os_lock(fh)
+        except OSError:
+            return True, _holder_pid(fh)
+        try:
+            fh.seek(0)
+            dw._os_lock(fh, unlock=True)
+        except OSError as exc:
+            # The trial succeeded, so this process now owns the byte. Failing to
+            # release it would make the next probe (and the old daemon) see a
+            # phantom holder - the one outcome a read-only probe must never cause.
+            raise RuntimeError(
+                f"{path.name} 试锁后无法释放（{type(exc).__name__}: {exc}）"
+                f"；C2 腿拒绝启动以免留下假持有") from exc
+        return False, ""
 
 
 class C2Leg:
@@ -104,6 +190,12 @@ class C2Leg:
           The lighter fault wins: WARN, continue, and register the name for the
           patrol (see :func:`_ensure_heartbeat_visible`) so ``/healthz`` reports
           it ``missing`` instead of dropping it.
+
+        The single-instance probe (#158) runs between ``configure()`` and
+        ``gate_check()``, and the order is the requirement: a resource clash is
+        the real reason the leg cannot run, so reporting the fixture gate first
+        would name an unrelated config error whenever the old daemon happens to
+        hold the lock.
         """
         from .. import decide_watch as dw
 
@@ -118,6 +210,7 @@ class C2Leg:
                 wait=self.wait_override)
             self._resolved_port = resolved_port
         dw.configure(config_obj)
+        self._refuse_when_lock_held(dw)
         refused = dw.gate_check()
         if refused:
             raise RuntimeError(f"decide_watch refused to run: {refused}")
@@ -128,6 +221,21 @@ class C2Leg:
             self._clear_heartbeat_problem()
         self._prepared = True
         return waits, resolved_port
+
+    def _refuse_when_lock_held(self, dw) -> None:
+        """Raise when the old daemon owns ``decide_watch.lock`` (#158).
+
+        The raise is the delivery: ``Component.run_once`` turns it into
+        ``last_error`` plus ``running=false`` on **this** row, so the launcher and
+        the other five legs keep running while the double write stops. A probe
+        that cannot answer at all is the same refusal - an unreadable lock is not
+        a free one - and the reason still lands on this row, never on the host.
+        """
+        held, holder = lock_holder(dw.LOCK())
+        if not held:
+            return
+        raise RuntimeError(
+            f"decide_watch.lock 被 pid={holder or PID_UNKNOWN} 持有；C2 腿拒绝启动")
 
     def _patrol(self, dw=None):
         """The module whose registry the patrol reads: the injected bus, or ``wss_bus``."""
