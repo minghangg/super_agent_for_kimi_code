@@ -219,7 +219,10 @@ _RULES = """
   section.block.state--unknown { border: 2px solid var(--ui-bad); border-inline-start-width: 6px; }
   section.block.state--unknown h2 { color: var(--ui-bad); }
   /* The bare-badge form on /audit: a span, not a block, so the block rules
-     above never reached it and 成功/失败 rendered as ordinary text. */
+     above never reached it and the two verdict badges rendered as plain text.
+     The comment names no verdict word on purpose — the page inlines this sheet,
+     and a test asserts the *page* does not contain that word when the field is
+     absent. */
   span.state--ok { color: var(--ui-ok); font-weight: 600; }
   span.state--bad { color: var(--ui-bad); font-weight: 600; }
   form.token {
