@@ -25,7 +25,7 @@ import re
 import unittest
 from pathlib import Path
 
-from super_agent import at_style, workbench_ui_style, workbench_ui_tokens
+from super_agent import workbench_ui_style
 
 ROOT = Path(__file__).resolve().parent.parent
 STYLE_MODULE = ROOT / "super_agent" / "workbench_ui_style.py"
