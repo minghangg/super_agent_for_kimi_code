@@ -29,6 +29,8 @@ from __future__ import annotations
 import asyncio
 import threading
 
+from . import workbench_config_root as config_root_mod
+
 #: The resident page's port. Fourth of the four loopback ports this launcher
 #: binds (``58800`` bus, ``58731`` decide_watch, ``58732`` readapi, this one).
 DEFAULT_PORT = 58733
@@ -90,6 +92,22 @@ def url_path(store) -> object:
     return store.root / URL_FILE
 
 
+def config_root(store) -> tuple[object, str]:
+    """``(workbench root, source)`` the page reads configuration and auth from.
+
+    The rule and its migration live in
+    :mod:`super_agent.launcher_parts.workbench_config_root` (#194); this is the
+    leg's name for it so a caller that already imports the leg needs one import.
+    ``store.root`` stays the runtime root — state pages keep reading it.
+    """
+    return config_root_mod.resolve(store)
+
+
+def adopt_stray_config(store, workbench, report) -> str:
+    """Move ``<data>/config/workbench_ui.json`` home; the rule is next door."""
+    return config_root_mod.adopt(store, workbench, report)
+
+
 def write_url(store, url: str) -> str:
     """Rewrite the URL file. The token lives here and nowhere else on disk.
 
@@ -135,13 +153,18 @@ def _serve_guarded(server, report) -> None:
         report(type(exc).__name__, str(exc))
 
 
-async def serve(host: str, port: int, store, *, token: str | None = None):
+async def serve(host: str, port: int, store, *, token: str | None = None,
+                config_root=None):
     """Bind, publish the URL, and serve on a daemon thread. Returns the server.
 
     Binding goes through ``asyncio.to_thread`` because ``make_server`` blocks;
     the URL is written **after** the bind, so a published address always names a
     listener that exists. A held port raises :class:`WorkbenchLegError` whose
     message contains the port number - that message is the health row.
+
+    ``config_root`` is the workbench root the login gate reads (#194). It is a
+    separate parameter from ``store`` on purpose: the state pages still read
+    ``store.root``, and one root serving both questions is the defect itself.
     """
     from .. import workbench_ui_serve as serve_mod
     from .. import workbench_ui_view as view_mod
@@ -151,7 +174,7 @@ async def serve(host: str, port: int, store, *, token: str | None = None):
         server, chosen = await asyncio.to_thread(
             serve_mod.make_server, host=host, port=port, token=token,
             inspect=lambda: view_mod.inspect(inferred=store.root),
-            allow_fixed_port=True, log_error=report, root=store.root)
+            allow_fixed_port=True, log_error=report, config_root=config_root)
     except OSError as exc:
         raise WorkbenchLegError(
             f"端口 {host}:{port} 被占用，工作台页面未启动：{exc}") from None
@@ -226,8 +249,16 @@ async def _body(stop_event, *, host, port, store, keep, rn) -> None:
     "this leg is off, and here is why" story, in one place.
     """
     health = rn.component(SECTION).health
+    workbench, source = config_root(store)
+    notes = [adopt_stray_config(store, workbench, _error_logger(store, "config"))]
+    if source == "inferred":
+        # The page guessed which deployment's password to read. It works, and the
+        # operator has to know the guess happened — an inferred root that is the
+        # wrong directory shows another deployment's login state.
+        notes.append(f"配置与登录根是反推得到的（{workbench}）；"
+                     "建议在 agent.json 写 engine.workbench_root")
     try:
-        server = await serve(host, port, store)
+        server = await serve(host, port, store, config_root=workbench)
     except WorkbenchLegError as exc:
         health.last_error = str(exc)
         health.enabled = False
@@ -237,7 +268,8 @@ async def _body(stop_event, *, host, port, store, keep, rn) -> None:
     # so a "page is up" summary cannot hide a root that resolves to nothing.
     problem = unresolved_root(store)
     if problem:
-        health.last_error = problem
+        notes.append(problem)
+    health.last_error = "；".join(note for note in notes if note)
     if keep is not None:
         keep[SECTION] = server
     try:
@@ -247,5 +279,5 @@ async def _body(stop_event, *, host, port, store, keep, rn) -> None:
 
 
 __all__ = ["DEFAULT_PORT", "OFF_VALUES", "SECTION", "URL_FILE", "WorkbenchLegError",
-           "enabled", "register_workbench_ui", "serve", "settings", "unresolved_root",
-           "url_path", "write_url"]
+           "adopt_stray_config", "config_root", "enabled", "register_workbench_ui",
+           "serve", "settings", "unresolved_root", "url_path", "write_url"]
