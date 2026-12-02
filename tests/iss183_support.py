@@ -30,9 +30,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from super_agent import (agent_config, config, flow as flow_mod,
-                         requirement_cli, requirements as req,
-                         session_events, session_ledger)
+from super_agent import (
+    agent_config,
+    config,
+    requirement_cli,
+    session_events,
+    session_ledger,
+)
+from super_agent import flow as flow_mod
+from super_agent import requirements as req
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine
 from super_agent.github import client as github_client
@@ -278,10 +284,10 @@ class Harness(unittest.TestCase):
                       project_allowlist=ProjectAllowlist(self.allow))
 
     def args(self, cmd: str, **extra):
-        base = dict(role="", project=PROJECT, issue=ISSUE,
-                    state_dir=str(self.state), projects_file="",
-                    roles_file="", env_file="", allowlist="", config="",
-                    dry_run=False)
+        base = {"role": "", "project": PROJECT, "issue": ISSUE,
+                "state_dir": str(self.state), "projects_file": "",
+                "roles_file": "", "env_file": "", "allowlist": "",
+                "config": "", "dry_run": False}
         base.update(extra)
         return SimpleNamespace(cmd=cmd, **base)
 

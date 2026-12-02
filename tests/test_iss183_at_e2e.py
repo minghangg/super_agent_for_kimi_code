@@ -32,12 +32,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from super_agent import at_serve, requirements as req
+from super_agent import at_serve
+from super_agent import requirements as req
 from super_agent.launcher_parts.at_service import build_at_service
 from super_agent.store import Store
-
-from tests.iss183_support import (ISSUE, THREAD, Patched, Source, package,
-                                  question_package)
+from tests.iss183_support import (
+    THREAD,
+    Patched,
+    Source,
+    package,
+    question_package,
+)
 
 
 class Scenario2RevisionChange(Patched):
