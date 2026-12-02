@@ -48,6 +48,16 @@ def obtain(record: dict, args, *, allowlist, create) -> tuple[str, bool, str]:
     if not args.create:
         raise SessionRefused(
             "bind 需要 --session <sid> --activated，或 --create 让本工具建一个")
+    if getattr(args, "dry_run", False):
+        # QA 7337724052 P2-3: the flag says "print only, touch nothing outside",
+        # and session creation was the one side effect it did not suppress --
+        # ``send_frame`` honoured it, ``create_session`` never saw it. A
+        # preview that leaves a live session behind is worse than no preview,
+        # because the operator cannot tell what it proved. Refusing is honest:
+        # there is nothing to show before the dispatcher has run.
+        raise SessionRefused(
+            "--dry-run 不能配 --create：建会话会真的起一个进程，没有「只打印」的形态。"
+            "要预览请去掉 --create，或用 --session <sid> --activated 演练其余步骤")
     try:
         made = create(session_name(record, args), session_cwd(record, args, allowlist),
                       timeout=args.timeout)

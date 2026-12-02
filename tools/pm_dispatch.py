@@ -273,7 +273,7 @@ def cmd_dispatch(args) -> int:
     body = Path(body_file).read_text(encoding="utf-8")
     sid = record["session"]
     if args.post_comment:
-        _run_comment(record, args, body, sid)
+        _run_comment(record, args, body, marker)
     _send_frame(record, sid, args, body, marker)
     state.advance(record, "dispatched")
     state.save(path, record)
@@ -286,13 +286,19 @@ def cmd_dispatch(args) -> int:
     return EXIT_OK
 
 
-def _run_comment(record: dict, args, body: str) -> None:
-    """Post the short order through ``issue_cli comment``, with the session key."""
+def _run_comment(record: dict, args, body: str, marker: str = "") -> None:
+    """Post the short order through ``issue_cli comment``, with the session key.
+
+    Whether the body must carry the version marker is :func:`walk.with_marker`'s
+    answer, so the comment and the frame are marked by one rule (QA 7337724052
+    P2-2).
+    """
     key = record.get("session_key") or ""
     if not key:
         raise Refused("记录里没有会话键名，无法发评论：先 back 到 checked 再 bind")
     try:
-        ops.post_comment(record["project"], record["issue"], body, key,
+        ops.post_comment(record["project"], record["issue"],
+                         walk.with_marker(body, marker), key,
                          dry_run=args.dry_run)
     except ops.OpFailed as exc:
         raise Refused(str(exc)) from None

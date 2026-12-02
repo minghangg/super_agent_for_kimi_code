@@ -106,6 +106,10 @@ python tools/pm_dispatch.py start --project <项目键> --issue <n> --role worke
 
 **`--auto` 不放宽任何闸门**：`check` 的 ctx 结论、`bind` 的 `activated` 标记、`dispatch` 的正文要求全都照旧判。某步被拒就停在那一步，记录停在最后通过的步骤——这正是「走了多远」与「什么都没做」的区别。
 
+**被拒后重跑同一条命令即续跑**（#185 第 2 轮）：walk 按记录的 `step` 从下一步开始（`checked` ⇒ 从 `bind` 起，`bound` ⇒ 从 `dispatch` 起），不会再把已经通过的 `check` 重跑一遍而卡在「check 之前必须是 created」。记录已是 `dispatched` 时不再跑任何步骤（重派请先 `back`），因为重发帧收不回。
+
+**`--dry-run` 不建会话**：`--dry-run` 只打印**发送**，`--create` 会真起进程，两者同时给会被拒绝。要演练其余步骤，用 `--session <sid> --activated` 而不给 `--create`。
+
 **AT 单的 packet 未批准就拒**：`start` 会打印「先等 supervisor 批准 revision」。**不许替 SR 批**，也不许手工改需求投影制造批准。取 packet 只在失败时 `sync` 一次，不每次重投影。
 
 **分流由标签决定**（§0）：`flow:at` → AT 链；`flow:standard` → 普通链；双标签冲突停止并交 supervisor；无标签回退项目 `at_mode`。
@@ -118,7 +122,7 @@ python tools/pm_dispatch.py start --project <项目键> --issue <n> --role worke
 
 **PM 派单 = 一条命令，两件事一起做**（`pm_dispatch dispatch` 内建）：
 
-1. **Issue 留档**：`--post-comment` 时在该单发一条 `[pm-…]-[派单]-[<目标键名>]-[<项目>]` 评论，正文用同一个短令文件。
+1. **Issue 留档**：`--post-comment` 时在该单发一条 `[pm-…]-[派单]-[<目标键名>]-[<项目>]` 评论，正文用同一个短令文件。AT 单的评论与帧都自动带需求版本标记（同一处拼接，`--from-router` 正文已含标记时不重复追加）。
 2. **投进会话**：同一步投递帧。
 
 **只发评论不投递 ⇒ 对方不知道要干活；只投递不发评论 ⇒ Issue 上没有留档。**

@@ -283,6 +283,147 @@ class DispatchCarriesTheMarker(unittest.TestCase):
         self.assertIn("不存在", str(ctx.exception))
 
 
+def _fake_steps(path, ran):
+    """Step stubs that advance the record, as the real steps do.
+
+    A stub that only records its name leaves ``step`` unchanged, so the walk's
+    next precondition fails and the test would be measuring the stub rather than
+    the resume logic.
+    """
+    def make(name, to):
+        def run(_args):
+            ran.append(name)
+            rec = state.load(path)
+            state.advance(rec, to)
+            state.save(path, rec)
+        return run
+    return {"check": make("check", "checked"),
+            "bind": make("bind", "bound"),
+            "dispatch": make("dispatch", "dispatched")}
+
+
+class PostCommentAndResume(unittest.TestCase):
+    """The two failures QA 7337724052 found, each pinned where it broke.
+
+    Both were invisible to the earlier suite for the same reason: the branches
+    were never exercised. ``--post-comment`` had no test at all, and the walk was
+    only ever started from a brand-new record -- so "resume" was never asked.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.body = Path(self.tmp.name) / "body.md"
+        self.body.write_text("处理 #185，原文见 Issue 正文。", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _record(self, flow: str = "standard", step: str = "bound") -> dict:
+        rec = state.new_record("demo", 185, "worker")
+        rec.update(step=step, session="session_" + "f" * 32,
+                   session_key="wk-demo-185-1", flow=flow,
+                   history=list(state.STEPS[:state.STEPS.index(step) + 1]))
+        if flow == "at":
+            rec["packet"] = {k: PACKET[k] for k in
+                             ("requirement_id", "revision", "requirement_hash",
+                              "approval_ref", "requirement_ref")}
+        return rec
+
+    def _dispatch(self, rec, argv_extra=()):
+        argv = ["dispatch", "--project", "demo", "--issue", "185",
+                "--role", "worker", "--body-file", str(self.body), *argv_extra]
+        path = state.state_path(self.root, "demo", 185, "worker")
+        state.save(path, rec)
+        posted, sent = {}, {}
+        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd.ops, "post_comment",
+                               side_effect=lambda project, issue, body, key, **kw:
+                               posted.setdefault("body", body) or ""),              mock.patch.object(pd.ops, "send_frame",
+                               side_effect=lambda sid, body, **kw:
+                               sent.setdefault("body", body) or ""),              mock.patch.object(pd.ops, "send_frame_with_marker",
+                               side_effect=lambda sid, body, marker, **kw:
+                               sent.setdefault("body", body + chr(10) + marker) or ""):
+            with redirect_stdout(io.StringIO()):
+                rc = pd.main(argv)
+        return rc, rec, posted.get("body", ""), sent.get("body", "")
+
+    def test_post_comment_runs_without_a_type_error_and_reaches_dispatched(self):
+        rc, rec, posted, sent = self._dispatch(self._record(), ("--post-comment",))
+        self.assertEqual(rc, pd.EXIT_OK)
+        self.assertEqual(rec["step"], "dispatched")
+        self.assertIn("#185", posted)
+        self.assertTrue(sent)
+
+    def test_post_comment_carries_the_marker_on_an_at_record(self):
+        _rc, _rec, posted, _sent = self._dispatch(self._record("at"),
+                                                  ("--post-comment",))
+        self.assertIn("revision: 2", posted)
+        self.assertIn(PACKET["requirement_hash"], posted)
+
+    def test_post_comment_leaves_a_standard_comment_unmarked(self):
+        _rc, _rec, posted, _sent = self._dispatch(self._record(),
+                                                  ("--post-comment",))
+        self.assertNotIn("requirement:", posted)
+
+    def test_a_record_that_stopped_at_checked_resumes_at_bind(self):
+        rec = self._record(step="checked")
+        path = state.state_path(self.root, "demo", 185, "worker")
+        state.save(path, rec)
+        ran = []
+        steps = _fake_steps(path, ran)
+        with redirect_stdout(io.StringIO()):
+            walk.walk_rest(None, rec, path, steps)
+        self.assertEqual(ran, ["bind", "dispatch"])
+
+    def test_a_record_that_stopped_at_bound_resumes_at_dispatch(self):
+        rec = self._record(step="bound")
+        path = state.state_path(self.root, "demo", 185, "worker")
+        state.save(path, rec)
+        ran = []
+        steps = _fake_steps(path, ran)
+        with redirect_stdout(io.StringIO()):
+            walk.walk_rest(None, rec, path, steps)
+        self.assertEqual(ran, ["dispatch"])
+
+    def test_a_dispatched_record_runs_nothing(self):
+        rec = self._record(step="dispatched")
+        path = state.state_path(self.root, "demo", 185, "worker")
+        state.save(path, rec)
+        ran = []
+        steps = _fake_steps(path, ran)
+        with redirect_stdout(io.StringIO()):
+            walk.walk_rest(None, rec, path, steps)
+        self.assertEqual(ran, [])
+
+    def test_the_pending_map_is_the_inverse_of_the_step_preconditions(self):
+        self.assertEqual(walk._pending("created"), ("check", "bind", "dispatch"))
+        self.assertEqual(walk._pending("checked"), ("bind", "dispatch"))
+        self.assertEqual(walk._pending("bound"), ("dispatch",))
+        self.assertEqual(walk._pending("dispatched"), ())
+
+
+class DryRunTouchesNothing(unittest.TestCase):
+    """``--dry-run`` must not create a session (QA 7337724052 P2-3).
+
+    ``send_frame`` already honoured the flag; ``create_session`` never saw it,
+    so ``start --auto --dry-run --create`` really started a process. The honest
+    answer is a refusal, because there is nothing to preview before creation.
+    """
+
+    def test_create_under_dry_run_is_refused_before_any_process_starts(self):
+        from super_agent import pm_dispatch_session as session_ops
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "185", "--role", "worker",
+             "--create", "--dry-run"])
+        rec = state.new_record("demo", 185, "worker")
+        calls = []
+        with self.assertRaises(session_ops.SessionRefused) as ctx:
+            session_ops.obtain(rec, args, allowlist=lambda: None,
+                               create=lambda *a, **k: calls.append(a))
+        self.assertIn("--dry-run", str(ctx.exception))
+        self.assertEqual(calls, [])
+
+
 class StateBackCompat(unittest.TestCase):
     """A record written before #185 reads as one chain short, not as broken."""
 

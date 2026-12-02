@@ -30,6 +30,10 @@ class WalkRefused(RuntimeError):
 #: Which state each walked step must find, and the state it leaves behind.
 PREVIOUS = {"check": "created", "bind": "checked", "dispatch": "bound"}
 
+#: Two newlines, spelled once: the append rule lives in one function, and the
+#: literal is written here rather than inline so the source stays readable.
+NEWLINES = chr(10) + chr(10)
+
 
 def choose_flow(args, table, record: dict, path: Path, *, runtime_root) -> None:
     """Resolve the chain, record it, and fetch the packet when it is AT.
@@ -111,18 +115,32 @@ def _route(args, record: dict, packet_data: dict, *, runtime_root) -> None:
 
 
 def walk_rest(args, record: dict, path: Path, steps: dict) -> None:
-    """Run the remaining steps, re-reading the record between them.
+    """Run the steps this record has not reached, from where it stands.
 
     Re-reading rather than passing one dict around is the point: each step writes
     its own record (they are separate commands normally), so a walk that kept a
     stale copy would let ``bind`` run on a record ``check`` had just updated --
     and the gate verdict ``check`` writes is exactly what ``bind`` reads.
 
+    **Resuming is the reason this is a walk and not three calls** (QA
+    7337724052 P1). The first version always started at ``check``, so a run that
+    stopped after ``check`` refused left a record no later ``--auto`` could
+    continue: ``check`` demands ``created``. The record's own ``step`` says which
+    gate has already passed, so the walk starts at its successor. ``dispatched``
+    is "already done" and returns without running anything -- re-sending a frame
+    is the one side effect this tool cannot take back.
+
     ``steps`` maps ``"check"/"bind"/"dispatch"`` to the shell's own functions. A
     step that refuses raises out of here with its own message; the record keeps
     whatever it wrote, which is "got as far as bind" instead of "did nothing".
     """
-    for step in ("check", "bind", "dispatch"):
+    pending = _pending(record["step"])
+    if not pending:
+        print(f"  记录已是 {record['step']}：没有剩余步骤（重派请先 back）")
+        return
+    if pending[0] != "check":
+        print(f"  从当前 {record['step']} 继续：" + " → ".join(pending))
+    for step in pending:
         current = state.load(path)
         if current["step"] != PREVIOUS[step]:
             raise state.StateError(
@@ -130,6 +148,22 @@ def walk_rest(args, record: dict, path: Path, steps: dict) -> None:
         steps[step](args)
         after = state.load(path)
         print(f"  {step} ✓ → {after['step']}（{path.name}）")
+
+
+def _pending(step: str) -> tuple[str, ...]:
+    """The steps still to run after the state ``step``, in order.
+
+    Derived from the record rather than from the flags: a caller that re-runs
+    the same command gets the continuation, and one that asks for a step whose
+    gate has not been reached is refused by that step's own precondition.
+    ``bound`` names the state, not the step -- the mapping is
+    "state -> next step", and it is the inverse of :data:`PREVIOUS`.
+    """
+    order = ("check", "bind", "dispatch")
+    states = ("created", "checked", "bound")
+    if step not in states:
+        return ()
+    return order[states.index(step):]
 
 
 def body_source(record: dict, args, *, runtime_root: Path) -> tuple[str, str]:
@@ -152,6 +186,20 @@ def body_source(record: dict, args, *, runtime_root: Path) -> tuple[str, str]:
     if not task.is_file():
         raise WalkRefused(f"路由器短令不存在：{task}。先 review 生成的 task 是否已写盘")
     return str(task), marker_for(record)
+
+
+def with_marker(body: str, marker: str) -> str:
+    """``body`` with the requirement marker appended, at most once.
+
+    Both the archive comment and the frame go through this (QA 7337724052
+    P2-2): the contract requires the marker on an AT dispatch's prose, and the
+    ``--from-router`` body already contains it -- appending a second copy would
+    make ``requirements.event_reference`` see two matches and refuse the text as
+    ambiguous. "Already there" is therefore the normal case, not an error.
+    """
+    if marker and marker not in body:
+        return f"{body.rstrip()}{NEWLINES}{marker}{NEWLINES}"
+    return body
 
 
 def marker_for(record: dict) -> str:
