@@ -117,7 +117,7 @@ def missing_injections(config: DecideWatchConfig | None = None) -> list[str]:
     cfg = config or DEFAULT_CONFIG
     required = ("state_root", "workspace_root", "event_source", "heartbeat",
                 "inject_event", "ps_json", "windowless_python", "probe_session",
-                "send_transport", "steer_transport", "session_script")
+                "send_transport", "session_script")
     return [n for n in required if getattr(cfg, n) is None]
 
 
@@ -235,14 +235,23 @@ def _windowless():
 def _send(sid: str, text: str, *, timeout: float = 60.0, channel: str = "send"):
     """投递通道：`channel="send"` 开新轮，`"steer"` 并进当前 turn。
 
-    **未注入即拒绝**，两条通道同语义（#190 QA P0-1）。回落 `direct.steer` 会让
-    「没装配」等价于「直连生产」——那条路径不经过 `sess.py` 的退役／归档闸，也没过
-    bus 门面的三态 journal。所以这里只读配置，不猜实现。
+    **两条通道都不落到「猜实现」。** 未装配 send 是启动错误（`missing_injections`
+    列它）；未装配 steer 则是一条**可分辨的投递失败**：抛 `SteerUnconfigured`，
+    由 `delivery_action` 记成 `retry_later` ＋原因（#190 r3 P0-A）。
+
+    为什么不回落到 `direct.steer`：那条路径不经过 `sess.py` 的退役／归档闸，也没过
+    bus 门面的三态 journal —— 「没装配」就等价于「直连生产」。
+
+    为什么不阻断启动：工作台薄壳（`legal/tools/decide_watch.py`）只注入
+    `send_transport`，把它列进必需项会让生产腿 `main()` 返 9、整条腿不启动。
+    宁可让这一路投递显式失败并留痕，也不能让收单与拍板一起停摆。
     """
     cfg = _cfg()
     if channel == "steer":
         if cfg.steer_transport is None:
-            raise RuntimeError("未注入 steer_transport，拒绝静默连生产")
+            raise SteerUnconfigured(
+                "未注入 steer_transport：busy 目标的帧无法并入当前 turn"
+                "（拒绝回落 direct.steer —— 它绕过退役/归档闸与 bus 门面）")
         return cfg.steer_transport(sid, text)
     if cfg.send_transport is None:
         raise RuntimeError("未注入 send_transport，拒绝静默连生产")
@@ -253,6 +262,8 @@ def _send(sid: str, text: str, *, timeout: float = 60.0, channel: str = "send"):
 #: **只有这一份实现**（#190 QA P1-3）：两份逐字相同的副本会在下一次修其中一个时
 #: 漂移，而漂移的后果就是把失败读成 `rc=0`。
 _send_result = _action.send_result
+#: 未装配 steer 通道时抛的具名异常（`_send(channel="steer")`）。
+SteerUnconfigured = _action.SteerUnconfigured
 
 
 def _probe_session(sid: str):

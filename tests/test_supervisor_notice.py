@@ -352,6 +352,49 @@ class RetiredGateAndSeams(NoticeFixture):
         self.assertEqual(self.sends, [])
         self.assertEqual(self.ledger_rows()[-1]["state"], "refused_retired")
 
+    def test_a_batch_does_not_lend_the_first_sid_verdict_to_the_second(self):
+        """#190 r3 P0-B: the cache key needs the sid, not only the state root.
+
+        Keyed by root alone, the first frame (a live sid) left an empty verdict in
+        the cache and the second frame (a retired sid) reused it - fail-open, and
+        the ledger said ``delivered`` so the output looked like the gate worked.
+        """
+        self.retire("session_retired_fixture")
+        self.probe_answer = (True, {"activity": "turn"})
+        events = [
+            self.notice(seq=410, sid="session_probe_fixture", text="帧一"),
+            self.notice(seq=411, sid="session_retired_fixture", text="帧二"),
+        ]
+        dw.handle_supervisor_notices(events)
+        rows = {r["seq"]: r for r in self.ledger_rows()}
+        self.assertEqual(rows[410]["state"], "delivered")
+        self.assertEqual(rows[411]["state"], "refused_retired")
+        self.assertEqual([sid for sid, _t in self.steers], ["session_probe_fixture"])
+
+    def test_an_unassembled_steer_transport_fails_loudly_and_never_falls_back(self):
+        """#190 r3 P0-A: missing assembly is a retry with a reason, not a start-up stop.
+
+        The workbench shell only injects ``send_transport``; making steer a
+        required injection refused to start the whole leg (``main()`` returned 9).
+        The fallback to ``direct.steer`` is still forbidden - that path bypasses
+        the retired/archive gate and the bus facade.
+        """
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        dw.configure(self.make_config(self.bus, steer_transport=None))
+        dw.handle_supervisor_notices([self.notice(seq=412)])
+        row = self.ledger_rows()[-1]
+        self.assertEqual(row["state"], "retry_later")
+        self.assertIn("未装配", row["detail"])
+        self.assertIn("steer_transport", row["detail"])
+        self.assertEqual(self.sends, [], "未装配不许改走 send（可能双投）")
+        self.assertEqual(self.steers, [], "未装配不许回落 direct.steer")
+
+    def test_the_leg_starts_without_a_steer_transport(self):
+        """The workbench shell's assembly must still be able to start."""
+        cfg = self.make_config(self.bus, steer_transport=None)
+        self.assertNotIn("steer_transport", dw.missing_injections(cfg))
+
     def test_a_subprocess_steer_reply_is_read_by_its_exit_code(self):
         """``(ok, detail)`` and a ``subprocess`` reply must both be understood.
 

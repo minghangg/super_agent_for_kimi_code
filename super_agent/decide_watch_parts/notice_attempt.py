@@ -20,7 +20,7 @@ import time
 from . import delivery_action as action_mod
 
 _HOST = None
-#: ``{状态根: (读数时刻, (理由, 故障))}``。见 :func:`_retired_reason`。
+#: ``{(状态根, sid): (读数时刻, (理由, 故障))}``。见 :func:`_retired_reason`。
 _RETIRED_CACHE: dict = {}
 #: 缓存有效期。取「一轮长轮询」的量级：一轮内重复读同一份清单没有新信息，
 #: 而跨轮重读保证「刚退役」最多迟到一轮。
@@ -73,19 +73,27 @@ def _steer(sid: str, text: str):
 def _retired_reason(sid: str) -> tuple[str, str]:
     """``(拒绝理由, 清单故障)`` —— 完整复用 `retired_sids.check_detail`。
 
-    **判据一行都不重写**（安全面两份必漂移，漂移的那份就是放行路径）。唯一的
-    包装是按状态根缓存**整轮**的结果：`check_detail` 每次 ~148ms（`resolve_root`
-    重走 `config.load`），而这条腿一次要投几十上百帧——实测 402 帧从 1s 涨到
-    22s。缓存窗口 `_RETIRED_TTL_S` 内同一根复用上一次答案，超时即重读，所以
-    「刚退役的 sid 还在缓存里」最多持续这么短。
+    **判据一行都不重写**（安全面两份必漂移，漂移的那份就是放行路径）；值缓存的
+    就是 `check_detail` 的原样答案。
+
+    缓存键是 ``(root, sid)``，**不是 root**：按根缓存会让同一批里第二个 sid
+    读到第一个 sid 的答案——实测「先查正常 sid 再查退役 sid ⇒ 退役 sid 放行」
+    （#190 r2 QA P0-B）。这是 fail-open，且台账写着 `delivered`，从结果上看不出
+    闸在工作。键带上 sid 之后，缓存只回答「这个 sid 刚才查过什么」，不回答
+    「这个根下谁都安全」。
+
+    为什么要缓存：`check_detail` 每次 ~148ms（`resolve_root` 重走
+    `config.load`），而这条腿一次要投几十上百帧——实测 402 帧从 1s 涨到 22s。
+    `_RETIRED_TTL_S` 只是让「刚退役」最多迟到这么久，不改变判据。
     """
     root = str(_state_root())
+    key = (root, str(sid or ""))
     now = time.monotonic()
-    entry = _RETIRED_CACHE.get(root)
+    entry = _RETIRED_CACHE.get(key)
     if entry and now - entry[0] < _RETIRED_TTL_S:
         return entry[1]
     answer = retired_sids().check_detail(sid, root)
-    _RETIRED_CACHE[root] = (now, answer)
+    _RETIRED_CACHE[key] = (now, answer)
     return answer
 
 

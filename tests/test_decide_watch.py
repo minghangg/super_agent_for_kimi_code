@@ -159,7 +159,7 @@ class InjectionBoundary(Fixture):
 
     def test_no_injection_is_parameter_error_and_no_production_access(self):
         dw.configure(dw.DecideWatchConfig())
-        self.assertEqual(len(dw.missing_injections()), 11)
+        self.assertEqual(len(dw.missing_injections()), 10)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             rc = dw.self_check()
@@ -187,7 +187,7 @@ class InjectionBoundary(Fixture):
              "d.DEFAULT_CONFIG.send_transport, len(d.missing_injections()))"],
             cwd=str(ROOT), capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "None None None 11")
+        self.assertEqual(proc.stdout.strip(), "None None None 10")
 
     def test_missing_state_root_raises_instead_of_guessing(self):
         dw.configure(dw.DecideWatchConfig())

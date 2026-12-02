@@ -17,6 +17,16 @@ from __future__ import annotations
 STEER = "steer"
 SEND = "send"
 
+
+class SteerUnconfigured(RuntimeError):
+    """No steer transport was assembled.
+
+    A named failure rather than a bare ``RuntimeError``: the caller has to tell
+    "this deployment cannot steer" from "the steer call failed". The first one is
+    a ``retry_later`` with a reason that names the missing injection - it is not
+    a probe unknown, and it must never be answered by sending the frame twice.
+    """
+
 #: What one steer reply means. Only ``NO_TURN`` justifies a plain send
 #: afterwards, and only ``SUBMITTED`` forbids any retry - see :func:`outcome`.
 STEERED = "steered"
@@ -166,6 +176,11 @@ def _by_steer(session, text, *, send, steer, log) -> tuple[str, str, bool]:
     """
     try:
         res = steer(session, text)
+    except SteerUnconfigured as exc:
+        # 装配缺失**不是**投递失败的重试理由，但也不能静默：落 retry_later 让
+        # 台账与心跳都看得见「这一路投不出去、原因是什么」。``unknown=False``：
+        # 我们知道原因，不是「看不清」。
+        return "retry_later", f"steer 未装配：{exc}", False
     except Exception as exc:  # noqa: BLE001  transport error = nothing landed this round
         # ``unknown=False``: the transport said no. It is a *delivery* failure, not
         # "cannot tell", so it takes the total retry limit instead of converging to
