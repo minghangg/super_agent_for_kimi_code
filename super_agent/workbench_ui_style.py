@@ -218,12 +218,16 @@ _RULES = """
      nothing, and a muted note is how a page teaches a reader to scroll past it. */
   section.block.state--unknown { border: 2px solid var(--ui-bad); border-inline-start-width: 6px; }
   section.block.state--unknown h2 { color: var(--ui-bad); }
-  /* The bare-badge form on /audit: a span, not a block, so the block rules
-     above never reached it and the two verdict badges rendered as plain text.
-     The comment names no verdict word on purpose — the page inlines this sheet,
-     and a test asserts the *page* does not contain that word when the field is
-     absent. */
+  /* The bare-badge form: a span, not a block, so the block rules above never
+     reached it and the badges rendered as plain text. Three states, because the
+     configuration page's per-field marker uses the warn one while only the audit
+     page uses the other two — a warn badge with no rule is invisible on the one
+     page that prints it on every writable field.
+     No UI-facing word appears in this comment on purpose: the page inlines this
+     sheet, so a word written here becomes page text, and
+     `tests/test_iss153_audit.py` asserts on the absence of one such word. */
   span.state--ok { color: var(--ui-ok); font-weight: 600; }
+  span.state--warn { color: var(--ui-warn); font-weight: 600; }
   span.state--bad { color: var(--ui-bad); font-weight: 600; }
   form.token {
     display: flex;
