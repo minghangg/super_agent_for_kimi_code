@@ -27,7 +27,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from super_agent import agent_config, dispatch_cli as D
+from super_agent import agent_config, charters, dispatch_cli as D
 
 
 class PointerTest(unittest.TestCase):
@@ -158,7 +158,7 @@ class DispatchSuccessPathTest(unittest.TestCase):
             # ISS-95: session creation now refuses without a baseline charter.
             # #191: the call site resolves the layer list, so the stub follows the
             # seam -- this test's subject is the project-environment pointer.
-            mock.patch.object(D, "charter_layers",
+            mock.patch.object(charters, "charter_layers",
                               lambda n, cwd="": ["", "/fake/worker.md", "", ""]),
             mock.patch.object(D, "record_created", lambda *a, **k: None),
             mock.patch.object(D, "apply_profile", lambda *a, **k: {}),

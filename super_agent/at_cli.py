@@ -8,18 +8,13 @@ import signal
 import socket
 import subprocess
 import sys
-import time
 import uuid
 import webbrowser
 from pathlib import Path
 
-from . import agent_config
-from . import at_serve
+from . import agent_config, at_serve, issue_cli, requirements, session_ledger
 from . import config as config_mod
 from . import flow as flow_mod
-from . import issue_cli
-from . import requirements
-from . import session_ledger
 
 
 def _config(args):
@@ -33,13 +28,13 @@ def _store_root(args, cfg=None):
 
 
 def _charter_task(name: str, task: str, cwd: str) -> str:
-    from . import dispatch_cli
+    from . import charters
 
     # #191: list the layers for this session's role instead of unpacking two
     # names. An AT session is project-bound, and ``cwd`` is the project
     # directory it serves -- the same value the dispatcher was given, not this
     # process's own working directory (that one is the workbench).
-    files = [path for path in dispatch_cli.charter_layers(name, cwd) if path]
+    files = [path for path in charters.charter_layers(name, cwd) if path]
     files = [path.replace(os.sep, "/") for path in files]
     return ("先用 Read 工具读取并遵守这些文件：" + "、".join(files)
             + "。读取后不要只回复 Read done，继续执行以下任务。\n" + task)

@@ -152,17 +152,6 @@ def charter_files(name: str) -> tuple[str, str]:
     return layers[1], layers[2]
 
 
-def charter_layers(name: str, cwd: str = "") -> list[str]:
-    """The ordered rule files for a session about to be created (#191).
-
-    Thin passthrough to :func:`charters.charter_layers` so the one seam callers
-    and tests already stub (``charter_files``) keeps a sibling: a test that needs
-    to avoid reading the real charter tree stubs this, and nothing here decides
-    layers a second time.
-    """
-    return charters.charter_layers(name, cwd)
-
-
 def warmup_prompt(charter: str = "", name: str = "",
                   supplement: str = "", files: list[str] | None = None) -> str:
     """First message of a freshly created session: read contract (+ charters).
@@ -1322,7 +1311,7 @@ def main(argv: list[str] | None = None) -> int:
         # #191：按角色列层（项目层只给 worker/qa/at/pm），cwd 是项目仓目录，
         # 正是推导 charter.project_root 所需的那个。
         try:
-            _layers = charter_layers(name, cwd)
+            _layers = charters.charter_layers(name, cwd)
         except charters.CharterMissing as exc:
             print(f"[dispatch] 拒绝建会话：{exc}", file=sys.stderr)
             print(f"[dispatch] 章程目录：{charters.baseline_root()}", file=sys.stderr)

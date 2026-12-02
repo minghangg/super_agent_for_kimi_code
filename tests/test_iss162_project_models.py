@@ -29,6 +29,7 @@ import json
 import unittest
 from unittest import mock
 
+from super_agent import charters
 from super_agent import dispatch_cli as D
 from super_agent import model_profile_table as table_mod
 from super_agent import pick_worker_model as picker
@@ -195,7 +196,7 @@ class DispatchUsesTheTable(unittest.TestCase):
                 mock.patch.object(D, "read_token", lambda: "fake-token"),
                 mock.patch.object(D, "discover_base", lambda t, p: "http://127.0.0.1:1"),
                 mock.patch.object(D, "create_session", lambda *a, **k: "session_fake"),
-                mock.patch.object(D, "charter_layers",
+                mock.patch.object(charters, "charter_layers",
                                   lambda n, cwd="": ["", "/fake/worker.md", "", ""]),
                 mock.patch.object(D, "record_created", lambda *a, **k: None),
                 mock.patch.object(D, "apply_profile", fake_apply),
