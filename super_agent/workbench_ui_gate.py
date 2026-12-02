@@ -133,18 +133,35 @@ class Gate:
         return self._load()
 
     def lockout(self, client: str) -> lockout_mod.Lockout:
-        """The counter for one client address, created on first use."""
+        """The counter for one client address, bound to the live configuration.
+
+        The counter is created once per client, but its **thresholds are read
+        through a provider** — not copied in — so
+        ``config/workbench_ui.json`` staying editable is a property of one
+        readable source rather than of a refresh step someone must remember. A
+        counter that kept the values it was built with made the limit a snapshot
+        while the refusal message used the live file: 「再错 0 次将锁定」 and then
+        three more accepted attempts (QA cid 7357078547 P1).
+
+        The recorded failure count is untouched: an operator who lowers the limit
+        expects the failures already counted to count, and one who raises it does
+        not reopen a door that is currently shut.
+        """
         with self._counters_lock:
             found = self._lockouts.get(client)
             if found is None:
-                state = self.settings()
-                kwargs = {"failures": state.get("max_failures") or 5,
-                          "minutes": state.get("lockout_minutes") or 15}
+                kwargs = {"thresholds": self._thresholds}
                 if self._clock is not None:
                     kwargs["clock"] = self._clock
                 found = lockout_mod.Lockout(**kwargs)
                 self._lockouts[client] = found
             return found
+
+    def _thresholds(self) -> tuple[int, float]:
+        """``(max_failures, lockout_minutes)`` from the file, asked per use."""
+        state = self.settings()
+        return (state.get("max_failures") or lockout_mod.DEFAULT_FAILURES,
+                state.get("lockout_minutes") or lockout_mod.DEFAULT_MINUTES)
 
     def client(self, handler) -> str:
         """The attempt counter's key. Loopback only, so the peer address is it."""

@@ -69,10 +69,15 @@ def password_set(root, doc: dict, body: dict) -> dict:
     warnings = ["只存哈希，明文不落盘、不进日志与事件流",
                 "改密码后所有已签发的会话立即失效（Cookie 由哈希派生）"]
     if replaced:
-        warnings.append("旧密码立刻作废：本页会重新签发一个会话")
+        # QA 7357078547 P2: the previous wording promised 「本页会重新签发一个
+        # 会话」 and the apply answer carries no ``Set-Cookie`` at all, so the
+        # browser that asked for the change is signed out by it. The sentence now
+        # says what happens: this session ends, sign in again with the new one.
+        warnings.append("旧密码立刻作废：**当前会话也会失效**，改完要用新密码重新登录")
     return plan(target=auth_mod.FILE_REL, document=candidate, restart=IMMEDIATE,
                 warnings=warnings, extra={"replaced": replaced,
-                                          "target": auth_mod.FILE_REL})
+                                          "target": auth_mod.FILE_REL,
+                                          "requires_relogin": True})
 
 
 def _refusal(root, code: str, errors: list[str]) -> dict:

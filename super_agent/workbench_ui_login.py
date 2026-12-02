@@ -176,11 +176,14 @@ def _check(gate, handler, typed: dict, state: dict, client: str) -> gate_mod.Ans
         counter.clear()
         return _signed_in(gate, state, gate_mod.same_site_path(
             typed.get(gate_mod.NEXT_FIELD)))
-    count = counter.fail()
+    counter.fail()
     waiting = counter.blocked_for()
     if waiting > 0:
         return _locked(gate, handler, waiting, state, typed)
-    left = max(0, int(state.get("max_failures") or 5) - count)
+    # The number comes from the counter that decides the lock, never from a
+    # second read of the file: two sources for one threshold is how the page said
+    # 「再错 0 次将锁定」 and then accepted three more attempts (QA 7357078547 P1).
+    left = counter.attempts_left()
     message = f"密码不对；再错 {left} 次将锁定"
     if gate_mod.is_api(handler.path):
         return gate_mod.json_answer(401, {"error": "password_wrong",

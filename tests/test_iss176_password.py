@@ -470,6 +470,57 @@ class TestTheLockout(_Workbench):
             status, _body, _headers = self.sign_in(server, plain=PLAIN + "-x")
             self.assertEqual(status, 401, "成功登录后计数应当归零")
 
+    def test_a_threshold_change_takes_effect_without_a_restart(self):
+        """QA 7357078547 P1: the counter used to keep the values it was built with.
+
+        The old threshold (5) is replaced by 2 **after** the first failure, which
+        is the window the previous case could not reach — it set the number before
+        the counter existed, so a cached threshold looked correct. The assertion
+        is on behaviour, not on the field: the second failure must lock, and the
+        message on the first one must already say 「再错 1 次」 rather than 4.
+        """
+        auth_mod.path(self.root).write_text(json.dumps({
+            "schema_version": 1,
+            "workbench_ui": {"password_hash": password_mod.hash_password(PLAIN),
+                             "max_failures": 5, "lockout_minutes": 15}}),
+            encoding="utf-8")
+        server, _ = self.serve()
+        status, first, _headers = self.sign_in(server, plain=PLAIN + "-1")
+        self.assertEqual(status, 401)
+        self.assertIn("再错 4 次", first)
+
+        auth_mod.path(self.root).write_text(json.dumps({
+            "schema_version": 1,
+            "workbench_ui": {"password_hash": password_mod.hash_password(PLAIN),
+                             "max_failures": 2, "lockout_minutes": 15}}),
+            encoding="utf-8")
+        status, _second, headers = self.sign_in(server, plain=PLAIN + "-2")
+        self.assertEqual(status, 429,
+                         "阈值改成 2 后，第二次失败就该锁：计数器还在用旧值")
+        self.assertIn("Retry-After", headers)
+
+    def test_the_message_and_the_lock_read_one_threshold(self):
+        """The 「再错 N 次」 number and the lock point are the same source.
+
+        Reproduces QA's one-liner without a server: count one failure, change the
+        limit to 2, then ask the counter for both numbers. A message computed from
+        a second read of the file said 0 while the lock still waited for 5.
+        """
+        state = {"ok": True, "configured": True, "max_failures": 5,
+                 "lockout_minutes": 15}
+        gate = gate_mod.Gate(settings_loader=lambda: state)
+        counter = gate.lockout("192.0.2.1")
+        counter.fail()
+        state["max_failures"] = 2
+        self.assertEqual(counter.failures, 2, "阈值必须跟着配置走")
+        self.assertEqual(counter.attempts_left(), 1,
+                         "已错 1 次、阈值为 2 ⇒ 还剩 1 次（旧实现会算成 0 或 4）")
+        counter.fail()
+        self.assertGreater(counter.blocked_for(), 0,
+                           "阈值改成 2 后第二次失败必须锁")
+        self.assertEqual(counter.attempts_left(), 0,
+                         "锁定后剩余为 0；页面此时走 429，不会打印「再错 0 次」")
+
 
 class TestNoPlaintext(_Workbench):
     """判据 3: the password is not on disk, in an event, or in a response."""
@@ -519,6 +570,31 @@ class TestNoPlaintext(_Workbench):
                          "预览把哈希回显出来了")
         self.assertEqual(out["evidence"]["rows"][0]["after"],
                          out["evidence"]["rows"][0]["before"], "diff 行也要脱敏")
+
+    def test_the_change_password_warning_matches_what_happens(self):
+        """QA 7357078547 P2: the preview promised a session it never issued.
+
+        Changing the hash invalidates every cookie signed with the old one — the
+        browser that asked included — and ``apply`` carries no ``Set-Cookie``. The
+        warning must therefore say 「当前会话也会失效」, and the preview must not
+        print the promise it cannot keep.
+        """
+        from super_agent import workbench_config_password as password_op
+
+        (self.root / "config").mkdir(exist_ok=True)
+        auth_mod.path(self.root).write_text(json.dumps({
+            "schema_version": 1,
+            "workbench_ui": {"password_hash": password_mod.hash_password(PLAIN)}}),
+            encoding="utf-8")
+        made = password_op.password_set(self.root, {}, {
+            "password": PLAIN + "-changed",
+            "confirm_password": PLAIN + "-changed"})
+        self.assertTrue(made["ok"], made)
+        warnings = " ".join(made.get("warnings") or [])
+        self.assertNotIn("重新签发", warnings,
+                         "预览承诺了它没做的事：apply 不带 Set-Cookie")
+        self.assertIn("重新登录", warnings)
+        self.assertTrue((made.get("evidence") or {}).get("requires_relogin"))
 
 
 class TestTheFiles(unittest.TestCase):
