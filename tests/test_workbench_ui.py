@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import unittest
 import urllib.error
@@ -540,6 +541,25 @@ class TestPages(_Workbench):
     def test_every_page_is_a_document_with_one_h1(self):
         assert_page_invariants(self, self.render_all(), require_meta=True,
                                check_http=True)
+
+    def test_the_head_says_logged_in_except_on_the_token_page(self):
+        """The 404 page is reachable **only** with a token (#175 r2 P1-1).
+
+        ``serve`` answers 401 before any page route, so "not found" is something a
+        logged-in visitor sees after mistyping a URL; r1 made that one page claim
+        「未登录」. The token form is the only renderer whose request can be
+        unauthenticated, so it is the only one that may say so — pinned as a pair
+        so a blanket ``logged_in=False`` cannot come back.
+        """
+        pages = self.render_all()
+        for name, page in pages.items():
+            head = re.search(r'head-meta[^>]*>(.*?)</p>', page)
+            self.assertIsNotNone(head, name)
+            if name == "token":
+                self.assertIn("未登录", head.group(1), name)
+            else:
+                self.assertIn("已登录", head.group(1), name)
+                self.assertNotIn("未登录", head.group(1), name)
 
     def test_every_page_offers_a_skip_link_to_main(self):
         """``<main>`` is reachable by keyboard without tabbing the whole nav."""
