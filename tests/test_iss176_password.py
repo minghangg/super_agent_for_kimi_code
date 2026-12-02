@@ -31,6 +31,16 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from iss176_support import (
+    FORM_COOKIE,
+    OPENER,
+    SESSION_COOKIE,
+    cookie_header,
+    cookie_value,
+    cookies,
+    session_of,
+)
+
 from super_agent import workbench_ui_auth as auth_mod
 from super_agent import workbench_ui_gate as gate_mod
 from super_agent import workbench_ui_password as password_mod
@@ -112,20 +122,20 @@ class _Workbench(unittest.TestCase):
         checks.
         """
         _status, _body, headers = self.request(server, f"/login?t={TOKEN}")
-        cookies = _cookies(headers)
+        jar = cookies(headers)
         body = urllib.parse.urlencode({
             "password": plain, "confirm_password": plain,
-            "nonce": cookies.get("safkc_wb_form", ""), "next": "/"}).encode()
+            "nonce": jar.get(FORM_COOKIE, ""), "next": "/"}).encode()
         return self.request(server, "/login", method="POST", body=body,
-                            cookie=_cookie_header(cookies))
+                            cookie=cookie_header(jar))
 
     def sign_in(self, server, *, plain=PLAIN, next_path="/"):
         _status, _body, headers = self.request(server, "/login")
-        nonce = _cookie_value(headers, "safkc_wb_form")
+        nonce = cookie_value(headers, FORM_COOKIE)
         body = urllib.parse.urlencode({
             "password": plain, "nonce": nonce, "next": next_path}).encode()
         return self.request(server, "/login", method="POST", body=body,
-                            cookie=f"safkc_wb_form={nonce}")
+                            cookie=f"{FORM_COOKIE}={nonce}")
 
     def change_password(self, server, session: str, plain: str):
         """Change the password while signed in, through the write API.
@@ -142,48 +152,9 @@ class _Workbench(unittest.TestCase):
         request = urllib.request.Request(url, data=body, method="POST")
         request.add_header("Content-Type", "application/json")
         request.add_header("X-SAFKC-WRITE", "1")
-        request.add_header("Cookie", f"safkc_wb_sess={session}")
+        request.add_header("Cookie", f"{SESSION_COOKIE}={session}")
         with OPENER.open(request, timeout=10) as response:
             return json.loads(response.read())
-
-
-def _cookie_value(headers, name: str) -> str:
-    return _cookies(headers).get(name, "")
-
-
-def _cookies(headers) -> dict:
-    """``name -> value`` for every ``Set-Cookie`` on a response."""
-    out = {}
-    for value in headers.get_all("Set-Cookie") or []:
-        first = value.split(";")[0]
-        key, _, found = first.partition("=")
-        out[key.strip()] = found
-    return out
-
-
-def _cookie_header(values: dict) -> str:
-    return "; ".join(f"{name}={value}" for name, value in values.items())
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A client that reports a 303 instead of following it.
-
-    ``urllib`` follows redirects by default, and a followed 303 to ``/`` arrives
-    without the cookie the answer just set — so a correct login read as a 401.
-    A case about what the *server* answered must not be judged on what the client
-    did next.
-    """
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-#: The opener every request in this file uses.
-OPENER = urllib.request.build_opener(_NoRedirect)
-
-
-def _session_of(headers) -> str:
-    return _cookie_value(headers, "safkc_wb_sess")
 
 
 class TestTheHash(unittest.TestCase):
@@ -327,12 +298,12 @@ class TestTheLoginPage(_Workbench):
         """A stranger who reaches ``/login`` first must not set the password."""
         server, _ = self.serve()
         status, _body, headers = self.request(server, "/login")
-        nonce = _cookie_value(headers, "safkc_wb_form")
+        nonce = cookie_value(headers, FORM_COOKIE)
         body = urllib.parse.urlencode({
             "password": PLAIN, "confirm_password": PLAIN, "nonce": nonce}).encode()
         status, page, _headers = self.request(
             server, "/login", method="POST", body=body,
-            cookie=f"safkc_wb_form={nonce}")
+            cookie=f"{FORM_COOKIE}={nonce}")
         self.assertEqual(status, 401, "没有令牌就设置密码应当被拒")
         self.assertIn("令牌", page)
         self.assertFalse(auth_mod.settings(self.root)["configured"])
@@ -346,8 +317,8 @@ class TestTheLoginPage(_Workbench):
         """
         server, _ = self.serve()
         _status, _body, headers = self.request(server, f"/login?t={TOKEN}")
-        self.assertEqual(_cookie_value(headers, serve.COOKIE), TOKEN)
-        self.assertTrue(_cookie_value(headers, "safkc_wb_form"))
+        self.assertEqual(cookie_value(headers, serve.COOKIE), TOKEN)
+        self.assertTrue(cookie_value(headers, FORM_COOKIE))
         status, _body, _headers = self.set_password(server)
         self.assertEqual(status, 303)
         self.assertTrue(auth_mod.settings(self.root)["configured"])
@@ -356,7 +327,7 @@ class TestTheLoginPage(_Workbench):
         server, _ = self.serve()
         status, _body, headers = self.set_password(server)
         self.assertEqual(status, 303, headers.get_all("Set-Cookie"))
-        self.assertTrue(_session_of(headers), "设完密码必须直接登录")
+        self.assertTrue(session_of(headers), "设完密码必须直接登录")
         state = auth_mod.settings(self.root)
         self.assertTrue(state["configured"])
         self.assertNotIn(PLAIN, json.dumps(state))
@@ -366,10 +337,10 @@ class TestTheLoginPage(_Workbench):
         self.set_password(server)
         status, _body, headers = self.sign_in(server)
         self.assertEqual(status, 303, headers.get_all("Set-Cookie"))
-        session = _session_of(headers)
+        session = session_of(headers)
         self.assertTrue(session)
         status, body, _headers = self.request(
-            server, "/", cookie=f"safkc_wb_sess={session}")
+            server, "/", cookie=f"{SESSION_COOKIE}={session}")
         self.assertEqual(status, 200)
         self.assertIn("<h1>", body)
 
@@ -392,11 +363,11 @@ class TestTheLoginPage(_Workbench):
         first, _ = self.serve()
         self.set_password(first)
         _status, _body, headers = self.sign_in(first)
-        session = _session_of(headers)
+        session = session_of(headers)
         self.assertTrue(session)
         second, _ = self.serve()
         status, body, _headers = self.request(
-            second, "/", cookie=f"safkc_wb_sess={session}")
+            second, "/", cookie=f"{SESSION_COOKIE}={session}")
         self.assertEqual(status, 200, "重启后同一个 Cookie 必须仍然有效")
         self.assertIn("<h1>", body)
 
@@ -405,10 +376,10 @@ class TestTheLoginPage(_Workbench):
         server, _ = self.serve()
         self.set_password(server)
         _status, _body, headers = self.sign_in(server)
-        session = _session_of(headers)
+        session = session_of(headers)
         self.change_password(server, session, PLAIN + "-changed")
         status, _body, _headers = self.request(
-            server, "/", cookie=f"safkc_wb_sess={session}")
+            server, "/", cookie=f"{SESSION_COOKIE}={session}")
         self.assertEqual(status, 401, "改密码后旧会话必须失效")
 
     def test_logging_out_clears_the_cookie(self):
@@ -423,13 +394,13 @@ class TestTheLoginPage(_Workbench):
         server, _ = self.serve()
         self.set_password(server)
         _status, _body, headers = self.sign_in(server)
-        session = _session_of(headers)
+        session = session_of(headers)
         status, _body, out = self.request(
             server, "/logout", method="POST", body=b"",
-            cookie=f"safkc_wb_sess={session}")
+            cookie=f"{SESSION_COOKIE}={session}")
         self.assertEqual(status, 303)
         cleared = [value for value in out.get_all("Set-Cookie") or []
-                   if value.startswith("safkc_wb_sess=")]
+                   if value.startswith(f"{SESSION_COOKIE}=")]
         self.assertTrue(cleared, out.get_all("Set-Cookie"))
         self.assertIn("Max-Age=0", cleared[0])
         self.assertEqual(out["Location"], "/login")
@@ -521,9 +492,9 @@ class TestNoPlaintext(_Workbench):
     def test_the_password_is_in_no_response(self):
         server, _ = self.serve()
         _status, _body, headers = self.set_password(server)
-        session = _session_of(headers)
-        for path, cookie in (("/", f"safkc_wb_sess={session}"),
-                             ("/api/overview.json", f"safkc_wb_sess={session}"),
+        session = session_of(headers)
+        for path, cookie in (("/", f"{SESSION_COOKIE}={session}"),
+                             ("/api/overview.json", f"{SESSION_COOKIE}={session}"),
                              ("/login", ""),
                              ("/?t=" + TOKEN, "")):
             _status, body, _headers = self.request(server, path, cookie=cookie)
@@ -534,14 +505,14 @@ class TestNoPlaintext(_Workbench):
         server, _ = self.serve()
         self.set_password(server)
         _status, _body, headers = self.sign_in(server)
-        session = _session_of(headers)
+        session = session_of(headers)
         body = json.dumps({"password": PLAIN + "-2",
                            "confirm_password": PLAIN + "-2"}).encode()
         url = f"http://127.0.0.1:{server.server_address[1]}/api/config/password_set/preview.json"
         request = urllib.request.Request(url, data=body, method="POST")
         request.add_header("Content-Type", "application/json")
         request.add_header("X-SAFKC-WRITE", "1")
-        request.add_header("Cookie", f"safkc_wb_sess={session}")
+        request.add_header("Cookie", f"{SESSION_COOKIE}={session}")
         with OPENER.open(request, timeout=10) as response:
             out = json.loads(response.read())
         self.assertNotIn("pbkdf2_sha256$", json.dumps(out),
