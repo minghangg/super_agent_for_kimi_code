@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--assignment", default="",
                    help="AT 单必填：把调度包绑到哪个 assignment_id")
     p.add_argument("--auto", action="store_true",
-                   help="接着跑完 check（+bind（+dispatch——各步的闸门不变")
+                   help="接着跑完 check→bind→dispatch（各步闸门不变）")
     # The rest of the chain's flags live here too, because ``--auto`` calls the
     # same step functions and they read these names. They mean exactly what they
     # mean on ``bind``/``dispatch``; the help says so rather than a second set of
