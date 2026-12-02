@@ -1047,10 +1047,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--chars", type=int, default=2000)
     p.set_defaults(func=cmd_comments)
 
-    p = sub.add_parser("show", help="看单")
+    p = sub.add_parser("show", help="看单（默认不截断；截断时打印总字节）")
     common(p)
     p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--chars", type=int, default=1200)
+    p.add_argument("--chars", type=int, default=_q.SHOW_CHARS_DEFAULT,
+                   help=f"正文最多打印多少字符（默认 {_q.SHOW_CHARS_DEFAULT}）")
     p.set_defaults(func=cmd_show)
 
     p = sub.add_parser("list", help="列单")
