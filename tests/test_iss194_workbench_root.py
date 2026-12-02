@@ -34,7 +34,7 @@ from page_support import free_port
 
 from super_agent import agent_config, launcher
 from super_agent import workbench_ui_password as password_mod
-from super_agent.launcher_parts import workbench_leg
+from super_agent.launcher_parts import workbench_config_root, workbench_leg
 from super_agent.store import Store
 
 SECTION = workbench_leg.SECTION
@@ -251,16 +251,18 @@ class TestTheRootsStayApart(_Workbench):
     """Configuration/auth come from the workbench; state keeps being read."""
 
     def test_config_root_is_the_workbench_not_the_runtime_dir(self):
-        root, source = workbench_leg.config_root(Store(self.data))
+        root, source, problem = workbench_config_root.resolve(Store(self.data))
         self.assertEqual(Path(root), self.wb.resolve())
         self.assertEqual(source, "named")
+        self.assertEqual(problem, "")
 
     def test_without_a_declared_root_it_answers_nothing_rather_than_guessing(self):
         os.environ[agent_config.ENV_FILE] = str(self.wb / "no-such.json")
         agent_config._reset_cache()
-        root, source = workbench_leg.config_root(Store(self.data))
+        root, source, problem = workbench_config_root.resolve(Store(self.data))
         self.assertIsNone(root, "解析不到工作台根时必须回答 None，不许猜")
         self.assertEqual(source, "")
+        self.assertTrue(problem, "根不可用必须连原因一起回答（#194 QA P0-2）")
         self.assertFalse((self.data / "config").exists(),
                          "解析失败时不得创建任何目录")
 
@@ -276,6 +278,108 @@ class TestTheRootsStayApart(_Workbench):
         status, body = answer["value"]
         self.assertEqual(status, 200, body[:400])
         self.assertTrue(json.loads(body))
+
+
+# --------------------------------------------------------------------- QA P0-1
+class TestSuccessIsNotAFailure(_Workbench):
+    """A successful adoption must not make the leg read as failed (#194 QA P0-1)."""
+
+    def test_an_adopted_copy_leaves_the_health_row_clean(self):
+        self.set_password(self.stray, PLAIN)
+
+        def look(port):
+            return self.get(port, "/")[:2]
+
+        answer = self.run_leg(look)
+        row = answer["health"]["components"][SECTION]
+        self.assertEqual(row["last_error"], "",
+                         "迁移是成功动作，last_error 必须为空")
+        self.assertIn("迁移", row.get("config_problem", ""),
+                      "成功收编要在 config_problem 里留一句，不能被静默吞掉")
+
+    def test_a_clean_deployment_carries_no_config_problem(self):
+        self.set_password(self.home, PLAIN)
+
+        def look(port):
+            return self.get(port, "/")[:2]
+
+        answer = self.run_leg(look)
+        row = answer["health"]["components"][SECTION]
+        self.assertEqual(row["last_error"], "")
+        self.assertEqual(row.get("config_problem", ""), "",
+                         "正常部署不该带 config_problem")
+
+    def test_the_health_payload_does_not_report_the_leg_as_failed(self):
+        """The rule ``readapi`` applies: ``last_error`` is the failure judge."""
+        from super_agent.launcher_parts import readapi
+
+        for note in ("已把 X 迁移到 Y", "已删除与 Z 内容相同的临时件",
+                     "配置与登录根是反推得到的（W）"):
+            payload = readapi.health_payload({
+                "running": True,
+                "components": {SECTION: {"enabled": True, "kind": "service",
+                                         "started": True, "running": True,
+                                         "last_error": "", "config_problem": note}}})
+            self.assertEqual([row for row in payload["failures"]
+                              if row["component"] == SECTION], [],
+                             f"成功提示 {note!r} 不得进 failures")
+            self.assertEqual(payload["components"][SECTION]["config_problem"], note,
+                             "提示仍要可见，只是不算失败")
+
+
+# --------------------------------------------------------------------- QA P0-2
+class TestAnUnresolvedRootIsARefusal(_Workbench):
+    """No root must answer 503, never the setup form (#194 QA P0-2)."""
+
+    def _break_the_root(self):
+        os.environ[agent_config.ENV_FILE] = str(self.wb / "no-such.json")
+        os.environ.pop("SAFKC_WORKBENCH", None)
+        agent_config._reset_cache()
+        # ``resolve`` would otherwise reverse the root out of the runtime dir.
+        (self.data / "events.jsonl").unlink(missing_ok=True)
+
+    def test_the_login_page_is_not_the_setup_form(self):
+        self._break_the_root()
+
+        def look(port):
+            return self.get(port, "/login")[:2]
+
+        answer = self.run_leg(look)
+        status, body = answer["value"]
+        self.assertEqual(status, 503, body[:400])
+        self.assertNotIn(SET_UP, body,
+                         "根读不出来时不能提供设置密码表单：它永远设不上")
+        self.assertIn("工作台根未解析", body)
+
+    def test_the_page_behind_the_gate_is_refused_too(self):
+        self._break_the_root()
+
+        def look(port):
+            return self.get(port, "/")[:2]
+
+        status, body = self.run_leg(look)["value"]
+        self.assertEqual(status, 503, body[:400])
+
+    def test_a_stale_setup_post_cannot_reach_the_writer(self):
+        self._break_the_root()
+
+        def post(port):
+            body = urllib.parse.urlencode({"password": PLAIN,
+                                           "confirm_password": PLAIN}).encode()
+            return self.get(port, "/login", body=body)[:2]
+
+        status, body = self.run_leg(post)["value"]
+        self.assertEqual(status, 503, f"提交必须被拒，不能抛未捕获异常：{body[:300]}")
+        self.assertFalse(self.home.exists(), "根不可用时不得写任何密码文件")
+
+    def test_password_set_refuses_instead_of_raising(self):
+        """QA's one-liner: the writer itself must name the refusal."""
+        from super_agent import workbench_config_password as writer
+
+        made = writer.password_set(None, {}, {"password": PLAIN,
+                                              "confirm_password": PLAIN})
+        self.assertFalse(made["ok"])
+        self.assertEqual(made["code"], "root_missing")
 
 
 if __name__ == "__main__":

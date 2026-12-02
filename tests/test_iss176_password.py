@@ -87,7 +87,7 @@ class _Workbench(unittest.TestCase):
 
     # ------------------------------------------------------------------ helpers
     def serve(self):
-        server, token = serve.make_server(token=TOKEN, config_root=self.root,
+        server, token = serve.make_server(token=TOKEN, config=(self.root, ""),
                                          inspect=lambda: view.inspect(self.root))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)

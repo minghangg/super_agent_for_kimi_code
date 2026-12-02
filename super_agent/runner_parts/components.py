@@ -65,6 +65,11 @@ class ComponentHealth:
     #: did not occur - but a leg scanning a ledger nobody writes is exactly the
     #: silence #139 was filed for, so it cannot be dropped either.
     session_problem: str = ""
+    #: Why this leg's configuration/auth root is unavailable or guessed, or ``""``.
+    #: Same rule as the two above and for the same reason (#194 QA P0-1): the leg
+    #: is healthy, so ``last_error`` must stay empty, yet "the page cannot read
+    #: this deployment" is exactly the silence that must not happen.
+    config_problem: str = ""
 
     def as_dict(self) -> dict:
         row = {"enabled": bool(self.enabled), "running": bool(self.running),
@@ -80,6 +85,8 @@ class ComponentHealth:
             row["heartbeat_problem"] = self.heartbeat_problem
         if self.session_problem:
             row["session_problem"] = self.session_problem
+        if self.config_problem:
+            row["config_problem"] = self.config_problem
         return row
 
 

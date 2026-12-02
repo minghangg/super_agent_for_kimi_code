@@ -113,12 +113,21 @@ class Gate:
     the source, not a snapshot taken at bind time.
     """
 
-    def __init__(self, settings_loader=None, *, root=None, clock=None) -> None:
-        self.root = root
+    def __init__(self, config=(None, ""), settings_loader=None, *, clock=None) -> None:
+        #: ``config`` is ``(root, problem)``; a bare path is accepted because most
+        #: tests and the manual entry have a root and nothing to say about it.
+        root, problem = config if isinstance(config, tuple) else (config, "")
+        self.root, self.root_problem = root, str(problem or "")
+        #: Why ``root`` is missing, when it is (#194 QA P0-2). Statements of
+        #: absence are **not** interchangeable: "this deployment has no password"
+        #: and "this process cannot find the deployment" both look like an empty
+        #: root, and answering the first for the second offers a setup form whose
+        #: submit raises ``Path(None)``. Non-empty here means 503 with this text.
         #: The default loader reads the gate's own root. A default that read
         #: ``None`` (the "no deployment" answer) made every password look unset,
         #: which is the failure that opens the page to anyone — caught by
         #: ``tests/test_iss176_password.py`` before it shipped.
+        root = self.root
         self._load = settings_loader or (lambda: auth_mod.settings(root))
         self._clock = clock
         self._lockouts: dict[str, lockout_mod.Lockout] = {}
@@ -179,6 +188,11 @@ class Gate:
     # ------------------------------------------------------------- decision
     def authorise(self, handler, path: str, query: str) -> Answer | None:
         """``None`` when the request may proceed; an answer to send otherwise."""
+        if self.root_problem:
+            # #194 QA P0-2: an unresolved root is a refusal, not "no password".
+            # Mode ``broken`` renders the reason; the setup form would accept input
+            # and then raise inside ``Path(None)``.
+            return self.unavailable(path, {"ok": False, "problem": self.root_problem})
         state = self.settings()
         if not state.get("ok"):
             return self.unavailable(path, state)
@@ -303,6 +317,12 @@ class Gate:
         """
         from . import workbench_ui_login_page as login_page
 
+        if self.root_problem:
+            # Same refusal as ``authorise``: ``/login`` sits ahead of the gate, so
+            # the unresolved-root answer has to be repeated here or this one route
+            # would still offer a setup form that cannot work (#194 QA P0-2).
+            return html(503, login_page.render(login_page.view(
+                {"ok": False, "problem": self.root_problem}, mode="broken")))
         state = self.settings()
         if not state.get("ok"):
             return html(503, login_page.render(login_page.view(state, mode="broken")))

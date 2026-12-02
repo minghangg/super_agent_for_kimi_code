@@ -81,7 +81,7 @@ def main(argv=None) -> int:
         return 2
     try:
         server, token = serve_mod.make_server(
-            host=args.host, port=args.port, config_root=probe["evidence"]["root"],
+            host=args.host, port=args.port, config=(probe["evidence"]["root"], ""),
             inspect=lambda: view_mod.inspect(root))
     except OSError as exc:
         print(f"workbench_ui: 无法绑定 {args.host}:{args.port} - {exc}", file=sys.stderr)

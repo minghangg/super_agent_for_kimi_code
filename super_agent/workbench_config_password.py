@@ -38,10 +38,19 @@ def password_set(root, doc: dict, body: dict) -> dict:
     ``restart`` is ``immediate``: the page reads the file on every request, so a
     saved password is in force before the next one — unlike ``agent.json``, which
     the engine reads once at start.
+
+    ``root`` may be ``None`` when the caller could not resolve a workbench root.
+    That is a **named refusal**, never ``Path(None)``: the two states are "this
+    deployment has no password" and "this process cannot find the deployment", and
+    only the first may look like an empty document (#194 QA P0-2).
     """
     from . import workbench_ui_auth as auth_mod
     from . import workbench_ui_password as password_mod
 
+    if root is None:
+        reason = ("工作台根未解析，密码无处可写；先修 $SAFKC_WORKBENCH 或 "
+                  "agent.json 的 engine.workbench_root")
+        return _refusal(root, "root_missing", [reason])
     plain = body.get(PASSWORD_KEY)
     if not isinstance(plain, str) or not plain:
         return _refusal(root, "password_required",

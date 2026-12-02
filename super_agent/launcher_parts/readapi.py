@@ -58,7 +58,8 @@ COMPONENT_FIELDS = ("enabled", "running", "kind", "started", "last_started_at",
 #: empty string on every other row would claim they all have one.
 #: ``session_problem`` (#139) is why the three session paths degraded to the
 #: engine root: the leg still runs, so it is not a failure, but it is not silent.
-OPTIONAL_COMPONENT_FIELDS = ("supervisor", "heartbeat_problem", "session_problem")
+OPTIONAL_COMPONENT_FIELDS = ("supervisor", "heartbeat_problem", "session_problem",
+                             "config_problem")
 
 #: Top-level fields. ``failures`` is derived, never a stored dict.
 TOP_FIELDS = ("pid", "running", "phase", "started_at", "stalled")

@@ -101,6 +101,12 @@ def submit(gate, handler, body: bytes) -> gate_mod.Answer:
     cross-site post never costs a counted attempt.
     """
     state = gate.settings()
+    if gate.root_problem:
+        # #194 QA P0-2: the setup form is not offered for an unresolved root, but
+        # a client that carried an old page forward can still post. Answer 503
+        # instead of failing inside ``Path(None)`` later.
+        return gate.unavailable(handler.path, {"ok": False,
+                                               "problem": gate.root_problem})
     if not state.get("ok"):
         return gate.unavailable(handler.path, state)
     typed = fields(body)

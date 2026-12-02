@@ -107,7 +107,7 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, *, token: str, inspect=None, log_error=None,
-                 config_root=None, gate=None) -> None:
+                 config=None, gate=None) -> None:
         self.token = str(token or "")
         self._inspect = inspect or view_mod.inspect
         #: How a failed request is reported, or ``None`` for the stdlib default
@@ -116,7 +116,10 @@ class _Server(ThreadingHTTPServer):
         self._log_error = log_error
         #: Who may see a page (#176). One gate per server: it holds the attempt
         #: counters, and a second one would mean two answers about a lockout.
-        self.gate = gate if gate is not None else gate_mod.Gate(root=config_root)
+        #: ``config`` is ``(root, problem)`` so a missing root arrives with its
+        #: reason and the gate can refuse instead of reading "no password"
+        #: (#194 QA P0-2).
+        self.gate = gate if gate is not None else gate_mod.Gate(config)
         super().__init__(address, _Handler)
 
     def inspection(self) -> dict:
@@ -323,7 +326,7 @@ def _verify_name(path: str) -> str | None:
 
 def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
                 inspect=None, allow_fixed_port: bool = False, log_error=None,
-                config_root=None):
+                config=None):
     """Bind loopback now; return ``(server, token)``. The token is new unless given.
 
     ``host`` must be one of :data:`LOOPBACK_HOSTS` — the caller may name one
@@ -341,10 +344,12 @@ def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
     ``log_error`` is forwarded to :class:`_Server` so a handler failure is
     recorded where the caller can see it instead of only on stderr.
 
-    ``config_root`` is the **workbench** root the password file is read from
-    (#176, #194) — not the runtime root: the launcher's ``store.root`` is
-    ``<workbench>/data``, so passing that made the gate read a path nothing
-    writes. Absent, the gate answers "no password configured".
+    ``config`` is ``(workbench root, problem)`` — the root the password file is
+    read from (#176, #194), and why it is missing when it is. Both travel
+    together because "no root" and "no root **and here is why**" are two answers:
+    the first reads as "this deployment has no password", which offers a setup
+    form whose submit raises ``Path(None)`` (#194 QA P0-2). Not the runtime root
+    either — the launcher's ``store.root`` is ``<workbench>/data``.
     """
     if host not in LOOPBACK_HOSTS:
         raise ValueError(f"只允许 loopback 地址，实际 {host!r}")
@@ -361,7 +366,7 @@ def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
         raise ValueError(f"端口越界（0-65535）：{port}")
     chosen = secrets.token_urlsafe(18) if token is None else token
     server = _Server((host, port), token=chosen, inspect=inspect,
-                     log_error=log_error, config_root=config_root)
+                     log_error=log_error, config=config)
     return server, chosen
 
 

@@ -44,6 +44,13 @@ class _Leg(unittest.TestCase):
         self._tmp = TemporaryDirectory()
         self.root = Path(self._tmp.name) / "data"
         self.root.mkdir(parents=True)
+        # A deployment, not a bare directory: since #194 the page resolves its
+        # configuration root through the workbench chain, so the fixture needs the
+        # evidence that chain looks for (``events.jsonl`` under the runtime root
+        # plus a workbench marker in the parent). Without it the leg still binds
+        # and answers 503 — correct behaviour for an unresolvable root, and a
+        # different subject from "a GET writes nothing".
+        (self.root / "events.jsonl").write_text("", encoding="utf-8")
         self._held = []
 
     def tearDown(self) -> None:

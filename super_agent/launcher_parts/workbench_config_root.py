@@ -36,28 +36,36 @@ from pathlib import Path
 FILE_REL = ("config", "workbench_ui.json")
 
 
-def resolve(store) -> tuple[object, str]:
-    """``(workbench root, source)`` the page reads configuration from.
+def resolve(store) -> tuple[object, str, str]:
+    """``(workbench root, source, problem)`` the page reads configuration from.
 
     ``source`` is the word :func:`agent_config.root` answered with (``env``,
     ``named``, ``legacy``) or ``"inferred"`` when this function had to reverse it
-    out of the runtime root, or ``""`` when nothing resolved. The caller prints it
-    on the health row: an inferred root is a guess, and a guess about which
-    deployment's password to read has to be visible.
+    out of the runtime root, or ``""`` when nothing resolved.
+
+    ``problem`` says why the root is ``None``. The two are **not** the same
+    answer: a page that cannot name a root must refuse to serve (503) rather than
+    fall through to "no password configured", which is what an unresolved root
+    looks like when ``None`` reaches the gate unchanged (#194 QA P0-2). The caller
+    keeps them apart; this function only reports.
     """
     from .. import agent_config
     from .. import workbench_root as root_mod
 
     try:
         resolved, source = agent_config.root()
-    except (agent_config.AgentConfigError, root_mod.WorkbenchRootMissing):
-        resolved, source = None, ""
+    except (agent_config.AgentConfigError, root_mod.WorkbenchRootMissing) as exc:
+        resolved, source, problem = None, "", str(exc)
+    else:
+        problem = ""
     if resolved is not None:
-        return resolved, source
+        return resolved, source, ""
     inferred = root_mod.infer_from_runtime(store.root, checkout=agent_config.CHECKOUT)
-    if inferred is None:
-        return None, ""
-    return inferred, "inferred"
+    if inferred is not None:
+        return inferred, "inferred", ""
+    return None, "", problem or (
+        "工作台根未解析：$SAFKC_WORKBENCH 未设、配置里没有 engine.workbench_root，"
+        "且运行态目录推不出工作台（缺 events.jsonl 或工作台标记）")
 
 
 def adopt(store, workbench, report) -> str:
