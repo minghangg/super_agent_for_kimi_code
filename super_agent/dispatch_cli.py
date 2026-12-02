@@ -41,7 +41,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import agent_config as agentcfg
-from . import charters, dispatch_catalog, dispatch_profile, session_root
+from . import charters, dispatch_catalog, dispatch_profile, session_root, warmup_text
 
 DEFAULT_PORTS = (58627, 58628)
 TOKEN_ENV = "KIMI_CODE_SERVER_TOKEN"
@@ -71,7 +71,9 @@ WARMUP_PROMPT = (
 # **本包自带一份**（`rules/charters/session_contract.md`），所以 safkc 不依赖
 # 任何外部仓就能建会话——换机后只要配置对，装好本包即可工作。部署若要换一版
 # 契约，配 `charter.contract_file` 指过去；未配置时用自带的。
-CONTRACT_REL = os.path.join("rules", "charters", "session_contract.md")
+#
+# 路径规则只在 `charters.CONTRACT_REL` 一处：本文件此前的副本与本模块改读的那
+# 一份是两条真源，改一处另一处就静默失配。
 
 
 def _charter_root() -> str:
@@ -82,23 +84,11 @@ def _charter_root() -> str:
 def contract_file() -> str:
     """The session contract a fresh session must read.
 
-    Order: ``charter.contract_file`` (explicit) → the copy shipped with this
-    package. Never the workbench's: a public package that cannot create a
-    session without a private checkout is not usable on another machine, and
-    that is the whole point of the split (ISS-95).
-
-    Returns ``""`` when neither exists, which the caller treats as "warm up
-    with a bare ping" -- a degraded but working state, not a refusal. The
-    contract shapes how a session writes, not whether it can start; a missing
-    charter is the fatal one.
+    Delegates to :func:`charters.contract_file`, which owns the rule: the layer
+    list is built in that module, and a second copy of "explicit key, else the
+    shipped file" is how the contract silently dropped out of that list (#191).
     """
-    explicit = str(agentcfg.get("charter.contract_file") or "").strip()
-    if explicit:
-        path = os.path.expanduser(explicit)
-        return path if os.path.isfile(path) else ""
-    shipped = os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), CONTRACT_REL)
-    return shipped if os.path.isfile(shipped) else ""
+    return charters.contract_file()
 
 
 # 会话名前缀 → 章程文件名。**内置表在 `agent_config.DEFAULT_CHARTER_MAP`**
@@ -149,20 +139,38 @@ def charter_for(name: str) -> str:
 
 
 def charter_files(name: str) -> tuple[str, str]:
-    """``(baseline, supplement)`` for a session that is about to be created.
+    """``(baseline, workbench layer)`` for a session that is about to be created.
+
+    A slice of :func:`charters.charter_layers`, not a second resolution: the two
+    names and the two-element shape stay because two call sites unpack them, and
+    a second path rule is how one of them starts reading a different file.
 
     Raises :class:`charters.CharterMissing` when the baseline is absent. The
     caller must turn that into a refusal, not a session with no charter.
     """
-    return charters.charter_files(name)
+    layers = charters.charter_layers(name)
+    return layers[1], layers[2]
+
+
+def charter_layers(name: str, cwd: str = "") -> list[str]:
+    """The ordered rule files for a session about to be created (#191).
+
+    Thin passthrough to :func:`charters.charter_layers` so the one seam callers
+    and tests already stub (``charter_files``) keeps a sibling: a test that needs
+    to avoid reading the real charter tree stubs this, and nothing here decides
+    layers a second time.
+    """
+    return charters.charter_layers(name, cwd)
 
 
 def warmup_prompt(charter: str = "", name: str = "",
-                  supplement: str = "") -> str:
+                  supplement: str = "", files: list[str] | None = None) -> str:
     """First message of a freshly created session: read contract (+ charters).
 
-    ``charter`` 非空时一并读——用户 2026-11-16 令：``wk-*`` 读 ``worker.md``，
-    ``qa-*`` 读 ``qa.md``。两处都必须真读到，否则默认测试级别等规则不生效。
+    ``files`` is the ordered layer list from :func:`charters.charter_layers` --
+    the caller that knows the role and the project passes it, and every ``""``
+    layer is skipped. The three older parameters still work: a caller that has
+    only ``charter``/``supplement`` gets the same message it always got.
 
     ``supplement``（ISS-95）是本机私有补充，**有则一并读，无则不出现**。它与
     ``charter`` 是叠加关系，不是二选一：基线永远读，补充按部署情况读。
@@ -171,37 +179,18 @@ def warmup_prompt(charter: str = "", name: str = "",
     ``<!-- session: <键名> -->`` 判定裁决归属，而键名是凭据，只有本会话知道
     自己是哪把。此前无处可查 ⇒ 裁决一律判 unverified ⇒ release 铃不响
     （#76／#78／#79／#91 四条 PM verdict 实证）。
+
+    The wording itself lives in :mod:`super_agent.warmup_text`; this function
+    only picks the candidate list, so the three-argument signature keeps working
+    while there is still exactly one spelling of the sentences (#191).
     """
+    if files is None:
+        files = [contract_file(), charter, supplement]
     try:
-        files = []
-        contract = contract_file()
-        if contract and os.path.isfile(contract):
-            files.append(contract)
-        if charter and os.path.isfile(charter):
-            files.append(charter)
-        if supplement and os.path.isfile(supplement):
-            files.append(supplement)
-        if files:
-            posix = [f.replace(os.sep, "/") for f in files]
-            # 权限限定到「那一次 Read」（2026-11-11 修正：原句"Only read X"与
-            # "Do not call any tools"互相矛盾——read 本身就是 tool 调用）。
-            if len(posix) == 1:
-                what = posix[0]
-            elif len(posix) == 2:
-                what = f"{posix[0]} and {posix[1]}"
-            else:
-                what = ", ".join(posix[:-1]) + " and " + posix[-1]
-            text = (f"Read {what} with the Read tool. "
-                    "Reply with exactly: Read done. "
-                    "Do not use any other tool. Do not run any command.")
-            if name:
-                text += f" 你的会话键名：{name}（发 comment 时用 --session-key 带上）"
-            return text
+        text = warmup_text.read_message(files, name)
     except OSError:
-        pass
-    if name:
-        return f"{WARMUP_PROMPT} 你的会话键名：{name}"
-    return WARMUP_PROMPT
+        text = ""
+    return text or warmup_text.ping(name)
 
 
 # 停手守卫（2026-10-27）：当初以为派活端无法中止服务端轮次（杀客户端不停、
@@ -1036,7 +1025,8 @@ WARMUP_BEAT_S = 15
 
 def activate_session(base: str, token: str, sid: str, timeout: float,
                      charter: str = "", name: str = "",
-                     supplement: str = "") -> bool:
+                     supplement: str = "",
+                     files: list[str] | None = None) -> bool:
     """Run one trivial turn so a fresh session is activated before real work.
 
     Harmless when the session is already warm: it is just another no-op turn, and
@@ -1049,6 +1039,10 @@ def activate_session(base: str, token: str, sid: str, timeout: float,
 
     ``supplement`` (ISS-95) is the deployment's private charter addition; it is
     read **in addition to** ``charter``, never instead of it.
+
+    ``files`` (#191) is the ordered layer list; session creation passes it so a
+    project-bound session reads its project layer without the caller having to
+    guess which role reads how far.
 
     **Progress is printed while it waits.** The call blocks for as long as the
     round takes, and with ``--detach`` the caller sees nothing until it returns
@@ -1067,7 +1061,8 @@ def activate_session(base: str, token: str, sid: str, timeout: float,
     beat = threading.Thread(target=tick, name="warmup-progress", daemon=True)
     beat.start()
     try:
-        run_turn(base, token, sid, warmup_prompt(charter, name, supplement),
+        run_turn(base, token, sid,
+                 warmup_prompt(charter, name, supplement, files=files),
                  timeout=min(timeout, 120), quiet=True, permission_mode="yolo")
     finally:
         done.set()
@@ -1297,6 +1292,8 @@ def main(argv: list[str] | None = None) -> int:
     token = read_token()
     base = discover_base(token, args.port)
 
+    # #191：新建会话时按角色列出要读的规则层；复用会话不 warm up，保持空表。
+    _layers: list[str] = []
     if args.session:
         sid = args.session
         # ISS-29：退役 sid 不再接活。归档只摘台账、不拦投喂，这里是投出去前
@@ -1322,8 +1319,10 @@ def main(argv: list[str] | None = None) -> int:
         # ISS-95：章程在建会话**之前**检查。基线缺失时不许建——一个没有章程
         # 的会话会带着默认测试级别跑完一整轮，而没人看得见（2026-11-16 实证）。
         # 这一步刻意放在 create_session 之前：先失败，不留孤儿会话。
+        # #191：按角色列层（项目层只给 worker/qa/at/pm），cwd 是项目仓目录，
+        # 正是推导 charter.project_root 所需的那个。
         try:
-            _baseline, _supplement = charter_files(name)
+            _layers = charter_layers(name, cwd)
         except charters.CharterMissing as exc:
             print(f"[dispatch] 拒绝建会话：{exc}", file=sys.stderr)
             print(f"[dispatch] 章程目录：{charters.baseline_root()}", file=sys.stderr)
@@ -1347,8 +1346,7 @@ def main(argv: list[str] | None = None) -> int:
     activated = False
     if not args.no_activate and not args.session:
         activated = activate_session(base, token, sid, args.timeout,
-                                     charter=_baseline, name=name,
-                                     supplement=_supplement)
+                                     name=name, files=_layers)
     if args.activate_only:
         print(f"[dispatch] activated only: session id {sid} (name={name})")
         if args.json:

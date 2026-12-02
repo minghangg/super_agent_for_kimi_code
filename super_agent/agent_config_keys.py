@@ -41,6 +41,13 @@ ENV = {
     # addition. Both are overridable so a test can point them at a temp dir.
     "charter.baseline_root": "SAFKC_CHARTER_BASELINE",
     "charter.supplement_root": "SAFKC_CHARTER_SUPPLEMENT",
+    # #191: the two layers below the baseline. ``repo_root`` is the workbench
+    # layer under its new name (it defaults to ``supplement_root``, so a
+    # deployment that declared only the old key reads exactly what it read
+    # before). ``project_root`` is one project's own additions; unset means
+    # ``<project cwd>/.kimi/rules``.
+    "charter.repo_root": "SAFKC_CHARTER_REPO",
+    "charter.project_root": "SAFKC_CHARTER_PROJECT",
     # ISS-95: the session contract ships with the package. A deployment may point
     # this at its own copy; unset means "use the shipped one", never "use the
     # workbench's" -- that dependency is what made the package unusable elsewhere.
@@ -88,6 +95,8 @@ DEFAULTS = {
     "charter.root": "",
     "charter.baseline_root": "",
     "charter.supplement_root": "",
+    "charter.repo_root": "",
+    "charter.project_root": "",
     "charter.project_prefixes": {},
     "charter.map": {},
     "roles.prefixes": {},

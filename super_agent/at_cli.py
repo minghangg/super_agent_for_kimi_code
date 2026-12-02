@@ -32,12 +32,15 @@ def _store_root(args, cfg=None):
     return config_mod.state_root(cfg, getattr(args, "state_dir", ""))
 
 
-def _charter_task(name: str, task: str) -> str:
+def _charter_task(name: str, task: str, cwd: str) -> str:
     from . import dispatch_cli
 
-    baseline, supplement = dispatch_cli.charter_files(name)
-    files = [dispatch_cli.contract_file(), baseline, supplement]
-    files = [path.replace(os.sep, "/") for path in files if path]
+    # #191: list the layers for this session's role instead of unpacking two
+    # names. An AT session is project-bound, and ``cwd`` is the project
+    # directory it serves -- the same value the dispatcher was given, not this
+    # process's own working directory (that one is the workbench).
+    files = [path for path in dispatch_cli.charter_layers(name, cwd) if path]
+    files = [path.replace(os.sep, "/") for path in files]
     return ("先用 Read 工具读取并遵守这些文件：" + "、".join(files)
             + "。读取后不要只回复 Read done，继续执行以下任务。\n" + task)
 
@@ -73,7 +76,7 @@ def _dispatch(cwd: str, task: str, *, name: str = "", sid: str = "",
             continue
         if isinstance(value, dict) and value.get("session_id"):
             if not sid:
-                return _dispatch(cwd, _charter_task(name, task),
+                return _dispatch(cwd, _charter_task(name, task, cwd),
                                  sid=str(value["session_id"]), state_dir=state_dir)
             return value
     raise RuntimeError("dispatch returned no machine-readable session id")
