@@ -128,10 +128,33 @@ def record_bind(record: dict, path: Path, *, thread: str, sid: str,
     ``emit`` failing propagates **before** the record advances: a record saying
     ``bound`` while the stream has no row would make the next run skip the step
     that is still missing, and the silence would come back one level deeper.
+
+    A session **this step created** is written into the record before either
+    write is attempted (QA 7352241479 P1-1). Saving only on success lost the id
+    it had just created, so re-running ``bind --create`` built a second session
+    and orphaned the first -- the maps held the new sid, ``events.jsonl`` held
+    the old ``session.created``, and nothing named it. ``step`` stays where it
+    was, so the retry still starts at ``checked`` and ``obtain`` hands back this
+    same sid instead of creating.
+
+    A sid the operator supplied is **not** saved on failure: it is still in
+    their hands, nothing is orphaned, and leaving the record untouched is what
+    keeps "a failed bind changed nothing" true for that case.
     """
-    bind(thread, record["role"], sid, name=name, cfg=cfg)
-    emit("session.bound", cfg=cfg, issue=int(record["issue"]),
-         role=record["role"], sid=sid, **({"key": name} if name else {}))
+    if created_here:
+        record.update(session=sid, session_created_here=True)
+    try:
+        bind(thread, record["role"], sid, name=name, cfg=cfg)
+        emit("session.bound", cfg=cfg, issue=int(record["issue"]),
+             role=record["role"], sid=sid, **({"key": name} if name else {}))
+    except (OSError, RuntimeError) as exc:
+        if created_here:
+            state.save(path, record)
+            kept = f"本次会话 {sid[:16]}… 已写进记录，重跑 bind 会复用它，不会再建一个"
+        else:
+            kept = f"会话 {sid[:16]}… 未被记录，重跑不会新建"
+        raise WalkRefused(
+            f"session.bound 未落盘（map 可能已落、流没落）；{kept}：{exc}") from None
     record.update(session=sid, session_created_here=bool(created_here))
     state.advance(record, "bound")
     state.save(path, record)

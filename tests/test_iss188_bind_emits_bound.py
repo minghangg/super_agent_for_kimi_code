@@ -28,7 +28,7 @@ from unittest import mock
 
 from super_agent import assignments as asg
 from super_agent import pm_dispatch_state as state
-from super_agent import session_events
+from super_agent import session_events, session_ledger
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -46,6 +46,19 @@ pd = _load_tool()
 SID = "session_11111111-2222-3333-4444-555555555555"
 THREAD = "owner/repo#51"
 KEY = "wk-188-probe-20261202"
+
+
+def walk_bind(rec: dict, path: Path, *, created_here: bool, cfg: dict) -> None:
+    """``record_bind`` alone, with the real writers and a root that cannot be written.
+
+    ``cfg={}`` is the point: ``session_ledger.emit`` resolves no root and raises,
+    which is the failure QA 7352241479 P1-1 reproduces. Nothing is patched past
+    the walk, so the saving decision under test is the production one.
+    """
+    pd.walk.record_bind(rec, path, thread=THREAD, sid=SID,
+                        created_here=created_here, previous="none",
+                        bind=session_ledger.bind_session,
+                        emit=session_ledger.emit, name=KEY, cfg=cfg)
 
 
 class BindEmitsSessionBound(unittest.TestCase):
@@ -116,8 +129,53 @@ class BindEmitsSessionBound(unittest.TestCase):
         self.assertEqual(created["session_key"], KEY)
         self.assertEqual(asg.match_delivery(index, THREAD, KEY)[0], created)
 
-    def test_a_stream_that_cannot_be_written_refuses_instead_of_half_binding(self):
-        """The maps may already be written; the step must still not look done."""
+    def test_a_stream_that_cannot_be_written_keeps_a_created_sid_for_the_retry(self):
+        """A session this step created must be remembered or it is orphaned.
+
+        QA 7352241479 P1-1: without the sid on disk, re-running `bind --create`
+        built a second session and left the first running with nothing naming
+        it. `step` still stays `checked` -- the binding is not done.
+        """
+        rec = state.new_record("demo", 51, "worker")
+        rec.update(step="checked", gate={"label": "create"},
+                   history=["created", "checked"])
+        path = state.state_path(self.root, "demo", 51, "worker")
+        state.save(path, rec)
+        with self.assertRaises(pd.walk.WalkRefused):
+            walk_bind(rec, path, created_here=True, cfg={})
+        held = state.load(path)
+        self.assertEqual(held["step"], "checked", "记录不许停在 bound")
+        self.assertEqual(held["session"], SID, "本工具建的会话必须记住，否则成孤儿")
+
+    def test_a_stream_that_cannot_be_written_leaves_a_supplied_sid_alone(self):
+        """An operator-supplied sid is still in their hands: save nothing."""
+        rec = state.new_record("demo", 51, "worker")
+        rec.update(step="checked", gate={"label": "create"},
+                   history=["created", "checked"])
+        path = state.state_path(self.root, "demo", 51, "worker")
+        state.save(path, rec)
+        with self.assertRaises(pd.walk.WalkRefused) as ctx:
+            walk_bind(rec, path, created_here=False, cfg={})
+        self.assertIn(SID[:16], str(ctx.exception), "拒绝里要给出这个 sid")
+        held = state.load(path)
+        self.assertEqual(held["step"], "checked")
+        self.assertEqual(held["session"], "", "外部给的 sid 失败时不写记录")
+
+    def test_retrying_after_that_failure_reuses_the_same_session(self):
+        """`--create` re-run must not build a second session (QA 7352241479 P1-1)."""
+        made: list[str] = []
+        failed = {"once": True}
+
+        def fake_create(name, cwd, timeout=300):
+            made.append(name)
+            return {"sid": SID, "last": "activated (x in 3.0s)", "name": name}
+
+        def flaky_emit(*_a, **_kw):
+            if failed["once"]:
+                failed["once"] = False
+                raise session_ledger.SessionLedgerError("流写不进（测试）")
+            return {}
+
         rec = state.new_record("demo", 51, "worker")
         rec.update(step="checked", gate={"label": "create"},
                    history=["created", "checked"])
@@ -125,18 +183,25 @@ class BindEmitsSessionBound(unittest.TestCase):
         state.save(path, rec)
         args = pd.build_parser().parse_args(
             ["bind", "--project", "demo", "--issue", "51", "--role", "worker",
-             "--session", SID, "--activated"])
-        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
-             mock.patch.object(pd, "_thread_key", return_value=THREAD), \
-             mock.patch.object(pd, "_previous_binding", return_value="none"), \
-             mock.patch.object(pd, "_cfg", return_value={}), \
-             redirect_stdout(io.StringIO()), \
-             self.assertRaises(pd.Refused) as ctx:
-            pd.cmd_bind(args)
-        self.assertIn("session.bound", str(ctx.exception))
-        held = state.load(path)
-        self.assertEqual(held["step"], "checked", "记录不许停在 bound")
-        self.assertEqual(held["session"], "", "会话号也不许写：绑定没完成")
+             "--create"])
+
+        def run():
+            with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+                 mock.patch.object(pd, "_thread_key", return_value=THREAD), \
+                 mock.patch.object(pd, "_previous_binding", return_value="none"), \
+                 mock.patch.object(pd, "_cfg", side_effect=self.cfg), \
+                 mock.patch.object(pd, "_allowlist"), \
+                 mock.patch.object(pd.probe, "worker_cwd", return_value=str(self.root)), \
+                 mock.patch.object(pd.ops, "create_session", side_effect=fake_create), \
+                 mock.patch.object(session_ledger, "emit", side_effect=flaky_emit), \
+                 redirect_stdout(io.StringIO()):
+                pd.cmd_bind(args)
+
+        with self.assertRaises(pd.walk.WalkRefused):
+            run()
+        run()
+        self.assertEqual(len(made), 1, f"只许建一个会话，实际 {made}")
+        self.assertEqual(state.load(path)["session"], SID)
 
 
 if __name__ == "__main__":

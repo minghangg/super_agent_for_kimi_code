@@ -212,18 +212,11 @@ def cmd_bind(args) -> int:
         print(f"[dry-run] 会绑定 {thread} {record['role']} = {sid[:16]}…")
         print(f"  {previous}")
         return EXIT_OK
-    try:
-        walk.record_bind(record, path, thread=thread, sid=sid,
-                         created_here=created_here, previous=previous,
-                         bind=session_ledger.bind_session,
-                         emit=session_ledger.emit,
-                         name=record.get("session_key") or "", cfg=_cfg())
-    except (session_ledger.SessionLedgerError, OSError) as exc:
-        # #188: the engine rebuilds assignments from the event stream, so a bind
-        # whose ``session.bound`` row did not land is invisible to it -- exactly
-        # the silent state #187 found. The record stays ``checked`` (the walk
-        # emits before advancing), so re-running bind is the repair.
-        raise Refused(f"session.bound 未落盘，绑定不算完成：{exc}") from None
+    walk.record_bind(record, path, thread=thread, sid=sid,
+                     created_here=created_here, previous=previous,
+                     bind=session_ledger.bind_session,
+                     emit=session_ledger.emit,
+                     name=record.get("session_key") or "", cfg=_cfg())
     print(f"bound {thread} {record['role']} = {sid[:16]}…")
     print(f"  {previous}")
     if output:
@@ -232,19 +225,10 @@ def cmd_bind(args) -> int:
 
 
 def _obtain_session(record: dict, args) -> tuple[str, bool, str]:
-    """``(sid, created_here, last_line)``; refuses an unproven session.
-
-    The refusal is re-raised as :class:`Refused` so this tool keeps **one**
-    refusal type at its boundary: callers (and tests) assert on ``Refused``,
-    and a second type would mean the same "not allowed" answer has two
-    identities depending on which module noticed.
-    """
-    try:
-        return session_ops.obtain(
-            record, args, allowlist=lambda: _allowlist(args.allowlist),
-            create=ops.create_session)
-    except session_ops.SessionRefused as exc:
-        raise Refused(str(exc)) from None
+    """``(sid, created_here, last_line)``; ``SessionRefused`` -> ``Refused``."""
+    return _op(session_ops.obtain, record, args,
+               allowlist=lambda: _allowlist(args.allowlist),
+               create=ops.create_session)
 
 
 def cmd_dispatch(args) -> int:
@@ -294,6 +278,20 @@ def cmd_dispatch(args) -> int:
     return EXIT_OK
 
 
+def _op(fn, *args, **kwargs):
+    """Run one external command; this tool has **one** refusal type at its edge.
+
+    ``ops`` raises ``OpFailed`` and ``session_ops`` raises ``SessionRefused``;
+    both become ``Refused`` here. Spelling the conversion out per call site was
+    three chances for a step to let a traceback through instead -- and one of
+    them did, before QA 7352241479 P1-1 read it.
+    """
+    try:
+        return fn(*args, **kwargs)
+    except (ops.OpFailed, session_ops.SessionRefused) as exc:
+        raise Refused(str(exc)) from None
+
+
 def _run_comment(record: dict, args, body: str, marker: str = "") -> None:
     """Post the short order through ``issue_cli comment``, with the session key.
 
@@ -307,26 +305,20 @@ def _run_comment(record: dict, args, body: str, marker: str = "") -> None:
     # The project value goes through **unchanged**: ``issue_cli`` accepts either
     # table's key and resolves it itself (SR 7343143690). Keeping the mapping in
     # one place is what stops the two readers from disagreeing again.
-    try:
-        ops.post_comment(record["project"], record["issue"],
-                         walk.with_marker(body, marker), key,
-                         projects_file=getattr(args, "projects_file", "") or "",
-                         allowlist=getattr(args, "allowlist", "") or "",
-                         env_file=getattr(args, "env_file", "") or "",
-                         dry_run=args.dry_run)
-    except ops.OpFailed as exc:
-        raise Refused(str(exc)) from None
+    _op(ops.post_comment, record["project"], record["issue"],
+        walk.with_marker(body, marker), key,
+        projects_file=getattr(args, "projects_file", "") or "",
+        allowlist=getattr(args, "allowlist", "") or "",
+        env_file=getattr(args, "env_file", "") or "",
+        dry_run=args.dry_run)
 
 
 def _send_frame(record: dict, sid: str, args, body: str, marker: str = "") -> str:
-    try:
-        if marker:
-            return ops.send_frame_with_marker(sid, body, marker,
-                                              timeout=args.timeout,
-                                              dry_run=args.dry_run)
-        return ops.send_frame(sid, body, timeout=args.timeout, dry_run=args.dry_run)
-    except ops.OpFailed as exc:
-        raise Refused(str(exc)) from None
+    if marker:
+        return _op(ops.send_frame_with_marker, sid, body, marker,
+                   timeout=args.timeout, dry_run=args.dry_run)
+    return _op(ops.send_frame, sid, body, timeout=args.timeout,
+               dry_run=args.dry_run)
 
 
 def cmd_back(args) -> int:
@@ -338,19 +330,12 @@ def cmd_back(args) -> int:
         if args.dry_run:
             print(f"[dry-run] 归档 {record['session'][:16]}…（可 restore）")
         else:
-            _archive(record["session"])
+            _op(ops.archive, record["session"])
             print(f"  已归档 {record['session'][:16]}…（可 restore；未删除任何文件）")
     if not args.dry_run:
         record["step"] = args.to
         state.save(path, record)
     return EXIT_OK
-
-
-def _archive(sid: str) -> None:
-    try:
-        ops.archive(sid)
-    except ops.OpFailed as exc:
-        raise Refused(str(exc)) from None
 
 
 # ------------------------------------------------------------------ helpers

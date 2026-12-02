@@ -48,6 +48,13 @@ def obtain(record: dict, args, *, allowlist, create) -> tuple[str, bool, str]:
     if not args.create:
         raise SessionRefused(
             "bind 需要 --session <sid> --activated，或 --create 让本工具建一个")
+    # #188 P1-1: a previous run of THIS step may have created a session and then
+    # failed to emit ``session.bound``. The record keeps that sid (and
+    # ``session_created_here``), so creating another one would leave the first
+    # running with nothing naming it. Reuse it and say so.
+    held = str(record.get("session") or "")
+    if held and record.get("session_created_here"):
+        return held, True, ""
     if getattr(args, "dry_run", False):
         # QA 7337724052 P2-3: the flag says "print only, touch nothing outside",
         # and session creation was the one side effect it did not suppress --
