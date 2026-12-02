@@ -66,7 +66,10 @@ class TestMarkup(_Base):
     """The three rules every page of this service is held to."""
 
     def test_one_h1_and_no_script(self):
-        assert_page_invariants(self, {"config": self.render()})
+        # ``check_lang=False``: the original three checks here were one ``h1``,
+        # no ``<script``, no ``https://``. The page does carry ``lang``, but a
+        # merge may not add a rule this file never asserted (QA P2-3).
+        assert_page_invariants(self, {"config": self.render()}, check_lang=False)
 
     def test_the_skip_link_precedes_the_nav(self):
         page = self.render()

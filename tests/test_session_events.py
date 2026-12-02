@@ -82,10 +82,10 @@ class SessionStreamBase(unittest.TestCase):
                      ("SESS_EVENTS_STATE_DIR", "KIMI_BUS_MODE")}
         os.environ["SESS_EVENTS_STATE_DIR"] = str(self.root)
         os.environ["KIMI_BUS_MODE"] = "direct"
-        # Both tool directories, so a tool's peer imports resolve after the
-        # migration split ``tools/`` in two (#184).
-        for directory in reversed(TOOLS):
-            sys.path.insert(0, str(directory))
+        # No ``sys.path`` insert: ``_load`` imports by file path, and the tools
+        # this class shells out to put their own directory on ``sys.path``
+        # themselves. Inserting it here put the workbench's ``queue.py`` ahead
+        # of the stdlib one for every test that ran afterwards (QA P2-1).
         self.ev = _load("sess_events")
 
     def tearDown(self) -> None:
@@ -94,9 +94,6 @@ class SessionStreamBase(unittest.TestCase):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = val
-        for directory in TOOLS:
-            while str(directory) in sys.path:
-                sys.path.remove(str(directory))
         self._tmp.cleanup()
 
     # ------------------------------------------------------------------ helpers

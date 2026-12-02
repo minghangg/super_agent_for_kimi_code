@@ -146,7 +146,7 @@ TEMPTING = frozenset({"aiohttp", "requests", "flask", "fastapi", "jinja2",
 
 
 def assert_page_invariants(case, pages, *, allow_urls=(), require_meta=False,
-                           check_http=False):
+                           check_http=False, check_lang=True):
     """The markup rules every page of the workbench service is held to.
 
     Four files asserted these separately (#184): one ``<h1>``, a caption per
@@ -154,12 +154,15 @@ def assert_page_invariants(case, pages, *, allow_urls=(), require_meta=False,
     the rules do not -- adding a fifth rule used to mean editing four places.
 
     ``allow_urls`` are the URLs a page may legitimately print (a GitHub
-    permalink). ``require_meta`` adds the charset check and ``check_http`` the
-    plain-``http://`` sweep; both are off by default because three of the four
-    files never asserted them, and a merge is not the place to tighten a judge.
+    permalink). ``require_meta`` adds the charset check, ``check_http`` the
+    plain-``http://`` sweep and ``check_lang`` the ``<html lang>`` check. The
+    first two are off by default and ``check_lang`` is on, because that is
+    exactly what each of the four files asserted: a merge must not add a rule
+    to a file that never had it (#184 QA cid 7336266887 P2-3).
     """
     for name, page in pages.items():
-        case.assertIn('<html lang="zh-CN">', page, name)
+        if check_lang:
+            case.assertIn('<html lang="zh-CN">', page, name)
         if require_meta:
             head = page.split("</head>", 1)[0]
             case.assertIn('<meta charset="utf-8">', head, name)
@@ -199,6 +202,11 @@ def assert_m3_guards(case, server, paths, *, token, get, secret="",
         status, body = get(server, json_path)
         case.assertEqual(status, 401, json_path)
         case.assertNotIn("<html", body, json_path)
+        if secret:
+            # The original loop checked the body of the JSON path too: a 401
+            # that echoes the repository name hands a caller the very fact the
+            # token was there to withhold (QA cid 7336266887).
+            case.assertNotIn(secret, body, json_path)
     if post_path:
         url = f"http://127.0.0.1:{server.server_address[1]}{post_path}"
         url += ("&" if "?" in url else "?") + f"t={token}"

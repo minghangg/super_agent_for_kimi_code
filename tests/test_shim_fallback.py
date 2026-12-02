@@ -54,11 +54,22 @@ class ShimFallback(Fixture):
     def test_whole_package_missing_falls_back_to_legacy_exports(self):
         """The shim's fallback, run against where the shim actually lives now.
 
-        ``tools/`` was split by the migration into ``legal/`` and
-        ``new_workbench/``, so the old fixed path found nothing and this case
-        skipped even though both the shim and its legacy copy were present one
-        directory over (#184). ``workbench_support.tool`` is the one place that
-        knows the new locations.
+        Two facts, checked separately because the first was once used to argue
+        the second and they are not the same:
+
+        * the **files** are alive -- ``legal/tools/decide_watch.py`` and its
+          ``_legacy`` copy exist and import, which is what this case runs;
+        * the **launch path** is not -- ``$root/tools/`` does not exist any
+          more, so ``start_bus_watch.ps1:39`` and
+          ``decide_watch_iss25_7.json``'s ``startup_script`` both point at a
+          dead directory (QA cid 7336266887 P2-2).
+
+        So the shim must not be deleted for "the premise is gone": the code is
+        live, and the rule it encodes (a missing ``super_agent`` falls back,
+        an inner import error does not) is still the rule a repair would have
+        to obey. Whether the rollback script gets repointed is the workbench
+        repository's decision, not this case's. ``workbench_support.tool`` is
+        the one place that knows the current locations.
         """
         shim = workbench_support.tool("decide_watch")
         if shim is None:
