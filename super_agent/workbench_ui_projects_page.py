@@ -23,22 +23,11 @@ import html
 
 from . import workbench_ui_query as query_mod
 from .workbench_ui_page import kv, page, table, warnings
+from .workbench_ui_shell import UNKNOWN, refusal
 
 #: The stage columns of A3, in the order :data:`workbench_ui_projects.STAGES`
 #: defines them; the label is what the page prints.
 STAGE_COLUMNS = ("working", "等 QA", "等需求", "待关单")
-
-#: What a cell shows when the value could not be computed. Never ``0``.
-UNKNOWN = "—"
-
-
-def refusal(title: str, lines: list[str], *, hint: str = "") -> str:
-    """The red box: a read that failed, with its reason and no numbers."""
-    items = "".join(f"<li>{html.escape(line)}</li>" for line in (lines or ["读取失败"]))
-    note = f"<p>{html.escape(hint)}</p>" if hint else ""
-    return (f'<section class="error" role="alert" aria-labelledby="read-error">'
-            f'<h2 id="read-error">读取失败，不显示计数</h2>'
-            f"<ul>{items}</ul>{note}</section>")
 
 
 def render_projects(view: dict) -> str:
@@ -122,7 +111,7 @@ def render_project(view: dict, name: str) -> str:
     title = f"项目 {name}"
     if not view.get("ok"):
         return page(title, refusal(title, list(view.get("errors") or [])),
-                    here="projects")
+                    here="projects", project=name)
     body = [warnings(view.get("warnings") or [])]
     ledger = view["ledger"]
     if not ledger["ok"]:
@@ -164,7 +153,7 @@ def render_project(view: dict, name: str) -> str:
               "已知集合里（未计入在飞，也未计入已结束）")], level="未知状态"))
         body.append(_assignment_table(view["unknown_state"], caption="未知状态 assignment"))
     body.append('<p class="hint"><a href="/projects">← 回到项目列表</a></p>')
-    return page(title, "".join(body), here="projects")
+    return page(title, "".join(body), here="projects", project=name)
 
 
 #: How many closed assignments a detail page prints. The page is a reading aid,

@@ -8,6 +8,12 @@ markup free of decisions — every value here is rendered with
 :func:`html.escape`, so a repository name or a warning string containing ``<``
 cannot become a tag.
 
+Since #175 the shell and the four primitives (``page``/``table``/``kv``/
+``warnings``/``query_form``) live in :mod:`workbench_ui_shell`, because eleven
+modules compose from them and this file was carrying them plus five renderers.
+Everything is **re-exported below**, so no page module changed when it moved and
+``from .workbench_ui_page import table`` keeps working.
+
 Three pages, per the裁决 (cid 7248269554, §4.1 read-only half):
 
 * **总览** — root, revision, engine verdict, project rows, recent backups;
@@ -27,8 +33,26 @@ from __future__ import annotations
 
 import html
 
+# The shell owns these since #175; they are re-exported because eleven page
+# modules import them from here and ``tests/test_workbench_ui_registry.py``
+# drives ``_nav`` through this module's name. They are listed in ``__all__``,
+# which is what keeps an unused-import pass from deleting a re-export.
 from . import workbench_ui_registry as registry
-from .workbench_ui_style import STYLE
+from .workbench_ui_shell import (
+    STYLE,
+    _meta,
+    _nav,
+    human_bytes,
+    kv,
+    page,
+    query_form,
+    table,
+    warnings,
+    yes_no,
+)
+
+#: The name the rest of the repository uses for :func:`yes_no`.
+_yes_no = yes_no
 
 #: Verdict * label * the one-line reading a person needs.
 VERDICTS = {
@@ -37,126 +61,6 @@ VERDICTS = {
     "stalled": ("心跳过期", "进程在，但 last_loop_at 超过 5 分钟：按 §8 视为僵死"),
     "dead": ("未运行", "pid 不响应，或没有可读的 health.json"),
 }
-
-_SHELL = """<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>{title} · safkc 工作台</title>
-<style>{style}</style>
-</head>
-<body>
-<a href="#content" class="skip-link">跳到主要内容</a>
-<header class="bar">
-<p class="eyebrow">safkc 工作台 · 只读</p>
-<h1>{title}</h1>
-{nav}
-</header>
-<main id="content" tabindex="-1">
-{body}
-</main>
-<footer><p class="hint">本地只读页：GET 请求，不写配置、不启停进程、不提供任意文件读取。</p></footer>
-</body>
-</html>
-"""
-
-
-def _nav(here: str) -> str:
-    """Nav bar from the registry; ``aria-current`` on the row named ``here``.
-
-    The old form was one hand-written anchor per page whose placeholder was
-    filled by a five-argument ``str.format`` call, so a page missing from that
-    argument list raised ``KeyError`` at render time (#159 事实 1).
-    """
-    current = ' aria-current="page"'
-    items = [f'<a href="{html.escape(path)}"{current if name == here else ""}>'
-             f"{html.escape(title)}</a>" for path, title, name in registry.nav()]
-    return '<nav aria-label="页面">\n' + "\n".join(items) + "\n</nav>"
-
-
-def page(title: str, body: str, *, here: str = "") -> str:
-    """Assemble one document; ``here`` marks the current nav item."""
-    return _SHELL.format(title=html.escape(title), style=STYLE,
-                         nav=_nav(here), body=body)
-
-
-def table(headers: list[str], rows: list[list[str]], *, caption: str,
-          empty: str) -> str:
-    """One data table. ``caption`` is its accessible name, never a visual title.
-
-    The caption is required rather than optional because ``<table>`` without one
-    has no accessible name at all, and a page of four tables gives a screen
-    reader four "table" announcements it cannot tell apart.
-    """
-    if not rows:
-        return (f'<table><caption>{html.escape(caption)}</caption></table>'
-                f'<p class="empty">{html.escape(empty)}</p>')
-    head = "".join(f'<th scope="col">{html.escape(name)}</th>' for name in headers)
-    body = []
-    for row in rows:
-        cells = "".join(f"<td>{cell}</td>" for cell in row)
-        body.append(f"<tr>{cells}</tr>")
-    return (f'<table><caption>{html.escape(caption)}</caption>'
-            f'<thead><tr>{head}</tr></thead><tbody>'
-            + "".join(body) + "</tbody></table>")
-
-
-def kv(rows: list[tuple[str, str]]) -> str:
-    items = "".join(
-        f"<dt>{html.escape(name)}</dt><dd>{html.escape(str(value))}</dd>"
-        for name, value in rows)
-    return f'<dl class="kv">{items}</dl>'
-
-
-def warnings(lines: list[str], *, level: str = "WARN") -> str:
-    if not lines:
-        return ""
-    items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
-    return (f'<section class="notices" aria-labelledby="warn-{level}">'
-            f'<h2 id="warn-{level}">{html.escape(level)}</h2>'
-            f'<ul>{items}</ul></section>')
-
-
-def query_form(name: str, label: str, value, button: str) -> str:
-    """A GET form that carries one question in the query string.
-
-    GET because the page writes nothing and the token lives in the cookie
-    (#151): a POST form could not send the CSRF header a write route requires,
-    and this control has no write behind it at all. Shared by the timeline and
-    the search page rather than written twice — the second copy is where the
-    ``autocomplete="off"`` would go missing.
-    """
-    return ('<form method="get" action="" class="token">'
-            f'<label for="{html.escape(name)}">{html.escape(label)}</label>'
-            f'<input id="{html.escape(name)}" name="{html.escape(name)}" type="text" '
-            f'autocomplete="off" value="{html.escape(str(value or ""))}">'
-            f'<button type="submit">{html.escape(button)}</button></form>')
-
-
-def _yes_no(value, yes: str = "是", no: str = "否") -> str:
-    return html.escape(yes if value else no)
-
-
-def human_bytes(value) -> str:
-    """A byte count as ``1.2 MB`` / ``12.3 KB`` / ``60 字节``, or ``—`` when unknown.
-
-    One implementation for every page that reports how much it read
-    (``/events`` and ``/audit`` both print it, and the second copy is where the
-    units would drift — QA 7292045188 P1-2). ``None`` and a non-number print
-    ``—``: an unreadable size must not look like zero bytes.
-    """
-    try:
-        size = float(value)
-    except (TypeError, ValueError):
-        return "—"
-    if size >= 1 << 20:
-        return f"{size / (1 << 20):.1f} MB"
-    if size >= 1 << 10:
-        return f"{size / (1 << 10):.1f} KB"
-    return f"{size:.0f} 字节"
-
 
 # ------------------------------------------------------------------- overview
 def render_overview(view: dict) -> str:
@@ -324,7 +228,7 @@ def render_token_form(message: str = "", *, status: str = "") -> str:
           'aria-describedby="t-hint">'
           '<button type="submit">进入</button></form>'
         + (f'<p class="hint">{html.escape(status)}</p>' if status else ""))
-    return page("需要访问令牌", body)
+    return page("需要访问令牌", body, logged_in=False)
 
 
 def render_not_found(paths: list[str]) -> str:
@@ -333,7 +237,7 @@ def render_not_found(paths: list[str]) -> str:
             '任何其他路径一律 404，以免变成任意文件读取。</p>'
              "<ul>" + "".join(f"<li><code>{html.escape(p)}</code></li>" for p in paths)
             + "</ul>")
-    return page("404", body)
+    return page("404", body, logged_in=False)
 
 
 def _refusal(view: dict) -> str:
@@ -344,6 +248,7 @@ def _refusal(view: dict) -> str:
     return "".join(body)
 
 
-__all__ = ["VERDICTS", "human_bytes", "kv", "page", "query_form",
-           "render_backups", "render_config", "render_not_found",
-           "render_overview", "render_token_form", "table", "warnings"]
+__all__ = ["STYLE", "VERDICTS", "_meta", "_nav", "human_bytes", "kv", "page",
+           "query_form", "registry", "render_backups", "render_config",
+           "render_not_found", "render_overview", "render_token_form", "table",
+           "warnings", "yes_no"]

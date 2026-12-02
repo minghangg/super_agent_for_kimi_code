@@ -33,6 +33,7 @@ from __future__ import annotations
 import html
 
 from .workbench_ui_page import kv, page, table, warnings
+from .workbench_ui_shell import UNKNOWN, refusal
 
 #: ``level -> (class, 标签)``. The word is not decorative: it is what a reader
 #: who cannot see the colour reads instead.
@@ -42,9 +43,6 @@ LEVELS = {
     "bad": ("state--bad", "异常"),
     "unknown": ("state--unknown", "未读到"),
 }
-
-#: What a cell shows when a value could not be computed. Never ``0``.
-UNKNOWN = "—"
 
 #: ``verdict -> (标签, 一句话)``, the engine's own four states.
 VERDICTS = {
@@ -85,12 +83,15 @@ def _problem(text: str) -> str:
 
 
 def _refusal(lines: list[str]) -> str:
-    items = "".join(f"<li>{html.escape(line)}</li>" for line in (lines or ["读取失败"]))
-    return (f'<section class="error" role="alert" aria-labelledby="read-error">'
-            f'<h2 id="read-error">读取失败，不显示任何数字</h2>'
-            f"<ul>{items}</ul>"
-            "<p>本页不发明数：读不到的源与「确实是 0」必须长得不一样。"
-            "修好后刷新即可，服务不用重启。</p></section>")
+    """This page's refusal box: one heading word differs from the others.
+
+    「不显示任何数字」 rather than 「不显示计数」 because this page prints sizes and
+    ages too, and a reader who was told only the counts are missing would take
+    the rest of the page as measured.
+    """
+    return refusal("", lines, heading="读取失败，不显示任何数字", tail=(
+        "<p>本页不发明数：读不到的源与「确实是 0」必须长得不一样。"
+        "修好后刷新即可，服务不用重启。</p>"))
 
 
 def _section(level: str, heading: str, inner: str, *, extra: str = "") -> str:

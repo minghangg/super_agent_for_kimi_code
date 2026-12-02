@@ -27,13 +27,11 @@ import html
 from . import workbench_ui_envelope as envelope_strip
 from .workbench_ui_home import BUCKETS
 from .workbench_ui_page import kv, page, table, warnings
+from .workbench_ui_shell import UNKNOWN, refusal
 
 #: ``category -> title``, from the one table that also feeds the bucket headings.
 #: Two spellings of a label is how a page starts describing one bucket two ways.
 BUCKET_TITLES = {category: title for _key, category, title in BUCKETS}
-
-#: What a cell shows when a value could not be computed. Never ``0``.
-UNKNOWN = "—"
 
 #: Rows printed per bucket before the page defers to the full reporter.
 ROW_LIMIT = 50
@@ -61,12 +59,11 @@ def render_home(view: dict) -> str:
 
 
 def _refusal(lines: list[str]) -> str:
-    items = "".join(f"<li>{html.escape(line)}</li>" for line in (lines or ["读取失败"]))
-    return (f'<section class="error" role="alert" aria-labelledby="read-error">'
-            f'<h2 id="read-error">读取失败，不显示计数</h2>'
-            f"<ul>{items}</ul>"
-            "<p>首页不给数字：读不到的源与「确实没有」在页面上必须长得不一样。"
-            "修好后刷新即可，服务不用重启。</p></section>")
+    # The last sentence is this page's own: the sources it reads are files the
+    # engine writes, so a fix is a fix to a source and needs no service restart.
+    return refusal("", lines, tail=(
+        "<p>首页不给数字：读不到的源与「确实没有」在页面上必须长得不一样。"
+        "修好后刷新即可，服务不用重启。</p>"))
 
 
 def _status(view: dict) -> str:

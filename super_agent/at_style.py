@@ -2,45 +2,17 @@
 
 Separated from :mod:`at_page` because 186 lines of CSS in front of a template made
 the template hard to find, and because a stylesheet edit deserves to be a one-file
-diff. The tokens and the brace vocabulary are shared with ``_PAGE`` by convention,
-not by import: ``at_page`` inserts this string as a **value**, so it needs no
-escaping - which is exactly why it is a constant and not a function.
+diff. ``at_page`` inserts this string as a **value**, so it needs no escaping -
+which is exactly why it is a constant and not a function.
+
+The palette comes from :mod:`workbench_ui_tokens` since #175. This page used to
+carry its own ``:root`` block with 16 names, 14 of which the workbench had too --
+the same hand-copied values, in a second place to drift. The rules below are
+unchanged: they were already written against these names.
 """
+from .workbench_ui_tokens import TOKENS
 
-_STYLE = """
-:root {
-  color-scheme: light dark;
-
-  --ui-paper:        #f6f5f1;
-  --ui-paper-2:      #eceae4;
-  --ui-surface:      #ffffff;
-  --ui-ink:          #1d2433;
-  --ui-ink-strong:   #0b0f19;
-  --ui-muted:        #4a5568;
-  --ui-rule:         rgba(29, 36, 51, .12);
-  --ui-accent:       #2f54eb;
-
-  --ui-radius-card:  10px;
-  --ui-radius-ctl:   6px;
-  --ui-space-1:      4px;
-  --ui-space-2:      8px;
-  --ui-space-3:      12px;
-  --ui-space-4:      16px;
-  --ui-space-5:      20px;
-  --ui-space-6:      24px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --ui-paper:   #1a1a1a;
-    --ui-paper-2: #222222;
-    --ui-surface: #232323;
-    --ui-ink:     #e8e6e3;
-    --ui-ink-strong: #f4f2ef;
-    --ui-muted:   #a9a6a1;
-    --ui-rule:    rgba(232, 230, 227, .16);
-    --ui-accent:  #7b93ff;
-  }
-}
+_RULES = """
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -194,3 +166,10 @@ textarea:focus-visible {
   .option, button { border: 1px solid ButtonText; }
 }
 """
+
+#: The tokens, then the rules this page adds on top of them.
+_STYLE = TOKENS + _RULES
+
+#: The same string under the name every other stylesheet uses, so a test that
+#: walks the stylesheets does not need a per-module exception.
+STYLE = _STYLE
