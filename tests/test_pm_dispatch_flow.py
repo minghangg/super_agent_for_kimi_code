@@ -27,6 +27,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from iss185_support import advancing_steps
+
 from super_agent import flow as flow_mod
 from super_agent import pm_dispatch_flow as dispatch_flow
 from super_agent import pm_dispatch_ops as ops
@@ -283,25 +285,6 @@ class DispatchCarriesTheMarker(unittest.TestCase):
         self.assertIn("不存在", str(ctx.exception))
 
 
-def _fake_steps(path, ran):
-    """Step stubs that advance the record, as the real steps do.
-
-    A stub that only records its name leaves ``step`` unchanged, so the walk's
-    next precondition fails and the test would be measuring the stub rather than
-    the resume logic.
-    """
-    def make(name, to):
-        def run(_args):
-            ran.append(name)
-            rec = state.load(path)
-            state.advance(rec, to)
-            state.save(path, rec)
-        return run
-    return {"check": make("check", "checked"),
-            "bind": make("bind", "bound"),
-            "dispatch": make("dispatch", "dispatched")}
-
-
 class PostCommentAndResume(unittest.TestCase):
     """The two failures QA 7337724052 found, each pinned where it broke.
 
@@ -370,7 +353,7 @@ class PostCommentAndResume(unittest.TestCase):
         path = state.state_path(self.root, "demo", 185, "worker")
         state.save(path, rec)
         ran = []
-        steps = _fake_steps(path, ran)
+        steps = advancing_steps(path, ran)
         with redirect_stdout(io.StringIO()):
             walk.walk_rest(None, rec, path, steps)
         self.assertEqual(ran, ["bind", "dispatch"])
@@ -380,7 +363,7 @@ class PostCommentAndResume(unittest.TestCase):
         path = state.state_path(self.root, "demo", 185, "worker")
         state.save(path, rec)
         ran = []
-        steps = _fake_steps(path, ran)
+        steps = advancing_steps(path, ran)
         with redirect_stdout(io.StringIO()):
             walk.walk_rest(None, rec, path, steps)
         self.assertEqual(ran, ["dispatch"])
@@ -390,7 +373,7 @@ class PostCommentAndResume(unittest.TestCase):
         path = state.state_path(self.root, "demo", 185, "worker")
         state.save(path, rec)
         ran = []
-        steps = _fake_steps(path, ran)
+        steps = advancing_steps(path, ran)
         with redirect_stdout(io.StringIO()):
             walk.walk_rest(None, rec, path, steps)
         self.assertEqual(ran, [])
