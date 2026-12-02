@@ -53,6 +53,7 @@ from . import agent_config, issue_prefix, issue_transport, markers
 from . import allowlist as allowlist_mod
 from . import config as config_mod
 from . import flow as flow_mod
+from . import issue_project_names as project_names
 from . import role_config as roles_mod
 from . import session_ledger as ledger_mod
 
@@ -212,39 +213,13 @@ def _repo(project: str, projects: dict, *, allowlist=None) -> str:
         raise Denied("项目表为空：所有 --project 都会被拒")
     if key in projects:
         return projects[key]
-    via_alias, tried = _repo_from_allowlist(key, projects, allowlist)
+    path = _allowlist_path(None if allowlist is None else str(allowlist))
+    via_alias, tried = project_names.repo_from_allowlist(
+        key, projects, path, allowlist_mod.load)
     if via_alias:
         return via_alias
     raise Denied(f"未知项目 {project!r}（{tried}；项目表可选："
                  f"{'/'.join(sorted(projects))}）")
-
-
-def _repo_from_allowlist(key: str, projects: dict, allowlist) -> tuple[str, str]:
-    """``(repo, tried)`` -- the second hop: allowlist key -> repo -> table entry.
-
-    ``allowlist`` is whatever the caller has: a resolved :class:`Path` from
-    ``_Ctx``, a raw argument, or ``None``. ``_allowlist_path`` already applies
-    the declared default, so this does not repeat the resolution chain.
-    """
-    path = _allowlist_path(None if allowlist is None else str(allowlist))
-    tried = f"allowlist 也没有这个键：{path}"
-    if not path.is_file():
-        return "", f"allowlist 不存在：{path}"
-    try:
-        tree = allowlist_mod.load(path)
-    except Exception as exc:      # noqa: BLE001  a bad table is one refusal
-        return "", f"allowlist 读不出（{type(exc).__name__}: {exc}）"
-    entries = (tree.data or {}).get("projects") or {}
-    entry = entries.get(key) or {}
-    repo = str(entry.get("repo") or "").strip().lower()
-    if not repo:
-        known = "/".join(sorted(entries))
-        return "", f"allowlist 里没有键 {key!r}（现有键：{known}）：{path}"
-    wanted = repo
-    for name, value in projects.items():
-        if str(value).strip().lower() == wanted:
-            return str(value), tried
-    return "", f"allowlist 键 {key!r} 指向 repo={wanted}，项目表里没有这一项"
 
 
 def _token(env_file: str | None = None) -> str:
