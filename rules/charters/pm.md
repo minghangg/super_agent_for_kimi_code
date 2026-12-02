@@ -108,7 +108,7 @@ python tools/pm_dispatch.py start --project <项目键> --issue <n> --role worke
 
 **被拒后重跑同一条命令即续跑**（#185 第 2 轮）：walk 按记录的 `step` 从下一步开始（`checked` ⇒ 从 `bind` 起，`bound` ⇒ 从 `dispatch` 起），不会再把已经通过的 `check` 重跑一遍而卡在「check 之前必须是 created」。记录已是 `dispatched` 时不再跑任何步骤（重派请先 `back`），因为重发帧收不回。
 
-**`--dry-run` 不建会话**：`--dry-run` 只打印**发送**，`--create` 会真起进程，两者同时给会被拒绝。要演练其余步骤，用 `--session <sid> --activated` 而不给 `--create`。
+**`--dry-run` 是演练，不落任何状态**（#185 第 3 轮，SR 7338482694 选 ①）：`check` 只算不写、`bind` 不写绑定、`dispatch` 不推进记录，三步都打印「本次演练：绑定与状态未落」。**演练完直接去掉 `--dry-run` 再跑同一条命令即真派单**。`--create` 会真起进程、没有预览形态，与 `--dry-run` 同时给会被拒。
 
 **AT 单的 packet 未批准就拒**：`start` 会打印「先等 supervisor 批准 revision」。**不许替 SR 批**，也不许手工改需求投影制造批准。取 packet 只在失败时 `sync` 一次，不每次重投影。
 

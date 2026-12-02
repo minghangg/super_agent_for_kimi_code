@@ -30,11 +30,6 @@ class WalkRefused(RuntimeError):
 #: Which state each walked step must find, and the state it leaves behind.
 PREVIOUS = {"check": "created", "bind": "checked", "dispatch": "bound"}
 
-#: Two newlines, spelled once: the append rule lives in one function, and the
-#: literal is written here rather than inline so the source stays readable.
-NEWLINES = chr(10) + chr(10)
-
-
 def choose_flow(args, table, record: dict, path: Path, *, runtime_root) -> None:
     """Resolve the chain, record it, and fetch the packet when it is AT.
 
@@ -114,6 +109,47 @@ def _route(args, record: dict, packet_data: dict, *, runtime_root) -> None:
             f"用 --role {target} 重新 start 这一单，不要在一个记录上换角色")
 
 
+def record_bind(record: dict, path: Path, *, thread: str, sid: str,
+                created_here: bool, previous: str, bind, name: str,
+                cfg: dict) -> None:
+    """Write the binding and advance the record -- the non-preview half of ``bind``.
+
+    ``bind`` is passed in rather than imported, for the same reason the walk
+    takes its step callables: this module decides *order and rehearsal rules*,
+    not which ledger writer the deployment uses.
+
+    The order is ledger first, then the record: a record saying ``bound`` while
+    the ledger has no row would make the engine look for a worker that was never
+    registered, and the failure would surface as "no session" much later.
+    """
+    bind(thread, record["role"], sid, name=name, cfg=cfg)
+    record.update(session=sid, session_created_here=bool(created_here))
+    state.advance(record, "bound")
+    state.save(path, record)
+
+
+def record_check(args, record: dict, path: Path, *, thread: str, sid: str,
+                 decided: dict) -> None:
+    """Write (or, under ``--dry-run``, only report) what ``check`` concluded.
+
+    One rule for all three steps (QA 7338443485 P0): a rehearsal prints and
+    writes nothing. ``check`` is the step that made this easy to miss -- its
+    advance looks like bookkeeping, but the record's ``step`` is what the
+    engine and the next run read, so a rehearsal that moved it would make the
+    issue look checked when nobody had confirmed anything.
+    """
+    printed = [f"{record['role']}：{'已绑定 ' + sid[:16] + '…' if sid else '未绑定'}"]
+    printed.append(f"结论：{decided['verdict']} —— {decided['reason']}")
+    if getattr(args, "dry_run", False):
+        print("\n".join([f"{record['step']}（演练，未推进）  单 {thread}"]
+                         + printed + ["[dry-run] 本次演练：绑定与状态未落"]))
+        return
+    if record["step"] == "created":
+        state.advance(record, "checked")
+    state.save(path, record)
+    print("\n".join([f"{record['step']} → checked  单 {thread}"] + printed))
+
+
 def walk_rest(args, record: dict, path: Path, steps: dict) -> None:
     """Run the steps this record has not reached, from where it stands.
 
@@ -133,13 +169,29 @@ def walk_rest(args, record: dict, path: Path, steps: dict) -> None:
     ``steps`` maps ``"check"/"bind"/"dispatch"`` to the shell's own functions. A
     step that refuses raises out of here with its own message; the record keeps
     whatever it wrote, which is "got as far as bind" instead of "did nothing".
+
+    Under ``--dry-run`` the walk is a **rehearsal**: it calls every remaining
+    step (each one prints what it would do and writes nothing, QA 7338443485 P0)
+    but stops checking the per-step preconditions, because nothing advances them.
+    Checking them would make a rehearsal fail at the second step of a record that
+    is perfectly dispatchable -- measured before this branch existed.
     """
     pending = _pending(record["step"])
     if not pending:
         print(f"  记录已是 {record['step']}：没有剩余步骤（重派请先 back）")
         return
+    rehearsal = bool(getattr(args, "dry_run", False))
     if pending[0] != "check":
         print(f"  从当前 {record['step']} 继续：" + " → ".join(pending))
+    if rehearsal:
+        # A rehearsal prints the path, not a dry step call: each step's own
+        # precondition ("bind 之前必须是 checked") reads the record, and a
+        # rehearsal deliberately does not advance it -- so calling them would
+        # fail at the second one. What the operator needs from a preview is the
+        # route and the gate verdict, both of which ``check`` already printed.
+        print("  [dry-run] 演练路径：" + " → ".join(pending) + "（状态不推进）")
+        print("  [dry-run] 本次演练：绑定与状态未落")
+        return
     for step in pending:
         current = state.load(path)
         if current["step"] != PREVIOUS[step]:
@@ -198,7 +250,7 @@ def with_marker(body: str, marker: str) -> str:
     ambiguous. "Already there" is therefore the normal case, not an error.
     """
     if marker and marker not in body:
-        return f"{body.rstrip()}{NEWLINES}{marker}{NEWLINES}"
+        return f"{body.rstrip()}\n\n{marker}\n"
     return body
 
 

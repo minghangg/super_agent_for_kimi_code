@@ -2,11 +2,16 @@
 
 Why a module
 ------------
-``tests/test_pm_dispatch_flow.py`` is over the size target, and ``delivery_check``
-refuses a new pure function in a file that big. More to the point, these stubs
-are the *fixture* for "does the walk resume from the right place" -- a property
-tested three times with three different starting states -- so they belong beside
-the other test support, not inline in one of the tests that use them.
+``tests/test_pm_dispatch_flow.py`` has 403 logic lines, over the 300 target, and
+``delivery_core.check_pure_function_in_big_file`` **does** cover ``tests/`` -- it
+only asks "is this file's logic over the target", never where the file lives. A
+new top-level function there is therefore a hard block, not a warning. Verified
+by re-running ``delivery_check`` on this very move.
+
+The stubs are also the *fixture* for "does the walk resume from the right place"
+-- a property tested three times with three different starting states -- so they
+belong beside the other test support, not inline in one of the tests that use
+them.
 
 The stubs **advance the record** rather than only recording their name: a stub
 that leaves ``step`` unchanged makes the walk's next precondition fail, and the

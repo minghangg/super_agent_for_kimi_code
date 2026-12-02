@@ -220,11 +220,12 @@ def send_frame_with_marker(sid: str, body: str, marker: str, *,
                            timeout: int = 300, dry_run: bool = False) -> str:
     """Deliver a frame whose text carries the requirement version marker.
 
-    The marker is appended here rather than trusted to the caller: an AT
-    delivery without it is rejected by the engine and never reaches QA
-    (``session_contract.md`` §4), so the one step that sends is the one place
-    that can guarantee it is present.
+    The marker itself is appended by ``pm_dispatch_walk.with_marker`` -- one
+    rule for the archive comment and the frame (QA 7338443485 P1). This
+    function exists only so the AT path cannot forget to call it: an AT
+    delivery without the marker is rejected by the engine and never reaches QA
+    (``session_contract.md`` §4).
     """
-    if marker and marker not in body:
-        body = f"{body.rstrip()}\n\n{marker}\n"
-    return send_frame(sid, body, timeout=timeout, dry_run=dry_run)
+    from . import pm_dispatch_walk as walk
+    return send_frame(sid, walk.with_marker(body, marker), timeout=timeout,
+                      dry_run=dry_run)

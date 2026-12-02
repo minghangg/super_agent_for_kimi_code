@@ -391,7 +391,19 @@ class DryRunTouchesNothing(unittest.TestCase):
     ``send_frame`` already honoured the flag; ``create_session`` never saw it,
     so ``start --auto --dry-run --create`` really started a process. The honest
     answer is a refusal, because there is nothing to preview before creation.
+
+    The rest of the class pins the rule that came after it (QA 7338443485 P0):
+    a rehearsal must not write the ledger or advance the record either.
     """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.body = Path(self.tmp.name) / "body.md"
+        self.body.write_text("处理 #185，原文见 Issue 正文。", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
 
     def test_create_under_dry_run_is_refused_before_any_process_starts(self):
         from super_agent import pm_dispatch_session as session_ops
@@ -405,6 +417,61 @@ class DryRunTouchesNothing(unittest.TestCase):
                                create=lambda *a, **k: calls.append(a))
         self.assertIn("--dry-run", str(ctx.exception))
         self.assertEqual(calls, [])
+
+
+    def test_a_dry_run_bind_writes_no_binding_and_keeps_the_step(self):
+        """QA 7338443485 P0, SR 7338482694 ①: the rehearsal's state must not move."""
+        rec = state.new_record("demo", 185, "worker")
+        rec.update(step="checked", gate={"label": "create"},
+                   history=["created", "checked"])
+        path = state.state_path(self.root, "demo", 185, "worker")
+        state.save(path, rec)
+        args = pd.build_parser().parse_args(
+            ["bind", "--project", "demo", "--issue", "185", "--role", "worker",
+             "--session", SID, "--activated", "--dry-run"])
+        bound = []
+        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd, "_thread_key", return_value="owner/repo#185"),              mock.patch.object(pd, "_previous_binding", return_value="none"),              mock.patch.object(pd.session_ledger, "bind_session",
+                               side_effect=lambda *a, **k: bound.append(a)):
+            with redirect_stdout(io.StringIO()):
+                rc = pd.cmd_bind(args)
+        self.assertEqual(rc, pd.EXIT_OK)
+        self.assertEqual(bound, [])
+        self.assertEqual(state.load(path)["step"], "checked")
+        self.assertEqual(state.load(path)["session"], "")
+
+    def test_a_dry_run_dispatch_does_not_advance_the_record(self):
+        """Same rule on the other side: no state write when no frame is sent."""
+        rec = state.new_record("demo", 185, "worker")
+        rec.update(step="bound", session=SID, session_key="wk-demo-185-1",
+                   flow="standard", history=["created", "checked", "bound"])
+        path = state.state_path(self.root, "demo", 185, "worker")
+        state.save(path, rec)
+        args = pd.build_parser().parse_args(
+            ["dispatch", "--project", "demo", "--issue", "185", "--role", "worker",
+             "--body-file", str(self.body), "--dry-run"])
+        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd.ops, "send_frame", return_value="[dry-run]"):
+            with redirect_stdout(io.StringIO()):
+                rc = pd.cmd_dispatch(args)
+        self.assertEqual(rc, pd.EXIT_OK)
+        self.assertEqual(state.load(path)["step"], "bound")
+
+    def test_the_same_command_dispatches_for_real_once_the_flag_is_removed(self):
+        """The rehearsal must leave the chain runnable, which is the whole point."""
+        rec = state.new_record("demo", 185, "worker")
+        rec.update(step="bound", session=SID, session_key="wk-demo-185-1",
+                   flow="standard", history=["created", "checked", "bound"])
+        path = state.state_path(self.root, "demo", 185, "worker")
+        state.save(path, rec)
+        base = ["dispatch", "--project", "demo", "--issue", "185", "--role", "worker",
+                "--body-file", str(self.body)]
+        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record",
+                               side_effect=lambda a: (state.load(path), path)),              mock.patch.object(pd.ops, "send_frame", return_value="ok"):
+            with redirect_stdout(io.StringIO()):
+                pd.cmd_dispatch(pd.build_parser().parse_args(base + ["--dry-run"]))
+                after_dry = state.load(path)["step"]
+                pd.cmd_dispatch(pd.build_parser().parse_args(base))
+        self.assertEqual(after_dry, "bound")
+        self.assertEqual(state.load(path)["step"], "dispatched")
 
 
 class StateBackCompat(unittest.TestCase):

@@ -185,13 +185,10 @@ def cmd_check(args) -> int:
     # forward was a `back` that also dropped the record a step. Everything the
     # gate answers is re-derived here, so a second `check` overwrites rather
     # than advances.
-    if record["step"] == "created":
-        state.advance(record, "checked")
-    state.save(path, record)
-    lines = [f"{record['step']} → checked  单 {thread}"]
-    lines.append(f"  已绑定 {record['role']} = {sid[:16]}…" if sid else "  未绑定")
-    lines.append(f"结论：{decided['verdict']} —— {decided['reason']}")
-    print("\n".join(lines))
+    # Whether a rehearsal may advance the record is the walk's rule (QA
+    # 7338443485 P0); this step only reports what it decided.
+    walk.record_check(args, record, path, thread=thread, sid=sid,
+                      decided=decided)
     return EXIT_OK
 
 
@@ -219,12 +216,20 @@ def cmd_bind(args) -> int:
     thread = _thread_key(record, _allowlist(args.allowlist))
     sid, created_here, output = _obtain_session(record, args)
     previous = _previous_binding(thread, record["role"])
-    session_ledger.bind_session(thread, record["role"], sid,
-                                name=record.get("session_key") or "",
-                                cfg=_cfg())
-    record.update(session=sid, session_created_here=created_here)
-    state.advance(record, "bound")
-    state.save(path, record)
+    if args.dry_run:
+        # QA 7338443485 P0 with SR 7338482694 choosing ①: a rehearsal must leave
+        # the ledger and the record where they were. ``bind_session`` writes
+        # ``issue_sessions.json`` -- the map the engine reads to find a worker --
+        # and a preview that wrote it would make the next real dispatch look
+        # already bound while nothing was ever sent.
+        print(f"[dry-run] 本次演练：绑定与状态未落（未写绑定，记录仍是 {record['step']}）")
+        print(f"[dry-run] 会绑定 {thread} {record['role']} = {sid[:16]}…")
+        print(f"  {previous}")
+        return EXIT_OK
+    walk.record_bind(record, path, thread=thread, sid=sid,
+                     created_here=created_here, previous=previous,
+                     bind=session_ledger.bind_session,
+                     name=record.get("session_key") or "", cfg=_cfg())
     print(f"bound {thread} {record['role']} = {sid[:16]}…")
     print(f"  {previous}")
     if output:
@@ -275,6 +280,15 @@ def cmd_dispatch(args) -> int:
     if args.post_comment:
         _run_comment(record, args, body, marker)
     _send_frame(record, sid, args, body, marker)
+    if args.dry_run:
+        # QA 7338443485 P0, SR 7338482694 ①: a preview that advanced the record
+        # would mark the issue "dispatched" while no frame was delivered -- and
+        # the next real run would then find nothing left to do (``_pending``
+        # returns empty for ``dispatched``). The state is what the engine reads
+        # to decide "already handled", so it stays where the real run left it.
+        print(f"[dry-run] 本次演练：绑定与状态未落（记录仍是 {record['step']}，帧未发出）")
+        print("  去掉 --dry-run 再跑同一条命令即真派单")
+        return EXIT_OK
     state.advance(record, "dispatched")
     state.save(path, record)
     print(f"dispatched → {sid[:16]}…（帧已发出；回退只能归档会话，帧收不回）")
