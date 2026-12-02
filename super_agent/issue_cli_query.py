@@ -18,8 +18,6 @@ as complete. Every place that shortens a body now names the total, in bytes
 """
 from __future__ import annotations
 
-import sys
-
 from .issue_cli import _call, _repo, _rows
 
 #: How many comment first lines a ``--grep`` miss shows as a way back in.
@@ -63,19 +61,24 @@ def _grep_miss(grep: str, all_rows: list[dict]) -> None:
     first lines so the caller can see the subject is there under other words.
     An empty issue says that instead: "0 of 0" would be the same ambiguity one
     level down.
+
+    Everything goes to **stdout**, including the advice (#186 QA round 1, P0).
+    The reader this serves redirects to a file -- ``> f.txt 2>/dev/null`` is the
+    posture R4 asks for -- and a hint on stderr is discarded by exactly the
+    caller who needs it. Same rule as the truncation notice: a warning about
+    lost content must survive the same redirection as the content.
     """
     if not all_rows:
-        print(f"[提示] --grep {grep!r} 没命中：本单没有任何评论。", file=sys.stderr)
+        print(f"[提示] --grep {grep!r} 没命中：本单没有任何评论。")
         return
     heads = []
     for row in all_rows[-_HEAD_SAMPLE:]:
         lines = (row.get("body") or "").strip().splitlines()
         heads.append((lines[0] if lines else "")[:40])
     print(f"[提示] --grep {grep!r} 没命中：本单共 {len(all_rows)} 条评论，"
-          f"没有一条含该串。", file=sys.stderr)
-    print(f"[提示] 最近 {len(heads)} 条首行：" + " | ".join(heads), file=sys.stderr)
-    print("[提示] 先确认这个 cid 属于哪张单；或去掉 --grep 重跑看全部首行。",
-          file=sys.stderr)
+          f"没有一条含该串。")
+    print(f"[提示] 最近 {len(heads)} 条首行：" + " | ".join(heads))
+    print("[提示] 先确认这个 cid 属于哪张单；或去掉 --grep 重跑看全部首行。")
 
 
 def cmd_comments(args, ctx) -> int:

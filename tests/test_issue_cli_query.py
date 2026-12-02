@@ -18,12 +18,28 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from super_agent import issue_cli, issue_cli_query
+
+ROOT = Path(__file__).resolve().parent.parent
+
+#: Runs the real CLI in a real process with ``_call`` stubbed to one fixture.
+#: Needed because ``redirect_stdout`` in-process cannot reproduce a shell
+#: redirect: it swaps ``sys.stdout``, while a caller's ``> f.txt`` swaps the
+#: file descriptor. Only a child process exercises the second case.
+_DRIVER = '''
+import json, os
+from super_agent import issue_cli, issue_cli_query
+rows = json.load(open(os.environ["FIXTURE"], encoding="utf-8"))
+issue_cli_query._call = lambda method, path, **kw: rows
+raise SystemExit(issue_cli.main(os.environ["ARGV"].split("\\x1f")))
+'''
 
 
 class QueryCase(unittest.TestCase):
@@ -111,17 +127,48 @@ class GrepMiss(QueryCase):
         code, out, err = self.comments_cli("--grep", "7211810697")
         self.assertEqual(code, 0)
         self.assertIn("(0 comments, 0 字节)", out)
-        self.assertIn("没命中", err)
-        self.assertIn("本单共 1 条评论", err)
-        self.assertIn("hello", err)
-        self.assertIn("去掉 --grep", err)
+        self.assertIn("没命中", out)
+        self.assertIn("本单共 1 条评论", out)
+        self.assertIn("hello", out)
+        self.assertIn("去掉 --grep", out)
+        self.assertEqual(err, "")
+
+    def test_miss_survives_stdout_only_redirect(self):
+        """QA P0: the reader redirects stdout and drops stderr.
+
+        ``redirect_stdout`` swaps ``sys.stdout``; a shell ``> f.txt`` swaps the
+        file descriptor. Only a child process shows what the file really holds,
+        so this runs the audited command shape end to end.
+        """
+        self.comments = [{"id": 1, "created_at": "2026-12-02T00:00:00Z", "body": "hello"}]
+        fixture = self.root / "rows.json"
+        fixture.write_text(json.dumps(self.comments), encoding="utf-8")
+        driver = self.root / "driver.py"
+        driver.write_text(_DRIVER, encoding="utf-8")
+        f = self.root / "f.txt"
+        argv = ["comments", "--project", "demo", "--issue", "1",
+                "--grep", "7211810697", *self.base()]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT)
+        env["FIXTURE"] = str(fixture)
+        env["ARGV"] = "\x1f".join(argv)
+        with f.open("wb") as sink:
+            proc = subprocess.run([sys.executable, str(driver)], cwd=str(ROOT),
+                                  env=env, check=False, stdout=sink,
+                                  stderr=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(proc.returncode, 0)
+        body = f.read_text(encoding="utf-8")
+        self.assertIn("没命中", body)
+        self.assertIn("本单共 1 条评论", body)
+        self.assertIn("(0 comments, 0 字节)", body)
 
     def test_empty_issue_is_not_a_miss(self):
         self.comments = []
         code, out, err = self.comments_cli("--grep", "x")
         self.assertEqual(code, 0)
         self.assertIn("(0 comments, 0 字节)", out)
-        self.assertIn("没有任何评论", err)
+        self.assertIn("没有任何评论", out)
+        self.assertEqual(err, "")
 
     def test_hit_is_silent(self):
         self.comments = [{"id": 7, "created_at": "2026-12-02T00:00:00Z", "body": "target here"}]
