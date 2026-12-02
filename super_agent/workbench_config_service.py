@@ -23,10 +23,12 @@ rollback that puts the file back exactly (判据 3, 4).
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from . import workbench_config_diff as diff
 from . import workbench_config_ops as ops
+from . import workbench_config_password as password_op
 from . import workbench_config_plan as plan_base
 from . import workbench_config_projects as projects
 from . import workbench_config_write as writer
@@ -57,6 +59,22 @@ OPERATIONS = {
 #: with the reason rather than silently repeating a read.
 READ_ONLY_OPERATIONS = ("ledger_export", "config_export")
 
+#: Operations that are route-visible but **not listed on the configuration page**
+#: (#176). The split is the point: ``password_set`` takes a credential, and the
+#: page that renders the whole redacted configuration is the last place a
+#: credential field belongs — a page test pins that rule
+#: (``tests/test_iss151_config_page.py``, 「no form carries a credential field」).
+#: Everything else is shared: the same route table, the same CSRF gate, the same
+#: preview/confirm/rollback transaction.
+GUARDED_OPERATIONS = {
+    "password_set": password_op.password_set,
+}
+
+#: Every operation a planner can build a plan for, listed or guarded |
+#: ``OPERATIONS``. The route table asks **this**, so a guarded operation reaches
+#: the handler without appearing in the page's form list.
+PLANNERS = {**OPERATIONS, **GUARDED_OPERATIONS}
+
 #: The body field an apply must carry. Spelled once so the refusal, the docs and
 #: the test agree.
 CONFIRM_KEY = "confirm"
@@ -69,12 +87,12 @@ def plan(root, doc: dict, operation: str, body: dict) -> dict:
     is a second copy of the document that can drift from the file, and the issue's
     remedy for drift is "re-preview", which this shape makes automatic.
     """
-    planner = OPERATIONS.get(str(operation or ""))
+    planner = PLANNERS.get(str(operation or ""))
     if planner is None:
         return result("config_plan", ok=False, code="unknown_operation",
-                      evidence={"operations": sorted(OPERATIONS)},
+                      evidence={"operations": sorted(PLANNERS)},
                       errors=[f"没有这个写操作 {operation!r}；可用："
-                              + "、".join(sorted(OPERATIONS))])
+                              + "、".join(sorted(PLANNERS))])
     if not isinstance(body, dict):
         return result("config_plan", ok=False, code="body_invalid",
                       errors=["请求体应是 JSON 对象"])
@@ -116,7 +134,25 @@ def preview(root, doc: dict, operation: str, body: dict) -> dict:
                       errors=["preview 改动了工作台目录（这是缺陷，不是配置问题）："
                               + "、".join(changed[:5])])
     made["operation"] = "config_preview"
+    if made.get("ok"):
+        made = _redact_preview(made)
     return made
+
+
+def _redact_preview(made: dict) -> dict:
+    """Hide a masked field's value in the **response**, keeping it in the plan.
+
+    ``apply`` writes the document this plan carries, so the value must stay in
+    it; what must not leave the process is the response body a browser or a
+    screenshot sees. A copy of ``evidence`` is made rather than edited in place
+    so the object the caller already holds keeps its own answer.
+    """
+    evidence = dict(made.get("evidence") or {})
+    if "document" in evidence:
+        evidence["document"] = _mask(evidence["document"])
+    if evidence.get("rows"):
+        evidence["rows"] = _mask_rows(evidence["rows"])
+    return {**made, "evidence": evidence}
 
 
 def apply(root, doc: dict, operation: str, body: dict) -> dict:
@@ -172,7 +208,10 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         "rows": len(body_plan.get("rows") or []),
         "summary": body_plan.get("summary", ""),
         "snapshot": journal.snapshot_label(),
-        "diff": body_plan.get("rows") or [],
+        # The diff rides in the answer so a caller sees what it changed; a
+        # masked field's before/after are replaced here, because an apply's
+        # response is read and screenshotted too (#176).
+        "diff": _mask_rows(body_plan.get("rows") or []),
     }
     if appending:
         evidence["appended"] = body_plan.get("appended", 0)
@@ -223,6 +262,30 @@ def _label(operation: str) -> str:
                    for ch in str(operation))[:40] or "config"
 
 
+#: Fields whose value must never appear in a **response** (#176). A hash is not
+#: the password, but a preview body that printed it would hand anyone who sees a
+#: screenshot a value to attack offline. ``apply`` writes ``document``, which is
+#: why the mask is applied by :func:`preview` to the response only and never in
+#: :func:`_public`: masking the document there would write the mask.
+MASKED_PATHS = ("workbench_ui.password_hash",)
+
+#: What a masked value reads as.
+MASK = "（已脱敏：只写哈希，不回显）"
+
+
+def _mask(value):
+    """``value`` with every masked dotted path replaced. A copy, never in place."""
+    if not isinstance(value, dict):
+        return value
+    out = json.loads(json.dumps(value))
+    for dotted in MASKED_PATHS:
+        section, _, leaf = dotted.partition(".")
+        node = out.get(section)
+        if isinstance(node, dict) and leaf in node:
+            node[leaf] = MASK
+    return out
+
+
 def _public(made: dict) -> dict:
     """The plan as one response body: the plan's fields plus the planner's own.
 
@@ -235,7 +298,7 @@ def _public(made: dict) -> dict:
         "target": made["target"],
         "path": made["path"],
         "restart": made["restart"],
-        "rows": made["rows"],
+        "rows": _mask_rows(made["rows"]),
         "summary": made["summary"],
         "revision_before": made["revision_before"],
         "revision_after": made["revision_after"],
@@ -247,6 +310,22 @@ def _public(made: dict) -> dict:
     for key, value in (made.get("evidence") or {}).items():
         body.setdefault(key, value)
     return body
+
+
+def _mask_rows(rows: list) -> list:
+    """The diff rows with a masked field's before/after replaced.
+
+    A row's ``after`` is the new hash and its ``before`` the old one; both are
+    replaced, because 「改过密码」 is the fact an operator needs and the values are
+    an offline attack surface.
+    """
+    out = []
+    for row in rows or []:
+        if isinstance(row, dict) and row.get("path") in MASKED_PATHS:
+            out.append({**row, "before": MASK, "after": MASK})
+        else:
+            out.append(row)
+    return out
 
 
 def export(root, doc: dict, operation: str, body: dict) -> dict:
@@ -279,5 +358,6 @@ def _config_path(root) -> Path:
     return Path(root) / "config" / "agent.json"
 
 
-__all__ = ["CONFIRM_KEY", "OPERATIONS", "READ_ONLY_OPERATIONS", "apply", "export",
-           "plan", "preview", "tree_state"]
+__all__ = ["CONFIRM_KEY", "GUARDED_OPERATIONS", "OPERATIONS", "PLANNERS",
+           "READ_ONLY_OPERATIONS", "apply", "export", "plan", "preview",
+           "tree_state"]

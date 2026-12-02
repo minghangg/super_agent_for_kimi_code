@@ -85,7 +85,7 @@ def route(path: str) -> tuple[str, str] | None:
     parts = [part for part in middle.split("/") if part]
     if len(parts) != 2 or parts[1] not in SUFFIXES:
         return None
-    known = set(service.OPERATIONS) | set(service.READ_ONLY_OPERATIONS)
+    known = set(service.PLANNERS) | set(service.READ_ONLY_OPERATIONS)
     return (parts[0], parts[1]) if parts[0] in known else None
 
 
@@ -94,9 +94,11 @@ def paths() -> list[str]:
 
     An export appears under ``preview`` only, because that is the only suffix it
     answers; offering ``apply`` in the list would advertise a route that refuses.
+    A **guarded** operation appears under both, because both work — it is simply
+    not offered on the configuration page (#176).
     """
     out = [f"{PREFIX}{op}/{suffix}.json"
-           for op in service.OPERATIONS for suffix in SUFFIXES]
+           for op in service.PLANNERS for suffix in SUFFIXES]
     out += [f"{PREFIX}{op}/preview.json" for op in service.READ_ONLY_OPERATIONS]
     return sorted(out)
 

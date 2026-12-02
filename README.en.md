@@ -191,6 +191,14 @@ cat D:/my_workbench/data/workbench_ui.url
 - port `58733` by default; change it in the `--config` JSON with `{"workbench_ui": {"port": 58734}}` — **it does not read `agent.json`**: `workbench_ui` is not in the private file's mapping table, so writing it there does nothing;
 - same place to turn the page off: `{"workbench_ui": {"enabled": "off"}}` (`off`, `none`, `0`, `false` all work);
 - **the token is regenerated on every start**, so always read the address from this file — never hardcode it, never put it in a tracked file;
+- **standing login password** (#176): open `/login` and set one under "set login password" (it requires the `?t=` token, so whoever reaches the page first cannot claim it). Afterwards:
+   - any unauthenticated visit gets the login page; a correct password sets a 30-day signed cookie that **survives an engine restart**;
+   - once a password exists the `?t=` token **no longer authorises**, so do not treat the URL file as a long-lived credential;
+   - five consecutive failures lock the form for 15 minutes (`max_failures` / `lockout_minutes` in `config/workbench_ui.json`); a locked attempt answers 429 with `Retry-After`;
+   - **only the hash is stored** (PBKDF2-HMAC-SHA256, 600 000 iterations); the plaintext is never written, logged or put in the event stream. That file holds the hash, so keep it readable by this machine only: `chmod 600 config/workbench_ui.json` (Windows has no POSIX mode bits; the file inherits the directory ACL);
+   - forgot it: delete `workbench_ui.password_hash` from that file, restart the page, and use the printed `?t=` to set a new one;
+   - logout is `POST /logout` (it expires the cookie), never a GET — a one-click logout link can be cleared by a prefetcher;
+   - the session is a **stateless signature**: logout makes the browser stop sending it, and a copy kept outside the browser stays valid until it expires or the password changes;
 - **no `<state_dir>/workbench_ui.url` means the page is not running.** A held port is the usual cause: run `netstat -ano | grep 58733` and see whether something else is listening; change the port or disable the page, then start again. The engine itself is unaffected and keeps running rounds.
 
 Measured once: with `{"workbench_ui": {"port": 58734}}` the file reads `http://127.0.0.1:58734/?t=…`, `curl` on that address returns `http=200`, and the page title is "现在什么需要我".

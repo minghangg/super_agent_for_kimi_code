@@ -38,10 +38,11 @@ import json
 import secrets
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from . import workbench_ui_cookie as cookie_mod
 from . import workbench_ui_drain as drain_mod
+from . import workbench_ui_gate as gate_mod
 from . import workbench_ui_page as page_mod
 from . import workbench_ui_paths as paths_mod
 from . import workbench_ui_projects as projects_mod
@@ -105,13 +106,17 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
 
-    def __init__(self, address, *, token: str, inspect=None, log_error=None) -> None:
+    def __init__(self, address, *, token: str, inspect=None, log_error=None,
+                 root=None, gate=None) -> None:
         self.token = str(token or "")
         self._inspect = inspect or view_mod.inspect
         #: How a failed request is reported, or ``None`` for the stdlib default
         #: (a traceback on stderr). The launcher passes a recorder so a page
         #: failure lands in ``events.jsonl`` instead of vanishing with a thread.
         self._log_error = log_error
+        #: Who may see a page (#176). One gate per server: it holds the attempt
+        #: counters, and a second one would mean two answers about a lockout.
+        self.gate = gate if gate is not None else gate_mod.Gate(root=root)
         super().__init__(address, _Handler)
 
     def inspection(self) -> dict:
@@ -150,7 +155,11 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         for name, value in (extra or {}).items():
-            self.send_header(name, value)
+            # A list means "this header repeats" — the one case is ``Set-Cookie``
+            # on ``/login``, which seeds the token and the form nonce at once
+            # (#176). A dict cannot carry two values for one name.
+            for item in (value if isinstance(value, (list, tuple)) else (value,)):
+                self.send_header(name, str(item))
         self.end_headers()
         self.wfile.write(raw)
 
@@ -163,30 +172,6 @@ class _Handler(BaseHTTPRequestHandler):
                    ctype="application/json; charset=utf-8", extra=extra)
 
     # ------------------------------------------------------------- the token
-    def _cookie_token(self) -> str:
-        raw = self.headers.get("Cookie") or ""
-        for part in raw.split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == COOKIE:
-                return value
-        return ""
-
-    def _authorised(self, query: str) -> bool:
-        """``?t=`` wins when it is valid; the Cookie is the fallback (#171).
-
-        The engine mints a new token per start while the browser keeps the old
-        cookie, and the token form submits ``GET /?t=<new>`` with that cookie
-        attached. Reading the cookie first made typing the right token useless.
-        A valid ``?t=`` wins outright; the 200 path re-seeds the cookie.
-        """
-        want = self.server.token
-        if not want:
-            return True                       # no token configured: tests only
-        declared = (parse_qs(query).get("t") or [""])[0]
-        if declared and secrets.compare_digest(str(declared), want):
-            return True
-        return secrets.compare_digest(self._cookie_token(), want)
-
     def _cookie_header(self) -> dict:
         return cookie_mod.token_header(self.server.token)
 
@@ -195,24 +180,11 @@ class _Handler(BaseHTTPRequestHandler):
         if self._refuse_host():
             return
         parts = urlsplit(self.path)
-        path = parts.path
-        if not self._authorised(parts.query):
-            # 401 in the shape the caller asked for: a browser gets the form, a
-            # script gets JSON. Answering HTML to ``/api/...`` is what makes a
-            # client parse a login page as a result.
-            #
-            # The stale cookie is expired on the way out (#171): a wrong value
-            # that came from a cookie would otherwise be re-sent on the next
-            # visit, so typing the right token could not get anyone in.
-            stale = cookie_mod.clear_header()
-            if path.startswith("/api/"):
-                self._json(401, {"error": "token required",
-                                 "detail": "需要本进程的访问令牌 ?t=<token>"},
-                           extra=stale)
-            else:
-                self._html(401, page_mod.render_token_form(
-                    "这个页面需要本进程的访问令牌。"), extra=stale)
+        refused = self.server.gate.pre_checked(self, "GET", parts)
+        if refused is not None:
+            self._answer(refused)
             return
+        path = parts.path
         row = registry.find("path", path)
         if row is not None:
             self._html(200, self._render(row.name, parts.query),
@@ -237,18 +209,31 @@ class _Handler(BaseHTTPRequestHandler):
         self._html(404, page_mod.render_not_found(
             list(registry.routes(patterns=PATTERNS, tail=TAIL))))
 
+    def _answer(self, answer) -> None:
+        """Send one :class:`super_agent.workbench_ui_gate.Answer`."""
+        self._send(answer.status, answer.body, ctype=answer.ctype,
+                   extra=answer.extra)
+
     def do_HEAD(self):
         if self._refuse_host():
             return
         self._html(200, "")
 
-    def _refuse_host(self) -> bool:
+    def _refuse_host(self, *, drain: bool = False) -> bool:
+        """421 unless the ``Host`` is loopback. One spelling of the refusal.
+
+        ``drain`` is for the writing verb: a POST body still in flight when the
+        connection closes makes the *client* see a reset (``WinError 10053``,
+        measured in ``tests/test_iss151_config_write.py``), and a reset reads as a
+        crashed service rather than a considered refusal. The same rule the 405
+        and 401 paths already follow, applied to the one refusal that runs first.
+        """
         if host_allowed(self.headers.get("Host")):
             return False
-        self._json(421, {"error": "host not allowed",
-                         "detail": "只回答 loopback 的 Host"})
+        if drain:
+            drain_mod.drain_body(self)
+        self._answer(gate_mod.host_refused())
         return True
-
     def _render(self, name: str, query: str = "") -> str:
         # One lookup; the row says which view feeds which renderer, and whether
         # that view reads the query string (#150 批 1, #152).
@@ -263,17 +248,12 @@ class _Handler(BaseHTTPRequestHandler):
         Both bounds live in :mod:`super_agent.workbench_ui_drain`, with the
         measurements that justify each: without the drain the client's write
         aborts (4 of 160), and without the deadline a stalled client never gets
-        an answer at all.
-
-        Since #151 the writing verbs are no longer refused wholesale: a POST to a
-        path in :mod:`super_agent.workbench_ui_write` is a configuration write,
-        and everything else still answers 405 here. ``do_POST`` is the one that
-        dispatches; the other three verbs stay refused unconditionally, because
-        no operation this service offers is a PUT, a DELETE or a PATCH.
+        an answer at all. Since #151 only POST dispatches; the other three verbs
+        stay refused unconditionally, because no operation here is a PUT, DELETE
+        or PATCH.
         """
         drain_mod.drain_body(self)
-        self._json(405, {"error": "read-only surface",
-                         "detail": "本页只接受 GET（写操作只有 POST 的 /api/config/...）"})
+        self._answer(gate_mod.read_only_refused())
 
     def do_POST(self):
         """One configuration write, behind the three gates of §151.
@@ -284,9 +264,13 @@ class _Handler(BaseHTTPRequestHandler):
         before the body on purpose: a refused request must not block on a body
         that is not coming.
         """
-        if self._refuse_host():
+        if self._refuse_host(drain=True):
             return
         parts = urlsplit(self.path)
+        refused = self.server.gate.pre_checked(self, "POST", parts)
+        if refused is not None:
+            self._answer(refused)
+            return
         found = write_mod.route(parts.path)
         if found is None:
             # Not a write route. 405 rather than 404 keeps the read surface's
@@ -298,11 +282,6 @@ class _Handler(BaseHTTPRequestHandler):
                              "detail": "本路径只接受 GET；写操作只有 /api/config/... "
                                        "下的 preview/apply",
                              "routes": write_mod.paths()})
-            return
-        if not self._authorised(parts.query):
-            drain_mod.drain_body(self)
-            self._json(401, {"error": "token required",
-                             "detail": "需要本进程的访问令牌 ?t=<token>"})
             return
         # Before the body is read: a cross-origin form post cannot add this
         # header at all, so a request carrying it came from a caller that chose
@@ -343,7 +322,8 @@ def _verify_name(path: str) -> str | None:
 
 
 def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
-                inspect=None, allow_fixed_port: bool = False, log_error=None):
+                inspect=None, allow_fixed_port: bool = False, log_error=None,
+                root=None):
     """Bind loopback now; return ``(server, token)``. The token is new unless given.
 
     ``host`` must be one of :data:`LOOPBACK_HOSTS` — the caller may name one
@@ -360,6 +340,10 @@ def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
 
     ``log_error`` is forwarded to :class:`_Server` so a handler failure is
     recorded where the caller can see it instead of only on stderr.
+
+    ``root`` is the workbench a password file would be read from (#176). It is
+    optional because the manual path may run without one; absent, the gate
+    answers "no password configured" and the token flow is exactly what shipped.
     """
     if host not in LOOPBACK_HOSTS:
         raise ValueError(f"只允许 loopback 地址，实际 {host!r}")
@@ -376,7 +360,7 @@ def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
         raise ValueError(f"端口越界（0-65535）：{port}")
     chosen = secrets.token_urlsafe(18) if token is None else token
     server = _Server((host, port), token=chosen, inspect=inspect,
-                     log_error=log_error)
+                     log_error=log_error, root=root)
     return server, chosen
 
 
@@ -389,7 +373,9 @@ def url_of(server, token: str) -> str:
 def serve(server, token: str) -> int:
     """Serve until interrupted; print the URL first. Returns an exit code."""
     print(f"workbench_ui: {url_of(server, token)}", flush=True)
-    print(f"workbench_ui: 只监听 {HOST}，端口随机；令牌每次启动重新生成，不落盘",
+    print(f"workbench_ui: 只监听 {HOST}，端口随机；令牌每次启动重新生成，不落盘"
+          + ("；已设登录密码，令牌只在首次设置密码前放行"
+             if _configured(server) else ""),
           flush=True)
     try:
         server.serve_forever()
@@ -398,6 +384,19 @@ def serve(server, token: str) -> int:
     finally:
         server.server_close()
     return 0
+
+
+def _configured(server) -> bool:
+    """Whether a standing password exists. A broken document is **not** a no.
+
+    A reader that answered ``False`` for a document it could not parse would
+    print the reassuring "再设一次就好" line about a file somebody has to fix.
+    """
+    gate = getattr(server, "gate", None)
+    if gate is None:
+        return False
+    state = gate.settings()
+    return bool(state.get("configured") or not state.get("ok"))
 
 
 __all__ = ["COOKIE", "DRAIN_TIMEOUT", "HOST", "JSONS", "MAX_DRAIN", "PAGES", "PORT",

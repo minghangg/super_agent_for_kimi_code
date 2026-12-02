@@ -151,7 +151,7 @@ async def serve(host: str, port: int, store, *, token: str | None = None):
         server, chosen = await asyncio.to_thread(
             serve_mod.make_server, host=host, port=port, token=token,
             inspect=lambda: view_mod.inspect(inferred=store.root),
-            allow_fixed_port=True, log_error=report)
+            allow_fixed_port=True, log_error=report, root=store.root)
     except OSError as exc:
         raise WorkbenchLegError(
             f"端口 {host}:{port} 被占用，工作台页面未启动：{exc}") from None

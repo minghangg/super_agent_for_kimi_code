@@ -201,6 +201,14 @@ cat D:/my_workbench/data/workbench_ui.url
 - 端口默认 `58733`；要改就在 `--config` 那份 JSON 里写 `{"workbench_ui": {"port": 58734}}`——**它不认 `agent.json`**，`workbench_ui` 不在私有配置的映射表里，写在那里等于没写；
 - 同理关页面：`--config` 那份里写 `{"workbench_ui": {"enabled": "off"}}`（`off`／`none`／`0`／`false` 等价）；
 - **token 每次启动重新生成**，所以地址永远从这个文件读，不要硬编码、也不要存进任何被跟踪的文件；
+- **常驻登录密码**（#176）：打开 `/login`，在「设置登录密码」里设一个（需带 `?t=` 令牌，防止先到者抢设）。之后：
+   - 未登录访问任何页面 ⇒ 登录页；密码对 ⇒ 种一个 30 天的签名 Cookie，**引擎重启不影响它**；
+   - 设了密码后 `?t=` 令牌**不再放行**，所以别把地址文件当长期凭据；
+   - 连续错 5 次锁 15 分钟（`config/workbench_ui.json` 的 `max_failures`／`lockout_minutes` 可改），锁定期返回 429 带 `Retry-After`；
+   - 密码**只存哈希**（PBKDF2-HMAC-SHA256，60 万轮），明文不落盘、不进日志与事件流。该文件含哈希，建议限本机可读：`chmod 600 config/workbench_ui.json`（Windows 无 POSIX 权限位，继承目录 ACL）；
+   - 忘记密码：删掉该文件里的 `workbench_ui.password_hash` 后重启页面，用启动时打印的 `?t=` 进入重设；
+   - 登出用 `POST /logout`（清 Cookie），不用 GET——一键登出链接会被预取清掉会话；
+   - 会话是**无状态签名**：登出只让浏览器不再发送它，浏览器外留存的旧值一直有效到过期或改密码；
 - `<state_dir>/workbench_ui.url` **不存在＝页面没起**。最常见的原因是端口被占：先 `netstat -ano | grep 58733` 看有没有别的进程听着，有就换端口或关页面，再跑一次；引擎本身不受影响，照常跑轮次。
 
 实测过一遍：`{"workbench_ui": {"port": 58734}}` 起完后 `workbench_ui.url` 就是 `http://127.0.0.1:58734/?t=…`，`curl` 该地址得 `http=200`，页面标题是「现在什么需要我」。
