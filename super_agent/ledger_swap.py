@@ -48,33 +48,49 @@ class SwapRefused(RuntimeError):
     """The live file changed in a way that makes truncating it destructive."""
 
 
-def swap(live, target) -> None:
+def swap(live, target) -> dict:
     """Move ``live`` into ``target`` and empty ``live``.
 
     Every failure restores ``target`` to its state on entry and then re-raises:
     a split that did not happen must leave no row in two places.
+
+    **A live file whose last line has no newline is completed first** (#172).
+    Appending is byte appending: without that terminator a row that arrives
+    inside the window is glued onto the previous row, and both files now hold
+    one unparsable line where there were two good ones. The added byte goes to
+    the **archive only** -- the live file is not rewritten before the swap, so a
+    refused swap still leaves it exactly as it was -- and the returned
+    ``{"newline_added": bool}`` is the record the caller reports.
     """
     live, target = Path(live), Path(target)
     existed = target.is_file()
     size = target.stat().st_size if existed else 0
     try:
         payload = live.read_bytes()
-        target.write_bytes(payload)
+        added = bool(payload) and not payload.endswith(b"\n")
+        archive = payload + b"\n" if added else payload
+        target.write_bytes(archive)
         written = target.stat().st_size
-        if written != len(payload):
+        if written != len(archive):
             raise SwapRefused(
-                f"归档写入不完整：{target.name} 应 {len(payload)} 字节，实为 {written}；"
+                f"归档写入不完整：{target.name} 应 {len(archive)} 字节，实为 {written}；"
                 f"当月文件未截断，历史未丢")
-        _drain(live, payload, target)
+        _drain(live, payload, archive, target)
     except BaseException as exc:
         problem = _restore(target, existed, size)
         if problem:
             raise SwapRefused(f"{exc}；且{problem}") from None
         raise
+    return {"newline_added": added}
 
 
-def _drain(live: Path, payload: bytes, target: Path) -> None:
-    """Truncate ``live`` once it provably holds exactly ``payload``."""
+def _drain(live: Path, payload: bytes, archive: bytes, target: Path) -> None:
+    """Truncate ``live`` once it provably holds exactly ``payload``.
+
+    ``payload`` is what the live file held when it was copied; ``archive`` is the
+    same bytes plus the terminator this swap added, so the window's rows are
+    appended **after** a newline instead of into the last row.
+    """
     for _attempt in range(RETRIES):
         current = live.read_bytes()
         if current == payload:
@@ -84,7 +100,7 @@ def _drain(live: Path, payload: bytes, target: Path) -> None:
         if not current.startswith(payload):
             raise SwapRefused(
                 f"归档与当月文件不再同源：{live.name} 不以已归档字节开头，拒绝截断"
-                f"（历史未丢，{target.name} 的 {len(payload)} 字节仍在）")
+                f"（历史未丢，{target.name} 的 {len(archive)} 字节仍在）")
         added = current[len(payload):]
         with open(target, "ab") as fh:
             fh.write(added)           # the rows that arrived mid-split

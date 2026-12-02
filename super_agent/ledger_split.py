@@ -12,18 +12,25 @@ being asked questions about.
 The chosen shape is therefore lossless:
 
 * ``ledger.jsonl`` is always **the month being written to**;
-* when a write belongs to a new month, the whole file is **renamed** to
-  ``ledger-YYYY-MM.jsonl``. No row is read, rewritten, re-parsed or dropped;
+* when a write belongs to a new month, the whole file is copied to
+  ``ledger-YYYY-MM.jsonl`` and then emptied. No row is read, rewritten,
+  re-parsed or dropped (copied, not renamed, because Windows refuses to rename a
+  file anyone holds open — #160 QA P0-2);
 * readers iterate :func:`family` — every archive plus the live file — so the
   total row count is the same before and after a split.
 
 **Nothing here deletes.** Retention ("drop archives older than N months") is a
 separate policy ticket; #160's boundary forbids it.
 
-Bad lines are counted, never silently skipped: the file is carried across the
-rename byte-for-byte, and a row that does not parse still occupies its line in
-the archive. :func:`read_rows` returns the count of those so a caller can say
-how many it could not use.
+Bad lines are counted, never silently skipped: the file is carried across
+byte-for-byte, and a row that does not parse still occupies its line in the
+archive. :func:`read_rows` returns the count of those so a caller can say how
+many it could not use.
+
+This module is the **read** side — naming rules, the family, parsing. The write
+side (deciding when to split, taking the lock, emptying the file) is
+:mod:`super_agent.ledger_split_write`; the three names below forward to it so
+callers keep one import.
 """
 from __future__ import annotations
 
@@ -31,25 +38,40 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from . import ledger_lock, ledger_swap
-
 LEDGER_NAME = "ledger.jsonl"
 ARCHIVE_PREFIX = "ledger-"
 ARCHIVE_SUFFIX = ".jsonl"
 
-#: How much of the file to read when asking which month it holds. One row is far
-#: shorter than this; the seek only ever splits a row longer than 4 KiB, and the
-#: line scan in :func:`_tail_row` answers ``""`` rather than a fragment.
-TAIL_BYTES = 4096
-
-
-#: How many times a split re-reads the live file before giving up. A peer that
-#: keeps appending past this is stuck, and stopping beats truncating a row away.
-TRUNCATE_RETRIES = 5
-
 
 class LedgerSplitError(RuntimeError):
     """The ledger could not be split or appended, and staying quiet would lose a row."""
+
+
+#: The write half lives in :mod:`super_agent.ledger_split_write` (#172): that is
+#: the part that was growing, and this module is the read side. The three names
+#: below stay importable from here so no caller had to change, and each forwards
+#: **inside** the call: the write module imports these naming rules, so a
+#: top-level import back would be a cycle whose outcome depended on import order.
+def append(root, row: dict, *, split: str = "monthly") -> dict:
+    """Append one row, splitting first when it belongs to a new month.
+
+    Forwarder. The lock, the split and the failure contract are explained in
+    :func:`super_agent.ledger_split_write.append`.
+    """
+    from . import ledger_split_write
+    return ledger_split_write.append(root, row, split=split)
+
+
+def stamped(rec: dict) -> dict:
+    """``rec`` plus the ``t`` a ledger row carries when the caller left it out."""
+    from . import ledger_split_write
+    return ledger_split_write.stamped(rec)
+
+
+def _last_month(live) -> str:
+    """The month the live file's rows belong to; see ``ledger_split_write``."""
+    from . import ledger_split_write
+    return ledger_split_write._last_month(Path(live))
 
 
 # ------------------------------------------------------------------- naming
@@ -172,22 +194,6 @@ def parse_row(line: str) -> dict | None:
     return row if isinstance(row, dict) else None
 
 
-def _tail_row(path: Path) -> dict | None:
-    size = path.stat().st_size
-    start = max(0, size - TAIL_BYTES)
-    with open(path, "rb") as fh:
-        fh.seek(start)
-        chunk = fh.read().decode("utf-8", "replace")
-    lines = chunk.splitlines()
-    if start > 0:
-        lines = lines[1:]
-    for line in reversed(lines):
-        row = parse_row(line)
-        if row is not None:
-            return row
-    return None
-
-
 def _scan(path) -> tuple[list[dict], int]:
     """``(rows, bad)`` for one segment; ``OSError`` propagates to the caller."""
     rows: list[dict] = []
@@ -243,137 +249,3 @@ def read_rows(root, *, segments: list[Path] | None = None,
         rows.extend(found)
         bad += broken
     return rows, bad
-
-
-# ------------------------------------------------------------------- writing
-def _archive(root: Path) -> tuple[str, int]:
-    """Move the live file's rows into its own month's archive; return ``(name, bad)``.
-
-    The month comes from the file's **last row**, not from the row being
-    appended: the bytes on disk belong to whichever month wrote them. A last row
-    with no readable ``t`` falls back to the file's mtime — the same rule
-    :func:`_last_month` uses to decide *whether* to split, so the two cannot
-    disagree (#160 QA P2). An empty file is not rotated at all (the caller
-    checks that first).
-
-    **Why copy-then-truncate rather than rename** (#160 QA P0-2). On Windows a
-    file with *any* open handle cannot be renamed — ``WinError 32`` — and the
-    handles here are not a rare accident: the audit page may be reading, an
-    editor may have it open, and another writer may be mid-append. Renaming
-    therefore fails exactly when the ledger is busy, and the caller loses the
-    row. Copying the bytes to the archive name and then truncating the live file
-    works regardless of who else holds it open (append-mode handles tolerate
-    both), and the row count across the family is still preserved because the
-    copy is byte-for-byte.
-
-    The copy is verified before the live file is truncated: a short write must
-    not delete history. If the archive cannot be written at all, the live file
-    is left untouched and the error propagates.
-
-    **A failed swap leaves the archive as it found it** (#160 QA 新-a): the rows
-    that arrived mid-window are appended while the live file is still whole, so
-    keeping them would put the same rows on disk twice. :func:`ledger_swap.swap`
-    rewinds the archive and, when it created the file, removes it.
-
-    ``bad`` is counted over the archive's **final** bytes (#160 QA 新-b): the
-    unreadable lines that arrive inside the copy window are carried into the
-    archive, and a count taken from the first read under-reported them.
-    """
-    live = active_path(root)
-    old_month = _last_month(live)
-    if not old_month:
-        # No row carries a readable ``t``: the file is a hand-made or truncated
-        # one. mtime is then the only evidence of when it was written, and using
-        # it keeps the split working instead of failing the append.
-        old_month = dt.datetime.fromtimestamp(live.stat().st_mtime).strftime("%Y-%m")
-    taken = {p.name for p in archives(root)}
-    target = root / archive_name(old_month, taken)
-    from . import ledger_read
-
-    try:
-        ledger_swap.swap(live, target)
-    except ledger_swap.SwapRefused as exc:
-        raise LedgerSplitError(str(exc)) from exc
-    try:
-        archived = target.read_bytes()
-    except OSError as exc:
-        # The split already happened: say so, or the caller reads this as "the
-        # append failed" and writes the row a second time.
-        raise LedgerSplitError(
-            f"切分已完成（{live.name} 已清空），但重算归档 {target.name} 的坏行数时"
-            f"读不出（{type(exc).__name__}: {exc}）；行未丢，跳过计数未知") from None
-    _rows, problems, _blank = ledger_read.decode(archived, target.name)
-    return target.name, len(problems)
-
-
-def _last_month(live: Path) -> str:
-    """The month the live file's rows belong to.
-
-    The last row's ``t`` is the answer; when that row has no ``t``, the last row
-    **that does** is. Falling back to the file's mtime was wrong (#160 QA P2
-    round 2): a file written in January but touched today by a backup or a copy
-    would be archived as this month, putting months of rows in the wrong archive.
-    A timestamp on a row is a fact about that row; mtime is a fact about the
-    filesystem.
-
-    Only a file with **no** readable ``t`` at all falls back to mtime, and that
-    case is stated at the call site rather than guessed here.
-    """
-    found = month_of((_tail_row(live) or {}).get("t"))
-    if found:
-        return found
-    try:
-        with open(live, "r", encoding="utf-8", errors="replace") as fh:
-            for line in reversed(fh.readlines()):
-                stamp = month_of((parse_row(line) or {}).get("t"))
-                if stamp:
-                    return stamp
-    except (OSError, ValueError):
-        return ""
-    return ""
-
-
-def stamped(rec: dict) -> dict:
-    """``rec`` plus the ``t`` a ledger row carries when the caller left it out.
-
-    The engine-side writer stamps ``t`` itself; the ctx gate's rows did not, so
-    both went through this one rule rather than each deciding separately what a
-    row without a timestamp means.
-    """
-    out = dict(rec)
-    if not out.get("t"):
-        out["t"] = dt.datetime.now().isoformat(timespec="seconds")
-    return out
-
-
-def append(root, row: dict, *, split: str = "monthly") -> dict:
-    """Append one row, splitting first when it belongs to a new month.
-
-    Returns ``{path, archived_to, bad}``. ``bad`` is the number of unparsable
-    lines carried across by this split (``0`` when no split happened); the
-    caller reports it, because a split is exactly the moment a person would
-    want to know that a line they wrote is unreadable.
-
-    The whole "read the month, rename, append" sequence runs under a
-    cross-process lock (#160 QA P0-2): without it two writers that both see the
-    boundary rename twice, and on Windows the second one meets an open handle.
-
-    **Failures propagate.** A ledger write that cannot land is a fact the writer
-    must see — :class:`LedgerSplitError` for a stuck split, ``OSError`` for a
-    refused append. The callers keep their own "do not break the decision"
-    handling, but this function never pretends a lost row was written.
-    """
-    root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    live = active_path(root)
-    archived = ""
-    bad = 0
-    with ledger_lock.LedgerLock(root / ledger_lock.LOCK_NAME):
-        if split == "monthly" and live.is_file() and live.stat().st_size:
-            row_month = month_of(row.get("t")) or dt.datetime.now().strftime("%Y-%m")
-            last_month = _last_month(live)
-            if last_month and last_month != row_month:
-                archived, bad = _archive(root)
-        with open(live, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    return {"path": str(live), "archived_to": archived, "bad": bad}

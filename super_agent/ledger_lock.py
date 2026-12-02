@@ -16,10 +16,18 @@ writer is how one of them ends up unlocked.
 
 The attempt is non-blocking in a bounded spin: a holder that never releases
 surfaces as :class:`LedgerLockError` naming the file, not as a hang.
+
+**Every** way of failing to take the lock is that one type -- a lock file that
+cannot be opened (a directory in its place, a read-only volume) included (#172).
+Before that, the open path leaked a bare ``PermissionError``: ``ledger_split``
+only wrapped the lock *timeout*, so the error escaped ``issue_cli`` after the
+comment had already been posted, which is the symptom this module exists to
+prevent.
 """
 from __future__ import annotations
 
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -46,11 +54,19 @@ class LedgerLock:
         self._fh = None
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(self.path, "a+b")
-        if os.path.getsize(self.path) == 0:
-            fh.write(b"0")
-            fh.flush()
+        fh = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(self.path, "a+b")
+            if os.path.getsize(self.path) == 0:
+                fh.write(b"0")
+                fh.flush()
+        except OSError as exc:
+            if fh is not None:
+                fh.close()
+            raise LedgerLockError(
+                f"台账写锁文件打不开：{self.path}（{type(exc).__name__}: {exc}）；"
+                f"本次未写入") from None
         deadline = time.monotonic() + self.timeout
         while True:
             try:
@@ -83,8 +99,18 @@ class LedgerLock:
             else:
                 import fcntl
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
+        except OSError as exc:
+            # Releasing is bounded work on a handle this process owns; a failure
+            # here is worth a line, not an exception (#172). Raising would mask
+            # the body's outcome -- including a split that already refused and
+            # has a message the caller must see.
+            _report(f"台账写锁释放失败：{self.path}（{type(exc).__name__}: {exc}）；"
+                    f"已写入的内容不受影响")
         finally:
             fh.close()
         return False
+
+
+def _report(text: str) -> None:
+    """Say it on stderr: this module has no logger and must not acquire one."""
+    print(f"[ledger] {text}", file=sys.stderr)

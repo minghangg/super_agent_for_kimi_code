@@ -197,9 +197,11 @@ def ledger(row: dict, cfg: dict | None = None) -> None:
     file and one of the two copies rotating while the other appended would put
     rows in a segment nothing reads.
 
-    A split that carried unreadable lines says so on stderr. The caller's own
-    ``except`` still decides what a **failed** write means; this function only
-    refuses to lose the count silently.
+    A split that carried unreadable lines says so on stderr. So does a split
+    that had to terminate an unterminated last line (#172): both mean the file
+    was not written by this module alone, which is the interesting part. The
+    caller's own ``except`` still decides what a **failed** write means; this
+    function only refuses to lose the fact silently.
     """
     line = {"t": dt.datetime.now().isoformat(timespec="seconds")}
     line.update(row)
@@ -207,16 +209,21 @@ def ledger(row: dict, cfg: dict | None = None) -> None:
     split = log_rotate.limits(cfg)["ledger_split"]
     try:
         result = ledger_split.append(path.parent, line, split=split)
-    except OSError as exc:
+    except (OSError, ledger_split.LedgerSplitError) as exc:
         # Named, not bare (#160 QA 新-c, the sibling of the ``emit`` path):
         # ``issue_cli._ledger`` only catches this type, so a ``PermissionError``
         # escaping here becomes a traceback after the comment was posted.
+        # ``LedgerSplitError`` is the lock's refusal (#172) -- the same "this row
+        # did not land", so it gets the same treatment.
         raise SessionLedgerError(
             f"台账写入失败：{path}（{type(exc).__name__}: {exc}）；本次行未写入"
         ) from None
     if result["bad"]:
         print(f"[警告] 台账切分跳过 {result['bad']} 行无法解析的内容"
               f"（旧段 {result['archived_to']}）", file=sys.stderr)
+    if result["newline_added"]:
+        print(f"[警告] 旧段 {result['archived_to']} 末行缺换行，切分前已补齐，"
+              f"未与后续行拼行", file=sys.stderr)
 
 
 class _FileLock:

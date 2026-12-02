@@ -325,7 +325,11 @@ def _ledger(rec: dict, ledger_path: Path | None) -> None:
     try:
         Path(ledger_path).parent.mkdir(parents=True, exist_ok=True)
         ledger_split.append(Path(ledger_path).parent, ledger_split.stamped(rec))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, ledger_split.LedgerSplitError) as exc:
+        # The gate's decision must stand even when the trail cannot be written,
+        # so this stays a report rather than a raise. ``LedgerSplitError`` is
+        # included (#172) because the lock's refusal is the same fact as an
+        # ``OSError``: the row did not land.
         print(f"[ctx-gate] ledger 写入失败（不阻断）：{exc}", file=sys.stderr)
 
 
