@@ -59,14 +59,46 @@ def _classes_used() -> dict[str, set[str]]:
     return used
 
 
-def _styled(sheet: str) -> set[str]:
-    """Every class the sheet gives a rule to.
+def _selectors(sheet: str) -> list[str]:
+    """Every rule's selector text, in document order, at-rules excluded.
 
-    Only selector position counts: a name inside a declaration (``.chip`` in a
-    comment) is not a rule. The regex asks for a dot followed by the name and
-    then something that ends a selector token.
+    A brace-counting scan rather than one regex: a selector may sit inside
+    ``@media``/``@layer`` and a regex that ignores nesting reports the wrapper as
+    a selector, which is how a name in an at-rule prelude would look styled.
     """
-    return set(re.findall(r"\.([A-Za-z][\w-]*)(?=[\s,{:.])", sheet))
+    sheet = re.sub(r"/\*.*?\*/", "", sheet, flags=re.DOTALL)
+    out, buf, depth = [], [], 0
+    for char in sheet:
+        if char == "{":
+            head = "".join(buf).strip()
+            buf = []
+            depth += 1
+            if head.startswith("@"):
+                continue
+            out.append(head)
+        elif char == "}":
+            buf = []
+            depth = max(0, depth - 1)
+        else:
+            buf.append(char)
+    return out
+
+
+def _styled(sheet: str) -> set[str]:
+    """Classes that a rule styles **on the element itself**.
+
+    Only the *last* compound selector of each comma-separated part counts. That
+    is the difference this test exists to see: ``, .grid button { ... }`` styles a
+    button inside the grid, and reading that as "``grid`` is styled" is exactly
+    how ``/config/write`` shipped a bare form — a name appearing somewhere is not
+    the same as the name having a rule.
+    """
+    styled: set[str] = set()
+    for selector in _selectors(sheet):
+        for part in selector.split(","):
+            compound = part.strip().split()[-1] if part.strip() else ""
+            styled.update(re.findall(r"\.([A-Za-z][\w-]*)", compound))
+    return styled
 
 
 class TheClassVocabularyIsClosed(unittest.TestCase):
