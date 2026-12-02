@@ -107,6 +107,8 @@ class NoticeFixture(unittest.TestCase):
             json.dumps({"state": "ok", "ts": 0}), encoding="utf-8")
         self.beats, self.injections, self.sends = [], [], []
         self.probe_answer = (True, {"sid": "session_probe_fixture"})
+        self.steers = []
+        self.steer_answer = (True, {"prompt_id": "prompt_steered", "steered": True})
         self.send_rc = 0
         self.send_stderr = ""
         self.bus = Bus()
@@ -124,6 +126,7 @@ class NoticeFixture(unittest.TestCase):
             windowless_python=lambda: (sys.executable, ""),
             probe_session=lambda sid: self.probe_answer,
             send_transport=self._deliver_via_transport,
+            steer_transport=self._steer_via_transport,
             self_test_root=self.root / "selftest",
             fixture_sessions_path=self.fixtures / "sessions.json",
             fixture_bind_path=self.fixtures / "issue_sessions.json",
@@ -135,6 +138,10 @@ class NoticeFixture(unittest.TestCase):
         self.sends.append((sid, text))
         return subprocess.CompletedProcess([], self.send_rc, "",
                                            self.send_stderr)
+
+    def _steer_via_transport(self, sid, text):
+        self.steers.append((sid, text))
+        return self.steer_answer
 
     def notice(self, seq=10, sid="session_probe_fixture", text="【可关单】#55，QA cid 1（P0=0，无必修项）",
                kind=None, **payload):
@@ -204,6 +211,107 @@ class Positive(NoticeFixture):
         self.assertEqual(len(self.sends), 1)
         self.assertIn("超时未关", self.sends[0][1])
         self.assertEqual(self.ledger_rows()[-1]["kind"], "release_timeout")
+
+
+class BusySteersIdleSends(NoticeFixture):
+    """#190: a busy target gets the frame steered into its running turn.
+
+    Before this, ``POST /prompts`` on a busy session started nothing and the
+    frame disappeared while the outbox said ``ok:true``. Each branch below is
+    asserted on **which transport ran**, not only on the ledger state - a
+    ledger row that says ``delivered`` while nothing reached the wire is exactly
+    the defect this ticket describes.
+    """
+
+    def test_busy_target_is_steered_not_sent(self):
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        ev = self.notice(seq=300)
+        dw.handle_supervisor_notices([ev])
+        self.assertEqual(len(self.steers), 1)
+        self.assertEqual(self.sends, [], "busy 会话不该再投新 turn")
+        self.assertEqual(self.steers[0], ("session_probe_fixture",
+                                          ev["payload"]["text"]))
+        self.assertEqual(self.ledger_rows()[-1]["state"], "delivered")
+
+    def test_idle_target_is_sent_not_steered(self):
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "idle"})
+        dw.handle_supervisor_notices([self.notice(seq=301)])
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(self.steers, [])
+        self.assertEqual(self.ledger_rows()[-1]["state"], "delivered")
+
+    def test_background_activity_still_sends(self):
+        """``background`` 只是后台任务在跑，主轮空闲 ⇒ 直发（steer 会并入空轮）。"""
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "background"})
+        dw.handle_supervisor_notices([self.notice(seq=302)])
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(self.steers, [])
+
+    def test_missing_activity_falls_back_to_send(self):
+        """无 activity 也无 busy：读成「不知道」而非「忙」，照常发。"""
+        dw.handle_supervisor_notices([self.notice(seq=303)])
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(self.steers, [])
+
+    def test_legacy_busy_flag_still_steers(self):
+        """2.7 之前只有 `busy` 布尔；为真表示有 turn 在跑。"""
+        self.probe_answer = (True, {"sid": "session_probe_fixture", "busy": True})
+        dw.handle_supervisor_notices([self.notice(seq=304)])
+        self.assertEqual(len(self.steers), 1)
+        self.assertEqual(self.sends, [])
+
+    def test_a_finished_turn_during_steer_falls_back_to_send(self):
+        """探测说忙、steer 回「无 active turn」⇒ 帧没进任何轮，改走 send 不双投。"""
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        self.steer_answer = (False, {"err": "no active turn", "http": 409})
+        ev = self.notice(seq=305)
+        dw.handle_supervisor_notices([ev])
+        self.assertEqual(len(self.steers), 1)
+        self.assertEqual(self.sends, [("session_probe_fixture",
+                                       ev["payload"]["text"])])
+        self.assertEqual(self.ledger_rows()[-1]["state"], "delivered")
+
+    def test_a_queued_prompt_after_a_failed_steer_is_never_resent(self):
+        """2.5.x 退路：已提交并排队，只是并入失败 ⇒ 可能已投，禁止重发。"""
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        self.steer_answer = (False, {"prompt_id": "prompt_queued",
+                                     "err": "steer rejected"})
+        dw.handle_supervisor_notices([self.notice(seq=306)])
+        self.assertEqual(self.ledger_rows()[-1]["state"], "indeterminate")
+        self.assertEqual(self.sends, [])
+        before = len(self.steers)
+        dw._retry_pending(attempted=set())
+        self.assertEqual(len(self.steers), before, "indeterminate 不该回到重试路径")
+
+    def test_a_hard_steer_failure_is_retried_with_its_reason(self):
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+        self.steer_answer = (False, {"err": "http 500 upstream"})
+        dw.handle_supervisor_notices([self.notice(seq=307)])
+        row = self.ledger_rows()[-1]
+        self.assertEqual(row["state"], "retry_later")
+        self.assertIn("steer", row["detail"])
+        self.assertIn("http 500 upstream", row["detail"])
+
+    def test_a_steer_exception_is_retried_not_swallowed(self):
+        self.probe_answer = (True, {"sid": "session_probe_fixture",
+                                    "activity": "turn"})
+
+        def boom(sid, text):
+            self.steers.append((sid, text))
+            raise OSError("connection reset")
+
+        dw.configure(self.make_config(self.bus, steer_transport=boom))
+        dw.handle_supervisor_notices([self.notice(seq=308)])
+        row = self.ledger_rows()[-1]
+        self.assertEqual(row["state"], "retry_later")
+        self.assertIn("OSError", row["detail"])
+        self.assertEqual(self.sends, [], "steer 异常不等于可以改走 send 重投")
 
 
 class AtMostOnce(NoticeFixture):

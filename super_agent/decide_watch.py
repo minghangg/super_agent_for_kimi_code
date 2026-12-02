@@ -32,6 +32,7 @@ from pathlib import Path
 from . import autostart as autostart
 from . import ledger_split
 from . import markers
+from .decide_watch_parts import delivery_action as _action
 from . import session_health as health_mod
 from . import sessionkeys
 from . import paths as kimi_paths
@@ -79,6 +80,10 @@ class DecideWatchConfig:
     # belongs in the untracked overlay or `engine.supervisor_keys`, never here.
     supervisor_keys: tuple = ("supervisor",)
     send_transport: object | None = None
+    # #190: the other half of the delivery choice. ``None`` falls back to the
+    # package's own client (``direct.steer``), the same client ``send_transport``
+    # wraps in production; a test injects a recorder instead.
+    steer_transport: object | None = None
     # 保留的注入面（#72 P2-1）：`_load_alarm_module` 与其 `session_alarm` 导入已
     # 删除（唯一调用点是①/③级收件人降级腿）。这两个字段**不能删**——lwa 薄壳按名
     # 传 `alarm_state_file`，少一个字段即 `TypeError`。字段在、无读取点，是已知的
@@ -781,38 +786,37 @@ def _notice_last_write(**fields) -> None:
         log(f"[supervisor-notice] last.json 写盘失败：{exc}")
 
 
-def _probe_notice_target(sid: str) -> tuple[bool | None, str]:
+def _probe_notice_target(sid: str) -> tuple[bool | None, str, dict]:
     """三态探测，**查不到 ≠ 死了**：`exists is None` 一律 unknown（走 retry_later）。
 
     探针异常也只降成 unknown：一次网络抖动不该把通知判死。这层 catch 只包**单次探测**，
     不是新腿的业务 try（业务异常必须冲出 `_loop`，否则腿死了而进程心跳照旧 ok）。
+
+    第三个返回值是会话对象本身（可能是 `{}`）：#190 要用它的 `activity` 挑投递动作，
+    而再探一次既多花一次往返、又可能读到不同的时刻。
     """
     try:
         exists, detail = _probe_session(sid)
     except Exception as exc:  # noqa: BLE001
-        return None, f"probe 异常 {type(exc).__name__}: {exc}"
+        return None, f"probe 异常 {type(exc).__name__}: {exc}", {}
+    info = detail if isinstance(detail, dict) else {}
     if exists is None:
         why = detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)[:200]
-        return None, why or "无法判定目标会话"
+        return None, why or "无法判定目标会话", info
     if exists is False:
-        return False, "会话不存在（probe=False）"
-    if isinstance(detail, dict) and detail.get("archived"):
-        return False, "会话已归档（archived=True）"
-    return True, ""
+        return False, "会话不存在（probe=False）", info
+    if info.get("archived"):
+        return False, "会话已归档（archived=True）", info
+    return True, "", info
 
 
-# `tools/sess.py:72-75` 的退出码契约，**逐档照抄**——消费端只能与它对齐：
-#   0 = 已投递；1 = 上游明确拒绝（未投，可重试）；2 = 参数错（重试无意义）；
-#   3 = 不确定（**可能已投、禁止重发**）；4 = 退役清单拦下；5 = daemon 已受理但
-#   wire 未见该 promptId（**可能已投**）。
-# 3 与 5 都是「可能已经投出去了」：再发一次就可能双发，直接破坏本腿的 at-most-once。
-# 所以它们落 `indeterminate`——发过一次、不再重试、终态并出声，把不确定性交给人和
-# 心跳去发现，而不是用重发去「赌」。
-SEND_RC_DELIVERED = 0
-SEND_RC_UPSTREAM_REFUSED = 1
-SEND_RC_BAD_ARGS = 2
-SEND_RC_INDETERMINATE = (3, 5)
-SEND_RC_RETIRED = 4
+# `tools/sess.py:72-75` 的退出码契约与逐档映射现在只有一处：`decide_watch_parts.
+# delivery_action`（#190 把投递动作选择与执行放在同一个模块里）。这里不再留副本——
+# 两份常量必然漂移，而漂移的后果是「可能已投」被重发。
+#
+# 契约原文（照抄）：0 = 已投递；1 = 上游明确拒绝（未投，可重试）；2 = 参数错
+# （重试无意义）；3 = 不确定（**可能已投、禁止重发**）；4 = 退役清单拦下；
+# 5 = daemon 已受理但 wire 未见该 promptId（**可能已投**）。
 
 
 def _attempt_notice(row: dict, dry: bool) -> tuple[str, str, bool]:
@@ -830,7 +834,7 @@ def _attempt_notice(row: dict, dry: bool) -> tuple[str, str, bool]:
     text = str(row.get("text") or "")
     if not sid.strip() or not text.strip():
         return "refused_payload", "payload 缺 sid/text（事件外层 sid 恒为 file，绝不用它）", False
-    exists, why = _probe_notice_target(sid)
+    exists, why, info = _probe_notice_target(sid)
     if exists is None:
         return "retry_later", why, True          # 探测无法判定
     if exists is False:
@@ -838,27 +842,15 @@ def _attempt_notice(row: dict, dry: bool) -> tuple[str, str, bool]:
     if dry:
         log(f"[dry-run] 将投递给 {sid[:14]}…：{text[:60]}")
         return "delivered", "(dry-run 未真发)", False
-    try:
-        res = _send(sid, text)
-    except Exception as exc:  # noqa: BLE001  send 异常＝本轮没投出去，留台账下轮再试
-        return "retry_later", f"send 异常 {type(exc).__name__}: {exc}", True
-    rc, tail = _send_result(res)
-    if rc == SEND_RC_DELIVERED:
-        return "delivered", "", False
-    if rc == SEND_RC_RETIRED:
-        # sess.py 的退役清单拦截（tools/sess.py:614-623）：拒投**不是** delivered
-        return "refused_retired", "send rc=4：退役清单拦截", False
-    if rc == SEND_RC_BAD_ARGS:
-        # 参数错／正文为空：同样的入参再发一次还是错，不可重试
-        return "refused_payload", f"send rc=2：参数错，不可重试 {tail[:160]}", False
-    if rc in SEND_RC_INDETERMINATE:
-        # **禁止重发**：可能已投。终态 indeterminate，交给人／心跳发现。
-        return "indeterminate", (f"send rc={rc}：可能已投、按 sess.py 契约禁止重发 "
-                                 f"{tail[:160]}"), False
-    if rc == SEND_RC_UPSTREAM_REFUSED:
-        return "retry_later", f"send rc=1：上游明确拒绝，可重试 {tail[:160]}", False
-    # 契约外的码：不认识就不敢当「已投」也不敢当「没投」——同样按不确定处理
-    return "indeterminate", f"send rc={rc}（契约外）：按不确定处理 {tail[:160]}", False
+    # #190：投递动作二选一（busy ⇒ 并进当前 turn，idle ⇒ 照常发）。判据取自
+    # **同一次探测**的会话对象，不重探；两条通道都用包内客户端，未注入 steer
+    # 时回落 `direct.steer`，与 `send_transport` 包着的 `direct.send` 同源。
+    steer = _cfg().steer_transport
+    if steer is None:
+        from . import direct
+
+        steer = direct.steer
+    return _action.deliver(sid, text, info, send=_send, steer=steer, log=log)
 
 
 def _inject_notice_failure(row: dict, port: int, detail: str) -> None:
