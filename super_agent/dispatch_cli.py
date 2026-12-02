@@ -46,49 +46,15 @@ from . import charters, dispatch_catalog, dispatch_profile, session_root, warmup
 DEFAULT_PORTS = (58627, 58628)
 TOKEN_ENV = "KIMI_CODE_SERVER_TOKEN"
 CONFIG_ENV = "KIMI_CODE_CONFIG_FILE"
-# 章程/手册根由 agent_config 的 charter.root 提供（#98）。本文件不拼检出路径；
-# `_charter_root()` 是唯一读者，未配置时返回空串（`charter_for()` 据此返回 ""）。
 # Which model names the session when --name is omitted. This is a housekeeping
 # choice, not the work model, so it stays cheap and fixed. Set the env var to ""
 # to fall back to the deterministic slug.
 DEFAULT_NAMING_MODEL = os.environ.get("KIMI_CODE_NAMING_MODEL", "DeepSeek-new/deepseek-flash")
 
-# Warm-up ping for a freshly created session. Its job is to complete one trivial
-# turn so the session is "activated" before the real task is submitted. The
-# wording must stay inert: an open-ended phrase (e.g. "/warmup") is treated as a
-# real instruction and can make the agent read AGENTS.md and run project sync
-# work for ~50s, polluting the session. This phrasing answers in ~1s with no
-# tool calls. See README "激活".
-WARMUP_PROMPT = (
-    "Reply with exactly: ping. Do not call any tools. "
-    "Do not read files. Do not run commands."
-)
-
-
 # 会话三契约（用户 2026-11-10）：新建会话的第一条消息改为「先读契约文件」，
 # 内容＝思考用英文（ASD-STE100）／输出精准（≤30字一句）／写码前七级检查。
-#
-# **本包自带一份**（`rules/charters/session_contract.md`），所以 safkc 不依赖
-# 任何外部仓就能建会话——换机后只要配置对，装好本包即可工作。部署若要换一版
-# 契约，配 `charter.contract_file` 指过去；未配置时用自带的。
-#
-# 路径规则只在 `charters.CONTRACT_REL` 一处：本文件此前的副本与本模块改读的那
-# 一份是两条真源，改一处另一处就静默失配。
-
-
-def _charter_root() -> str:
-    """章程/手册根：`agent_config` 的 `charter.root`（未配置＝空串）。"""
-    return agentcfg.charter_root()
-
-
-def contract_file() -> str:
-    """The session contract a fresh session must read.
-
-    Delegates to :func:`charters.contract_file`, which owns the rule: the layer
-    list is built in that module, and a second copy of "explicit key, else the
-    shipped file" is how the contract silently dropped out of that list (#191).
-    """
-    return charters.contract_file()
+# 契约文件、章程层与 warmup 文案各自只有一个真源：`charters.contract_file`、
+# `charters.charter_layers`、`warmup_text`。本文件的副本已删（#191 QA P1-1／P0）。
 
 
 # 会话名前缀 → 章程文件名。**内置表在 `agent_config.DEFAULT_CHARTER_MAP`**
@@ -119,39 +85,6 @@ def charter_map() -> tuple:
     return _PROJECT_PREFIXES + _EXTRA_CHARTER_MAP + agentcfg.charter_map()
 
 
-def charter_for(name: str) -> str:
-    """Baseline charter for a session name; ``""`` when the map has no hit.
-
-    Kept for callers that only need the general charter. New code should use
-    :func:`charter_files`, which also returns the deployment's supplement and
-    raises when the baseline is missing.
-
-    **This function still returns "" rather than raising.** That is deliberate
-    for one caller: ``--fetch`` and other read-only paths must not fail because
-    a session name was unusual. Session creation goes through
-    :func:`charter_files` instead, where a missing baseline is fatal (ISS-95).
-    """
-    leaf = charters.leaf_for(name)
-    if not leaf:
-        return ""
-    path = charters.baseline_root() / leaf
-    return str(path) if path.is_file() else ""
-
-
-def charter_files(name: str) -> tuple[str, str]:
-    """``(baseline, workbench layer)`` for a session that is about to be created.
-
-    A slice of :func:`charters.charter_layers`, not a second resolution: the two
-    names and the two-element shape stay because two call sites unpack them, and
-    a second path rule is how one of them starts reading a different file.
-
-    Raises :class:`charters.CharterMissing` when the baseline is absent. The
-    caller must turn that into a refusal, not a session with no charter.
-    """
-    layers = charters.charter_layers(name)
-    return layers[1], layers[2]
-
-
 def warmup_prompt(charter: str = "", name: str = "",
                   supplement: str = "", files: list[str] | None = None) -> str:
     """First message of a freshly created session: read contract (+ charters).
@@ -174,7 +107,7 @@ def warmup_prompt(charter: str = "", name: str = "",
     while there is still exactly one spelling of the sentences (#191).
     """
     if files is None:
-        files = [contract_file(), charter, supplement]
+        files = [charters.contract_file(), charter, supplement]
     try:
         text = warmup_text.read_message(files, name)
     except OSError:

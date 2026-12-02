@@ -19,7 +19,7 @@ the workbench layer, whether or not the workbench configured one.
 Why this module exists (ISS-95)
 -------------------------------
 Before this, the charter a fresh session read was a single file path handed to
-``dispatch_cli.charter_for()``. Two things were wrong with that:
+``dispatch_cli.charter_for()`` before it moved here. Two things were wrong with that:
 
 * the path came from the workbench, so a public checkout had no charter at all
   and the failure was a silent empty string;
@@ -268,14 +268,31 @@ def leaf_for(name: str) -> str:
     return ""
 
 
+def charter_for(name: str) -> str:
+    """Baseline charter path for a session name; ``""`` when it does not resolve.
+
+    The read-only answer, for callers that must not fail: ``--fetch`` and other
+    inspection paths name a session they do not own, and a refusal there would
+    turn "unusual name" into "tool broken". Session creation must not use this --
+    it goes through :func:`charter_layers`, where a missing baseline raises
+    :class:`CharterMissing` because a session without its charter is the
+    2026-11-16 failure (ISS-95).
+    """
+    leaf = leaf_for(name)
+    if not leaf:
+        return ""
+    path = baseline_root() / leaf
+    return str(path) if path.is_file() else ""
+
+
 def charter_files(name: str) -> tuple[str, str]:
     """``(baseline, supplement)`` for a session name.
 
-    A slice of :func:`charter_layers`, not a second resolution: ``charter_files``
-    is unpacked by two call sites, so its shape stays; what it must not do is
-    answer from its own copy of the layer rule. ``baseline`` is always a real
-    file; the second element is ``""`` when the deployment configured no root or
-    has no file for this role.
+    A slice of :func:`charter_layers`, kept because read-only callers --
+    :func:`describe` among them -- want the two paths and nothing else. It must
+    not answer from its own copy of the layer rule: ``baseline`` is always a real
+    file, and the second element is ``""`` when the deployment configured no root
+    or has no file for this role.
 
     Raises :class:`CharterMissing` when the name maps to no charter, when the
     mapped file does not exist, or when the baseline root itself is missing.

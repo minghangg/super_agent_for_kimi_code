@@ -107,7 +107,7 @@ class Baseline(unittest.TestCase):
 
     def test_charter_for_still_returns_empty_for_unknown_names(self):
         # The read-only callers (--fetch and friends) must not start raising.
-        self.assertEqual(dispatch_cli.charter_for("unknown-role-x"), "")
+        self.assertEqual(charters.charter_for("unknown-role-x"), "")
 
 
 class MissingBaseline(unittest.TestCase):
@@ -273,7 +273,7 @@ class NoPrivateNames(unittest.TestCase):
     def test_the_contract_ships_with_the_package(self):
         # A public package that needs the workbench's contract is not usable on
         # another machine -- the whole point of the split (ISS-95).
-        path = dispatch_cli.contract_file()
+        path = charters.contract_file()
         self.assertTrue(path, "the shipped contract must resolve")
         self.assertTrue(Path(path).is_file(), path)
         self.assertNotIn(WORKBENCH_NAME, path.replace("\\", "/"),

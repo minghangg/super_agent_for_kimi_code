@@ -33,7 +33,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from super_agent import agent_config, charters, dispatch_cli
+from super_agent import agent_config, charters, dispatch_cli, warmup_text
 
 #: One representative name per role, and how many layers it may read.
 ROLE_CASES = (
@@ -95,6 +95,22 @@ class _LayeredTree(unittest.TestCase):
 
 class LayerCount(_LayeredTree):
     """Requirement 1: six role classes, 3 or 4 layers, decided by role."""
+
+    def test_the_two_role_tables_cover_every_charter(self):
+        """The reverse table is a checkable claim, not documentation.
+
+        ``REPO_BOUND`` exists to say "these roles do not read a project layer".
+        Leaving it unread would let a new role charter ship with no decision
+        about which set it belongs to, and the depth test below would pass by
+        never asking (#191 QA P1-3).
+        """
+        shipped = {leaf for _name, leaf, _n in ROLE_CASES}
+        decided = {f"{role}.md" for role in
+                   charters.PROJECT_BOUND + charters.REPO_BOUND}
+        self.assertEqual(shipped - decided, set(),
+                         "every shipped role charter must be in one table")
+        self.assertEqual(set(charters.PROJECT_BOUND) & set(charters.REPO_BOUND),
+                         set(), "a role cannot read both depths")
 
     def test_every_role_reads_its_own_depth(self):
         with mock.patch.object(agent_config, "get", side_effect=self._get), \
@@ -316,7 +332,7 @@ class WarmupFiles(_LayeredTree):
 
     def test_no_files_falls_back_to_the_ping(self):
         text = dispatch_cli.warmup_prompt(files=["", "", "", ""])
-        self.assertEqual(text, dispatch_cli.WARMUP_PROMPT)
+        self.assertEqual(text, warmup_text.WARMUP_PROMPT)
 
 
 if __name__ == "__main__":
