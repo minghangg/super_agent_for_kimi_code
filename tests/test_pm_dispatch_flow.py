@@ -19,8 +19,11 @@ send are patched at the boundary the tool itself calls.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
+import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -31,7 +34,6 @@ from iss185_support import advancing_steps
 
 from super_agent import flow as flow_mod
 from super_agent import pm_dispatch_flow as dispatch_flow
-from super_agent import pm_dispatch_names as names
 from super_agent import pm_dispatch_ops as ops
 from super_agent import pm_dispatch_state as state
 from super_agent import pm_dispatch_walk as walk
@@ -333,8 +335,7 @@ class PostCommentAndResume(unittest.TestCase):
             sent["body"] = body + chr(10) + marker
             return ""
 
-        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd, "_allowlist"),              mock.patch.object(pd.names, "github_project_name",
-                               return_value=("demo-full", "")),              mock.patch.object(pd.ops, "post_comment", side_effect=fake_comment),              mock.patch.object(pd.ops, "send_frame", side_effect=fake_frame),              mock.patch.object(pd.ops, "send_frame_with_marker",
+        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd.ops, "post_comment", side_effect=fake_comment),              mock.patch.object(pd.ops, "send_frame", side_effect=fake_frame),              mock.patch.object(pd.ops, "send_frame_with_marker",
                                side_effect=fake_frame_marked):
             with redirect_stdout(io.StringIO()):
                 rc = pd.main(argv)
@@ -484,71 +485,14 @@ class DryRunTouchesNothing(unittest.TestCase):
         self.assertEqual(state.load(path)["step"], "dispatched")
 
 
-class ProjectNameMapping(unittest.TestCase):
-    """Two name spaces joined by the ``repo`` they share, never by a name in code."""
+class CommentPassesTheKeyThrough(unittest.TestCase):
+    """``--post-comment`` hands ``issue_cli`` the key it holds, unchanged.
 
-    def _table(self, repo):
-        table = mock.Mock()
-        table.data = {"projects": {"short-key": {"repo": repo}}}
-        table.project.return_value = {"repo": repo}
-        return table
-
-    def test_the_full_name_is_the_table_key_whose_repo_matches(self):
-        table = self._table("owner/repo")
-        projects = {"github-name": "owner/repo", "other": "owner/other"}
-        with mock.patch.object(names.agent_config, "projects",
-                               return_value=projects):
-            name, problem = names.github_project_name(table, "short-key")
-        self.assertEqual((name, problem), ("github-name", ""))
-
-    def test_the_match_is_case_insensitive_on_the_repo(self):
-        table = self._table("Owner/Repo")
-        with mock.patch.object(names.agent_config, "projects",
-                               return_value={"github-name": "owner/repo"}):
-            self.assertEqual(names.github_project_name(table, "short-key")[0],
-                             "github-name")
-
-    def test_two_keys_sharing_one_repo_are_refused_rather_than_guessed(self):
-        table = self._table("owner/repo")
-        with mock.patch.object(names.agent_config, "projects",
-                               return_value={"a": "owner/repo", "b": "owner/repo"}):
-            name, problem = names.github_project_name(table, "short-key")
-        self.assertEqual(name, "")
-        self.assertIn("多个键", problem)
-        self.assertIn("a/b", problem)
-
-    def test_an_unmapped_repo_names_the_repo_and_the_key(self):
-        table = self._table("owner/repo")
-        with mock.patch.object(names.agent_config, "projects",
-                               return_value={"other": "owner/other"}):
-            name, problem = names.github_project_name(table, "short-key")
-        self.assertEqual(name, "")
-        self.assertIn("owner/repo", problem)
-        self.assertIn("short-key", problem)
-
-    def test_an_allowlist_entry_without_repo_is_refused(self):
-        table = mock.Mock()
-        table.project.return_value = {}
-        name, problem = names.github_project_name(table, "short-key")
-        self.assertEqual(name, "")
-        self.assertIn("repo", problem)
-
-    def test_an_unreadable_table_is_not_reported_as_no_such_project(self):
-        table = self._table("owner/repo")
-        with mock.patch.object(names.agent_config, "projects", return_value={}),              mock.patch.object(names.agent_config, "projects_file",
-                               return_value=""):
-            name, problem = names.github_project_name(table, "short-key")
-        self.assertEqual(name, "")
-        self.assertIn("项目表", problem)
-
-
-class CommentUsesTheFullName(unittest.TestCase):
-    """``--post-comment`` must hand ``issue_cli`` the GitHub table's name.
-
-    SR 7339285191: the allowlist key went straight to ``issue_cli
-    --project``, which resolves against ``gh_projects.json`` only, so every real
-    ``--post-comment`` failed with rc=3 and the "one command, both actions" rule
-    in ``pm.md`` §3 was not executable.
+    SR 7343143690 chose the second fix: resolution lives in ``issue_cli._repo``
+    (either table's key -> owner/repo), so ``pm_dispatch`` must **not** keep a
+    second reader of the project tables. r4 did, and its copy could not see the
+    checkout's default table at all -- the real ``--post-comment`` stayed refused
+    while every mocked test passed.
     """
 
     def setUp(self):
@@ -560,10 +504,14 @@ class CommentUsesTheFullName(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_the_comment_command_carries_the_full_project_name(self):
+    def _record(self):
         rec = state.new_record("short-key", 185, "worker")
         rec.update(step="bound", session=SID, session_key="wk-demo-185-1",
                    flow="standard", history=["created", "checked", "bound"])
+        return rec
+
+    def test_the_allowlist_key_reaches_issue_cli_verbatim(self):
+        rec = self._record()
         path = state.state_path(self.root, "short-key", 185, "worker")
         state.save(path, rec)
         seen = {}
@@ -574,29 +522,100 @@ class CommentUsesTheFullName(unittest.TestCase):
 
         argv = ["dispatch", "--project", "short-key", "--issue", "185",
                 "--role", "worker", "--body-file", str(self.body), "--post-comment"]
-        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd, "_allowlist"),              mock.patch.object(pd.names, "github_project_name",
-                               return_value=("demo-github-name", "")),              mock.patch.object(pd.ops, "_run", side_effect=fake_run),              mock.patch.object(pd.ops, "send_frame", return_value="ok"):
+        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd.ops, "_run", side_effect=fake_run),              mock.patch.object(pd.ops, "send_frame", return_value="ok"):
             with redirect_stdout(io.StringIO()):
                 rc = pd.main(argv)
         self.assertEqual(rc, pd.EXIT_OK)
         cmd = seen["cmd"]
-        self.assertEqual(cmd[cmd.index("--project") + 1], "demo-github-name")
+        self.assertEqual(cmd[cmd.index("--project") + 1], "short-key")
 
-    def test_an_unmappable_project_is_refused_naming_both_sides(self):
+    def test_a_real_issue_cli_resolves_the_allowlist_key(self):
+        """No mock on the resolution layer: the two real tables, via env vars."""
+        from super_agent import issue_cli
+        projects = self.root / "gh_projects.json"
+        projects.write_text(json.dumps({"projects": {
+            "demo-github-name": "owner/demo"}}), encoding="utf-8")
+        allow = self.root / "allowlist.json"
+        allow.write_text(json.dumps({"schema_version": 1, "projects": {
+            "short-key": {"repo": "owner/demo", "cwd": ".",
+                          "issues": [185], "actions": ["collect"],
+                          "roles": ["worker", "qa"]}}}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"SAFKC_PROJECTS_FILE": str(projects),
+                                          "SAFKC_ALLOWLIST": str(allow)}):
+            table = issue_cli._load_projects(None)
+            self.assertEqual(
+                issue_cli._repo("short-key", table,
+                                allowlist=str(allow)),
+                "owner/demo")
+
+    def test_an_unknown_key_still_names_what_was_tried(self):
+        from super_agent import issue_cli
+        projects = self.root / "gh_projects.json"
+        projects.write_text(json.dumps({"projects": {
+            "demo-github-name": "owner/demo"}}), encoding="utf-8")
+        allow = self.root / "allowlist.json"
+        allow.write_text(json.dumps({"schema_version": 1, "projects": {}}),
+                         encoding="utf-8")
+        with mock.patch.dict(os.environ, {"SAFKC_PROJECTS_FILE": str(projects),
+                                          "SAFKC_ALLOWLIST": str(allow)}):
+            table = issue_cli._load_projects(None)
+            with self.assertRaises(issue_cli.Denied) as ctx:
+                issue_cli._repo("nope", table, allowlist=str(allow))
+        message = str(ctx.exception)
+        self.assertIn("allowlist", message)
+        self.assertIn("nope", message)
+        self.assertIn("demo-github-name", message)
+
+
+class DispatchForwardsTheTables(unittest.TestCase):
+    """``dispatch`` must be able to name the same tables ``start`` did.
+
+    QA 7340159831 P0-1: only ``start`` had ``--projects-file``, so the flag was
+    gone by the time the comment was posted -- and a comment resolved against a
+    different table than the dispatch is two answers to one question.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.body = Path(self.tmp.name) / "body.md"
+        self.body.write_text("处理 #185。", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_the_dispatch_parser_accepts_both_tables_and_the_env_file(self):
+        args = pd.build_parser().parse_args(
+            ["dispatch", "--project", "short-key", "--issue", "185",
+             "--role", "worker", "--body-file", "b.md", "--post-comment",
+             "--projects-file", "P.json", "--allowlist", "A.json",
+             "--env-file", "E.env"])
+        self.assertEqual((args.projects_file, args.allowlist, args.env_file),
+                         ("P.json", "A.json", "E.env"))
+
+    def test_the_named_tables_reach_the_comment_command(self):
         rec = state.new_record("short-key", 185, "worker")
         rec.update(step="bound", session=SID, session_key="wk-demo-185-1",
                    flow="standard", history=["created", "checked", "bound"])
         path = state.state_path(self.root, "short-key", 185, "worker")
         state.save(path, rec)
+        seen = {}
+
+        def fake_run(cmd, timeout):
+            seen["cmd"] = cmd
+            return mock.Mock(returncode=0, stdout="ok", stderr="")
+
         argv = ["dispatch", "--project", "short-key", "--issue", "185",
-                "--role", "worker", "--body-file", str(self.body), "--post-comment"]
-        problem = "repo=owner/other 对不上，键 'short-key' 无法映射"
-        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd, "_allowlist"),              mock.patch.object(pd.names, "github_project_name",
-                               return_value=("", problem)):
-            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                rc = pd.main(argv)
-        self.assertEqual(rc, pd.EXIT_REFUSED)
-        self.assertEqual(state.load(path)["step"], "bound")
+                "--role", "worker", "--body-file", str(self.body),
+                "--post-comment", "--projects-file", "P.json",
+                "--allowlist", "A.json", "--env-file", "E.env"]
+        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_load_record", return_value=(rec, path)),              mock.patch.object(pd.ops, "_run", side_effect=fake_run),              mock.patch.object(pd.ops, "send_frame", return_value="ok"):
+            with redirect_stdout(io.StringIO()):
+                pd.main(argv)
+        cmd = seen["cmd"]
+        self.assertEqual(cmd[cmd.index("--projects-file") + 1], "P.json")
+        self.assertEqual(cmd[cmd.index("--allowlist") + 1], "A.json")
+        self.assertEqual(cmd[cmd.index("--env-file") + 1], "E.env")
 
 
 class StateBackCompat(unittest.TestCase):
@@ -627,21 +646,39 @@ class AutoWalksTheWholeChain(unittest.TestCase):
         self.args = pd.build_parser().parse_args(
             ["start", "--project", "demo", "--issue", "185", "--role", "worker",
              "--auto", "--assignment", "asg_185_worker_1",
-             "--session", SID, "--activated",
-             "--body-file", str(self.body)])
+             "--session", SID, "--activated", "--body-file", str(self.body)])
 
     def tearDown(self):
         self.tmp.cleanup()
 
+    def _patches(self, chosen):
+        return [
+            mock.patch.object(pd, "_runtime_root", return_value=self.root),
+            mock.patch.object(pd, "_allowlist"),
+            mock.patch.object(pd.probe, "project_names", return_value=["demo"]),
+            mock.patch.object(pd.probe, "entry_of",
+                              return_value={"repo": "owner/repo", "cwd": "/x"}),
+            mock.patch.object(pd.probe, "cwd_note", return_value="/x"),
+            mock.patch.object(pd.probe, "bound_sessions", return_value={}),
+            mock.patch.object(pd.probe, "describe_previous", return_value="none"),
+            mock.patch.object(pd, "_cfg", return_value={}),
+            mock.patch.object(pd.session_ledger, "bind_session"),
+            mock.patch.object(walk.flow, "decide", return_value=(chosen, "note")),
+            mock.patch.object(walk.flow, "fetch_packet", return_value=PACKET),
+            mock.patch.object(walk.flow, "start_route",
+                              return_value={"action": "dispatch",
+                                            "target_role": "worker",
+                                            "stage": "implement",
+                                            "session": "new",
+                                            "task": "short order"}),
+            mock.patch.object(pd.ops, "send_frame", return_value=""),
+            mock.patch.object(pd.ops, "send_frame_with_marker", return_value=""),
+        ]
+
     def _start(self, chosen):
-        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_allowlist"),              mock.patch.object(pd.probe, "project_names", return_value=["demo"]),              mock.patch.object(pd.probe, "entry_of",
-                               return_value={"repo": "owner/repo", "cwd": "/x"}),              mock.patch.object(pd.probe, "cwd_note", return_value="/x"),              mock.patch.object(pd.probe, "bound_sessions", return_value={}),              mock.patch.object(pd.probe, "describe_previous",
-                               return_value="此前未绑定"),              mock.patch.object(pd.session_ledger, "bind_session"),              mock.patch.object(pd, "_cfg", return_value={}),              mock.patch.object(walk.flow, "decide", return_value=(chosen, "note")),              mock.patch.object(walk.flow, "fetch_packet", return_value=PACKET),              mock.patch.object(walk.flow, "start_route",
-                               return_value={"action": "dispatch",
-                                             "target_role": "worker",
-                                             "stage": "implement",
-                                             "session": "new",
-                                             "task": "short order"}),              mock.patch.object(pd.ops, "send_frame", return_value=""),              mock.patch.object(pd.ops, "send_frame_with_marker", return_value=""):
+        with contextlib.ExitStack() as stack:
+            for patch in self._patches(chosen):
+                stack.enter_context(patch)
             with redirect_stdout(io.StringIO()):
                 pd.cmd_start(self.args)
         return state.load(state.state_path(self.root, "demo", 185, "worker"))
@@ -649,7 +686,8 @@ class AutoWalksTheWholeChain(unittest.TestCase):
     def test_a_standard_issue_reaches_dispatched_in_one_command(self):
         rec = self._start(flow_mod.STANDARD)
         self.assertEqual(rec["step"], "dispatched")
-        self.assertEqual(rec["history"], ["created", "checked", "bound", "dispatched"])
+        self.assertEqual(rec["history"],
+                         ["created", "checked", "bound", "dispatched"])
 
     def test_an_at_issue_reaches_dispatched_and_keeps_the_revision(self):
         rec = self._start(flow_mod.AT)
@@ -660,17 +698,26 @@ class AutoWalksTheWholeChain(unittest.TestCase):
         args = pd.build_parser().parse_args(
             ["start", "--project", "demo", "--issue", "185", "--role", "worker",
              "--auto", "--create"])
-        with mock.patch.object(pd, "_runtime_root", return_value=self.root),              mock.patch.object(pd, "_allowlist"),              mock.patch.object(pd.probe, "project_names", return_value=["demo"]),              mock.patch.object(pd.probe, "entry_of",
-                               return_value={"repo": "owner/repo", "cwd": "/x"}),              mock.patch.object(pd.probe, "cwd_note", return_value="/x"),              mock.patch.object(pd.probe, "bound_sessions", return_value={}),              mock.patch.object(pd, "_cfg", return_value={}),              mock.patch.object(walk.flow, "decide",
-                               return_value=(flow_mod.STANDARD, "n")),              mock.patch.object(pd.session_ops, "session_cwd",
-                               return_value=str(self.root)),              mock.patch.object(pd.ops, "create_session",
-                               side_effect=ops.OpFailed("没有看到 activated")):
+        patches = self._patches(flow_mod.STANDARD)
+        patches = [p for p in patches
+                   if not getattr(p.attribute, "__name__", "") == "bind_session"]
+        patches = [p for p in patches
+                   if p.attribute != "bind_session"]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(mock.patch.object(
+                pd.session_ops, "session_cwd", return_value=str(self.root)))
+            stack.enter_context(mock.patch.object(
+                pd.ops, "create_session",
+                side_effect=ops.OpFailed("没有看到 activated")))
             with redirect_stdout(io.StringIO()):
                 with self.assertRaises(pd.Refused) as ctx:
                     pd.cmd_start(args)
         self.assertIn("activated", str(ctx.exception))
         rec = state.load(state.state_path(self.root, "demo", 185, "worker"))
         self.assertEqual(rec["step"], "checked")
+
 
 
 if __name__ == "__main__":

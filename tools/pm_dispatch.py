@@ -53,7 +53,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from super_agent import agent_config, pm_dispatch_cli, session_ledger
-from super_agent import pm_dispatch_names as names
 from super_agent import pm_dispatch_ops as ops
 from super_agent import pm_dispatch_probe as probe
 from super_agent import pm_dispatch_session as session_ops
@@ -297,17 +296,16 @@ def _run_comment(record: dict, args, body: str, marker: str = "") -> None:
     key = record.get("session_key") or ""
     if not key:
         raise Refused("记录里没有会话键名，无法发评论：先 back 到 checked 再 bind")
-    # ``issue_cli`` resolves --project against the GitHub table, not the
-    # allowlist (SR 7339285191): the record holds the allowlist key, so it has
-    # to be joined back to the full name through the repo the two tables share.
+    # The project value goes through **unchanged**: ``issue_cli`` accepts either
+    # table's key and resolves it itself (SR 7343143690). Keeping the mapping in
+    # one place is what stops the two readers from disagreeing again.
     try:
-        full_name, problem = names.github_project_name(
-            _allowlist(args.allowlist), record["project"])
-        if problem:
-            raise Refused(problem)
         ops.post_comment(record["project"], record["issue"],
                          walk.with_marker(body, marker), key,
-                         full_name=full_name, dry_run=args.dry_run)
+                         projects_file=getattr(args, "projects_file", "") or "",
+                         allowlist=getattr(args, "allowlist", "") or "",
+                         env_file=getattr(args, "env_file", "") or "",
+                         dry_run=args.dry_run)
     except ops.OpFailed as exc:
         raise Refused(str(exc)) from None
 

@@ -24,7 +24,6 @@ binding exists, and two workers on one position is a worse failure than waiting.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from super_agent import agent_config, issue_prefix, issuekey
@@ -65,22 +64,18 @@ def github_only_projects(known: list) -> tuple[list, str]:
     nothing extra, which is exactly the "cannot tell absent from broken" shape
     ``fail_loud.md`` §2.3 forbids. The caller decides how loud to be; it is told.
     """
-    table = agent_config.projects()
-    if not table:
-        raw = agent_config.projects_file()
-        if not raw:
-            return [], ""
-        path = Path(raw)
-        if not path.is_file():
-            return [], f"GitHub 项目表不存在：{path}"
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            return [], f"GitHub 项目表读不出：{path}（{type(exc).__name__}: {exc}）"
-        projects = data.get("projects") if isinstance(data, dict) else None
-        if not isinstance(projects, dict):
-            return [], f"GitHub 项目表格式不对：{path} 需要 {{\"projects\": {{...}}}}"
-        table = {str(k).lower(): str(v) for k, v in projects.items()}
+    # One reader of the project tables (#185 r5, QA 7340159831 P2-1): the CLI's
+    # own resolver, which knows the **full** fallback chain -- inline -> declared
+    # file -> ``$SAFKC_PROJECTS_FILE`` -> ``<checkout>/config/gh_projects.json``.
+    # The local copy used to stop after the declared file, so on a real
+    # deployment it answered "no extra projects" for a table that was right
+    # there -- exactly the absent/broken confusion this function's docstring
+    # promises not to make.
+    from super_agent import issue_cli
+    try:
+        table = issue_cli._load_projects(None)
+    except Exception as exc:      # noqa: BLE001  its refusal is this function's answer
+        return [], f"GitHub 项目表读不出：{type(exc).__name__}: {exc}"
     seen = {str(name) for name in known}
     return sorted(str(name) for name in table if str(name) not in seen), ""
 

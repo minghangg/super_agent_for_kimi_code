@@ -190,13 +190,61 @@ def _load_projects(arg: str | None = None) -> dict:
     return {str(k).lower(): str(v) for k, v in projects.items() if str(v).strip()}
 
 
-def _repo(project: str, projects: dict) -> str:
+def _repo(project: str, projects: dict, *, allowlist=None) -> str:
+    """``owner/repo`` for a project name, accepting **either** table's key.
+
+    A deployment has two names for one project: ``gh_projects.json`` keys the
+    name this CLI resolves, and ``allowlist.json`` keys the deployment's own
+    short name. A caller that only knows the second one (``pm_dispatch`` holds
+    an allowlist key in its record) used to be refused with ``未知项目``
+    (SR 7343143690) -- so the resolution lives here, once, instead of every
+    caller keeping a copy of the table walk.
+
+    Order: the name itself (the normal path), then the allowlist key looked up
+    by **repo** -- the fact both tables share. Two hops, no name in code.
+
+    A miss lists what was tried: the key, the allowlist file, and the table's
+    known keys. "Cannot map" and "no such project" are different answers and the
+    reader has to be able to tell which one happened.
+    """
     key = (project or "").strip().lower()
     if not projects:
         raise Denied("项目表为空：所有 --project 都会被拒")
-    if key not in projects:
-        raise Denied(f"未知项目 {project!r}（可选：{'/'.join(sorted(projects))}）")
-    return projects[key]
+    if key in projects:
+        return projects[key]
+    via_alias, tried = _repo_from_allowlist(key, projects, allowlist)
+    if via_alias:
+        return via_alias
+    raise Denied(f"未知项目 {project!r}（{tried}；项目表可选："
+                 f"{'/'.join(sorted(projects))}）")
+
+
+def _repo_from_allowlist(key: str, projects: dict, allowlist) -> tuple[str, str]:
+    """``(repo, tried)`` -- the second hop: allowlist key -> repo -> table entry.
+
+    ``allowlist`` is whatever the caller has: a resolved :class:`Path` from
+    ``_Ctx``, a raw argument, or ``None``. ``_allowlist_path`` already applies
+    the declared default, so this does not repeat the resolution chain.
+    """
+    path = _allowlist_path(None if allowlist is None else str(allowlist))
+    tried = f"allowlist 也没有这个键：{path}"
+    if not path.is_file():
+        return "", f"allowlist 不存在：{path}"
+    try:
+        tree = allowlist_mod.load(path)
+    except Exception as exc:      # noqa: BLE001  a bad table is one refusal
+        return "", f"allowlist 读不出（{type(exc).__name__}: {exc}）"
+    entries = (tree.data or {}).get("projects") or {}
+    entry = entries.get(key) or {}
+    repo = str(entry.get("repo") or "").strip().lower()
+    if not repo:
+        known = "/".join(sorted(entries))
+        return "", f"allowlist 里没有键 {key!r}（现有键：{known}）：{path}"
+    wanted = repo
+    for name, value in projects.items():
+        if str(value).strip().lower() == wanted:
+            return str(value), tried
+    return "", f"allowlist 键 {key!r} 指向 repo={wanted}，项目表里没有这一项"
 
 
 def _token(env_file: str | None = None) -> str:
@@ -393,7 +441,7 @@ def cmd_verify(args, ctx) -> int:
 def cmd_create(args, ctx) -> int:
     role = _role(args.role, ctx.roles)
     _check("create", role, ctx.roles)
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     body = (Path(args.body_file).read_text(encoding="utf-8")
             if args.body_file else (args.body or ""))
     pfx = _prefix(role, args.worker_name, ctx.roles)
@@ -425,7 +473,7 @@ def cmd_create(args, ctx) -> int:
 def cmd_comment(args, ctx) -> int:
     role = _role(args.role, ctx.roles)
     _check("comment", role, ctx.roles)
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     body = (Path(args.body_file).read_text(encoding="utf-8")
             if args.body_file else (args.body or ""))
     if not body.strip():
@@ -502,7 +550,7 @@ def cmd_edit(args, ctx) -> int:
     """
     role = _role(args.role, ctx.roles)
     _check("edit", role, ctx.roles)
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     new_body = None
     if args.body_file:
         new_body = Path(args.body_file).read_text(encoding="utf-8")
@@ -558,7 +606,7 @@ def cmd_edit(args, ctx) -> int:
 def cmd_label(args, ctx) -> int:
     role = _role(args.role, ctx.roles)
     _check("label", role, ctx.roles)
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     created: list[str] = []
     existed: list[str] = []
     if args.add:
@@ -642,7 +690,7 @@ def cmd_flow(args, ctx) -> int:
 def cmd_close(args, ctx) -> int:
     role = _role(args.role, ctx.roles)
     _check("close", role, ctx.roles)
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     if not _has_qa_comment(repo, args.issue, **ctx.call):
         if not args.retro:
             raise Denied(f"#{args.issue} 没有 [QA] 开头的结论评论，按政策不许关单"
@@ -734,7 +782,7 @@ def cmd_open(args, ctx) -> int:
     """
     role = _role(args.role, ctx.roles)
     _check("open", role, ctx.roles)
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     _call("DELETE", f"/repos/{repo}/issues/{args.issue}/labels/"
                     f"{urllib.parse.quote(HOLD_LABEL, safe='')}",
           dry_run=args.dry_run, **ctx.call)
@@ -754,7 +802,7 @@ def cmd_hold(args, ctx) -> int:
     """Add the hold label back: the issue is suspended, not closed."""
     role = _role(args.role, ctx.roles)
     _check("hold", role, ctx.roles)
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     _call("POST", f"/repos/{repo}/issues/{args.issue}/labels",
           {"labels": [HOLD_LABEL]}, dry_run=args.dry_run, **ctx.call)
     if args.dry_run:
@@ -768,7 +816,7 @@ def cmd_labels_init(args, ctx) -> int:
     """Create the standard label set; idempotent."""
     role = _role(args.role, ctx.roles)
     _check("labels-init", role, ctx.roles)
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     have = {str(x.get("name")) for x in _list_repo_labels(repo, **ctx.call)}
     for name, color in HOLD_LABEL_COLORS.items():
         if name in have:
@@ -831,7 +879,7 @@ def cmd_bind(args, ctx) -> int:
     report = ledger_mod.register_session_key(args.name, args.session, cfg=ctx.cfg)
     if report:
         print(report)
-    _ledger(role, "bind", _repo(args.project, ctx.projects), args.issue, ctx.cfg,
+    _ledger(role, "bind", _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None)), args.issue, ctx.cfg,
             note=f"{args.bind_role}:{args.session[:12]}")
     return 0
 

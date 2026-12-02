@@ -15,7 +15,7 @@ from .issue_cli import _call, _repo, _rows
 
 
 def cmd_show(args, ctx) -> int:
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     out = _call("GET", f"/repos/{repo}/issues/{args.issue}", **ctx.call) or {}
     print(f"#{out.get('number')} [{out.get('state')}] {out.get('title')}")
     print("labels:", ", ".join(str(x.get("name")) for x in out.get("labels", [])) or "-")
@@ -32,7 +32,7 @@ def cmd_comments(args, ctx) -> int:
     ``--grep`` filters on the body, ``--last`` caps the count, ``--full``
     prints matching bodies instead of one-liners.
     """
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     rows = _call("GET", f"/repos/{repo}/issues/{args.issue}/comments?per_page=100",
                  **ctx.call) or []
     if args.grep:
@@ -51,7 +51,7 @@ def cmd_comments(args, ctx) -> int:
 
 
 def cmd_list(args, ctx) -> int:
-    repo = _repo(args.project, ctx.projects)
+    repo = _repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     rows = _call("GET", f"/repos/{repo}/issues?state={args.state}&per_page={args.limit}",
                  **ctx.call)
     for row in _rows(rows):

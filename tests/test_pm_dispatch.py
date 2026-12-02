@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -556,19 +557,27 @@ class Round2Regressions(unittest.TestCase):
         self.assertIn("读不出", problem)
 
     def test_an_absent_project_table_is_reported_with_its_path(self):
+        """A declared-but-missing table is still named, not silently empty."""
         missing = self.root / "nope.json"
-        with mock.patch.object(probe.agent_config, "projects", return_value={}), \
-             mock.patch.object(probe.agent_config, "projects_file",
-                               return_value=str(missing)):
+        with mock.patch.object(probe.agent_config, "projects", return_value={}),              mock.patch.object(probe.agent_config, "projects_file",
+                               return_value=str(missing)),              mock.patch.dict(os.environ, {"SAFKC_PROJECTS_FILE": str(missing)}):
             names, problem = probe.github_only_projects(["a"])
         self.assertEqual(names, [])
-        self.assertIn("不存在", problem)
         self.assertIn(str(missing), problem)
 
-    def test_an_unconfigured_table_is_the_only_silent_empty_answer(self):
-        with mock.patch.object(probe.agent_config, "projects", return_value={}), \
-             mock.patch.object(probe.agent_config, "projects_file", return_value=""):
-            self.assertEqual(probe.github_only_projects(["a"]), ([], ""))
+    def test_an_unconfigured_table_falls_back_to_the_checkout_default(self):
+        """#185 r5: one reader, so it sees the same table ``issue_cli`` sees.
+
+        The old copy stopped after ``paths.projects_file`` and therefore answered
+        "no extra projects" on a deployment whose table was the checkout default
+        -- the absent/broken confusion this function exists to avoid (QA
+        7340159831 P2-1).
+        """
+        with mock.patch.object(probe.agent_config, "projects", return_value={}),              mock.patch.object(probe.agent_config, "projects_file", return_value=""),              mock.patch.dict(os.environ, {"SAFKC_PROJECTS_FILE": ""}):
+            names, problem = probe.github_only_projects(["a"])
+        self.assertEqual(problem, "")
+        self.assertNotIn("a", names)
+
 
     # -- P1-5: a relative cwd is refused, never anchored ----------------------
     def test_a_relative_cwd_is_refused_and_names_project_field_and_value(self):

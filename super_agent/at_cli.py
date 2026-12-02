@@ -96,9 +96,10 @@ def cmd_start(args) -> int:
         print(f"[dry-run] AT {name} existing={bool(existing)} "
               f"project={args.project} issue={args.issue} cwd={args.cwd}")
         return 0
+    repo = issue_cli._repo(args.project, ctx.projects,
+                           allowlist=getattr(ctx, "allowlist", None))
     issue_row = issue_cli._call(
-        "GET", f"/repos/{issue_cli._repo(args.project, ctx.projects)}/issues/{args.issue}",
-        **ctx.call)
+        "GET", f"/repos/{repo}/issues/{args.issue}", **ctx.call)
     if flow_mod.from_labels(issue_row.get("labels")) == flow_mod.STANDARD:
         raise issue_cli.Denied("该 Issue 是 flow:standard；不得启动 AT")
     task = args.task or (

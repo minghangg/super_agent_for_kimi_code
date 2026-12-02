@@ -89,6 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("dispatch", help="步骤 4：发短令评论 + 投递帧")
     common(p)
+    github(p)
     p.add_argument("--body-file", help="短令正文文件")
     p.add_argument("--from-router", action="store_true",
                    help="AT 单：用路由器写下的 task 正文（不手抄）")

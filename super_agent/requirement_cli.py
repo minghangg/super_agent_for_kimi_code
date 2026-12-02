@@ -76,7 +76,7 @@ def _project(args, ctx, repo: str, comments=None) -> dict:
 
 def _sync(args, ctx=None) -> tuple[dict, str]:
     ctx = ctx or _ctx(args)
-    repo = issue_cli._repo(args.project, ctx.projects)
+    repo = issue_cli._repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     projection = _project(args, ctx, repo)
     path = req.save_projection(_root(args), projection)
     print(f"projection={path}")
@@ -95,7 +95,7 @@ def _refuse_standard(args, ctx, repo: str) -> None:
 
 def cmd_init(args) -> int:
     ctx = _ctx(args)
-    repo = issue_cli._repo(args.project, ctx.projects)
+    repo = issue_cli._repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     package = {
         "schema_version": req.SCHEMA_VERSION,
         "requirement_id": _rid(repo, args.issue), "revision": args.revision,
@@ -163,7 +163,7 @@ def cmd_publish(args) -> int:
     issue_cli._check("comment", role, ctx.roles)
     if not args.session_key.startswith("at-"):
         raise issue_cli.Denied("AT 发布需求包必须带自己的 --session-key")
-    repo = issue_cli._repo(args.project, ctx.projects)
+    repo = issue_cli._repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     _refuse_standard(args, ctx, repo)
     projection = _project(args, ctx, repo)
     raw = json.loads(Path(args.file).read_text(encoding="utf-8"))
@@ -222,7 +222,7 @@ def cmd_approve(args) -> int:
     issue_cli._check("comment", role, ctx.roles)
     if args.session_key not in requirement_auth.supervisor_keys(ctx.cfg):
         raise issue_cli.Denied("--session-key 不是当前配置的 supervisor 键")
-    repo = issue_cli._repo(args.project, ctx.projects)
+    repo = issue_cli._repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     _refuse_standard(args, ctx, repo)
     rid = _rid(repo, args.issue)
     # The gate reads the **persisted** projection, never a rebuild: a rebuild
@@ -271,7 +271,7 @@ def _local_or_sync(args) -> dict:
 def cmd_show(args) -> int:
     projection = _local_or_sync(args)
     ctx = _ctx(args)
-    repo = issue_cli._repo(args.project, ctx.projects)
+    repo = issue_cli._repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     package = req.current(projection, _rid(repo, args.issue))
     if package is None:
         print("(no requirement)")
@@ -283,7 +283,7 @@ def cmd_show(args) -> int:
 def cmd_packet(args) -> int:
     projection = _local_or_sync(args)
     ctx = _ctx(args)
-    repo = issue_cli._repo(args.project, ctx.projects)
+    repo = issue_cli._repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     packet = req.dispatch_packet(projection, _rid(repo, args.issue), args.assignment,
                                  role=args.dispatch_role, profile=args.profile)
     text = json.dumps(packet, ensure_ascii=False, indent=2, sort_keys=True)
