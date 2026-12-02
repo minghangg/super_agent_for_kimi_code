@@ -56,11 +56,22 @@ from super_agent import (
     agent_config,
     pm_dispatch_cli,
     session_ledger,
-    session_root,
 )
-from super_agent import pm_dispatch_ops as ops
-from super_agent import pm_dispatch_probe as probe
-from super_agent import pm_dispatch_state as state
+from super_agent import (
+    pm_dispatch_ops as ops,
+)
+from super_agent import (
+    pm_dispatch_probe as probe,
+)
+from super_agent import (
+    pm_dispatch_session as session_ops,
+)
+from super_agent import (
+    pm_dispatch_state as state,
+)
+from super_agent import (
+    pm_dispatch_walk as walk,
+)
 
 #: Roles this tool may bind, from the module that also offers them as flags.
 #: A second tuple here would let the parser offer one the step refuses.
@@ -95,11 +106,19 @@ def _runtime_root() -> Path:
 
 
 def cmd_start(args) -> int:
-    """Step 1: choose project, issue and role; show what is already recorded.
+    """Step 1: choose project, issue and role; decide which chain runs.
 
     The project list is ``allowlist.json``'s, and the count of projects known
     only to the GitHub project table is reported so the gap is visible rather
     than surprising (hard constraint 2: no project name in code).
+
+    **The chain is decided here, once** (#185). ``flow:at`` and
+    ``flow:standard`` used to be two command sequences the PM picked from
+    memory; now the same ``start`` reads the issue's labels, asks
+    :mod:`super_agent.flow`, and records the answer. A two-label conflict stops
+    with the supervisor named, and no label falls back to the project's
+    ``at_mode`` -- both are the engine's own rules, forwarded rather than
+    re-decided.
     """
     table = _allowlist(args.allowlist)
     projects = probe.project_names(table)
@@ -133,6 +152,15 @@ def cmd_start(args) -> int:
     print(f"项目 {args.project}：repo={entry.get('repo')}"
           f"  cwd={probe.cwd_note(table, args.project)}")
     print(f"角色 {args.role}；单号 #{int(args.issue)}")
+    # Which chain runs, and what an AT step must fetch first, is the flow
+    # module's answer (#185). The shell only passes what it already holds, and
+    # keeps its single refusal type at the boundary.
+    try:
+        walk.choose_flow(args, table, record, path, runtime_root=_runtime_root())
+        if args.auto:
+            walk.walk_rest(args, record, path, STEP_FUNCS)
+    except walk.WalkRefused as exc:
+        raise Refused(str(exc)) from None
     return EXIT_OK
 
 
@@ -205,63 +233,18 @@ def cmd_bind(args) -> int:
 
 
 def _obtain_session(record: dict, args) -> tuple[str, bool, str]:
-    """``(sid, created_here, last_line)``; refuses an unproven session."""
-    if args.session:
-        if not args.activated:
-            raise Refused(
-                "bind 一个已存在的会话必须给 --activated（你亲眼看到 warm-up 打了 "
-                "`[dispatch] activated (`）。没看到就 bind，等于让一个没读章程的会话"
-                "跑完整轮，事后看不出来")
-        # QA 7309923077 P0-3: the same shape gate ``issue_cli bind`` applies, by
-        # calling the same function. A truncated id can never be delivered to,
-        # and ``session_broker.bind_role`` only does ``str(sid)`` -- so this is
-        # the last place that can refuse one, and there is nothing to gain from
-        # a second pattern that could disagree with the first.
-        problem = session_ledger.sid_problem(args.session)
-        if problem:
-            raise Refused(f"--session 不是完整 sid 形态；{problem}")
-        return args.session, False, ""
-    if not args.create:
-        raise Refused("bind 需要 --session <sid> --activated，或 --create 让本工具建一个")
-    try:
-        made = ops.create_session(_session_name(record, args),
-                                  _session_cwd(record, args), timeout=args.timeout)
-    except ops.OpFailed as exc:
-        raise Refused(str(exc)) from None
-    record["session_key"] = made["name"]
-    return made["sid"], True, made["last"]
+    """``(sid, created_here, last_line)``; refuses an unproven session.
 
-
-def _session_name(record: dict, args) -> str:
-    return args.name or f"{record['role']}-{record['project']}-{record['issue']}"
-
-
-def _session_cwd(record: dict, args) -> str:
-    """Where the new session is created: declared facts, never a guess.
-
-    worker -> the project's ``cwd`` from ``allowlist.json``; qa/at/pm -> the
-    declared ``agent.session_root`` (``pm.md`` §3.4's three directories, which do
-    not derive from one another).
-
-    A **relative** project ``cwd`` is resolved against the deployment root, not
-    the process's working directory (QA 7309923077 P1-5). ``dispatch_cli`` calls
-    ``os.path.abspath`` on what it is given, so handing it ``"."`` from an
-    allowlist entry would put the worker in whichever directory the PM happened
-    to run from -- measured as the exact accident the Issue's addendum records
-    (a worker created inside the workbench directory because its name looked
-    like the place to put one). The declaration is a fact about the deployment;
-    it cannot mean "wherever the caller stands".
+    The refusal is re-raised as :class:`Refused` so this tool keeps **one**
+    refusal type at its boundary: callers (and tests) assert on ``Refused``,
+    and a second type would mean the same "not allowed" answer has two
+    identities depending on which module noticed.
     """
-    if args.cwd:
-        return str(Path(args.cwd).expanduser())
-    if record["role"] == "worker":
-        try:
-            return probe.worker_cwd(_allowlist(args.allowlist), record["project"])
-        except LookupError as exc:
-            raise Refused(str(exc)) from None
     try:
-        return session_root.session_root()
-    except session_root.SessionRootMissing as exc:
+        return session_ops.obtain(
+            record, args, allowlist=lambda: _allowlist(args.allowlist),
+            create=ops.create_session)
+    except session_ops.SessionRefused as exc:
         raise Refused(str(exc)) from None
 
 
@@ -273,20 +256,32 @@ def cmd_dispatch(args) -> int:
     backticks. The issue body is **not** touched -- ``issue_cli edit`` is the
     supervisor's, and rewriting a requirement from the scheduler is the second
     source of truth the contract forbids.
+
+    On an ``at`` record the frame additionally carries the requirement marker
+    copied from the packet ``start`` recorded (#185): the engine rejects a
+    delivery without it, so a chain that could send one would be a chain that
+    looks done and never reaches QA.
     """
     record, path = _load_record(args)
     if record["step"] != "bound":
         raise state.StateError(f"dispatch 之前必须是 bound，当前 {record['step']}")
-    if not args.body_file:
-        raise Refused("dispatch 需要 --body-file（短令正文；不要在 shell 里拼反引号）")
-    body = Path(args.body_file).read_text(encoding="utf-8")
+    try:
+        body_file, marker = walk.body_source(record, args,
+                                             runtime_root=_runtime_root())
+    except walk.WalkRefused as exc:
+        raise Refused(str(exc)) from None
+    body = Path(body_file).read_text(encoding="utf-8")
     sid = record["session"]
     if args.post_comment:
         _run_comment(record, args, body, sid)
-    _send_frame(record, sid, args, body)
-    record["step"] = "dispatched"
+    _send_frame(record, sid, args, body, marker)
+    state.advance(record, "dispatched")
     state.save(path, record)
     print(f"dispatched → {sid[:16]}…（帧已发出；回退只能归档会话，帧收不回）")
+    if record.get("flow") == "at":
+        held = record.get("packet") or {}
+        print(f"  AT：{held.get('requirement_id')} r{held.get('revision')} "
+              f"approval={held.get('approval_ref')}；版本标记已随帧发出")
     print("  改 Issue 正文请找 supervisor：issue_cli edit 只给他")
     return EXIT_OK
 
@@ -303,8 +298,12 @@ def _run_comment(record: dict, args, body: str) -> None:
         raise Refused(str(exc)) from None
 
 
-def _send_frame(record: dict, sid: str, args, body: str) -> str:
+def _send_frame(record: dict, sid: str, args, body: str, marker: str = "") -> str:
     try:
+        if marker:
+            return ops.send_frame_with_marker(sid, body, marker,
+                                              timeout=args.timeout,
+                                              dry_run=args.dry_run)
         return ops.send_frame(sid, body, timeout=args.timeout, dry_run=args.dry_run)
     except ops.OpFailed as exc:
         raise Refused(str(exc)) from None
@@ -366,6 +365,11 @@ def build_parser() -> argparse.ArgumentParser:
 STEPS = {"start": cmd_start, "check": cmd_check, "bind": cmd_bind,
          "dispatch": cmd_dispatch, "back": cmd_back}
 
+#: The walked steps, as the shell's own functions. Built here -- after every one
+#: is defined -- and passed to the walk, so the module that decides order cannot
+#: hold a second copy of the chain that drifts from these.
+STEP_FUNCS = {name: STEPS[name] for name in ("check", "bind", "dispatch")}
+
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
@@ -377,6 +381,11 @@ def main(argv=None) -> int:
     except state.StateError as exc:
         print(f"[状态错] {exc}", file=sys.stderr)
         return EXIT_BAD_STATE
+    except walk.WalkRefused as exc:
+        # The walk owns its refusals; ``main`` is the one place that turns any
+        # refusal into an exit code.
+        print(f"[拒绝] {exc}", file=sys.stderr)
+        return EXIT_REFUSED
 
 
 if __name__ == "__main__":

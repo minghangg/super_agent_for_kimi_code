@@ -36,9 +36,40 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--allowlist", help="allowlist 路径（默认读 agent_config）")
         p.add_argument("--dry-run", action="store_true", help="只打印，不动外部世界")
 
-    p = sub.add_parser("start", help="步骤 1：选项目/单号/角色，显示本单现状")
+    def github(p):
+        """The two tables an AT dispatch reads (#185).
+
+        Only ``start`` needs them: it is the step that reads the issue's labels
+        and fetches the approved packet. They are forwarded to the requirements
+        CLI rather than resolved here, so the PM's own ``--projects-file``
+        decides which repository is meant -- a second resolution in the tool
+        would be a second answer.
+        """
+        p.add_argument("--env-file", default="", help="含 GITHUB_TOKEN 的文件")
+        p.add_argument("--projects-file", default="", help="GitHub 项目表路径")
+
+    p = sub.add_parser("start", help="步骤 1：选项目/单号/角色，按 flow:* 分流")
     common(p)
+    github(p)
     p.add_argument("--list", action="store_true", help="只列 allowlist 里的项目")
+    p.add_argument("--assignment", default="",
+                   help="AT 单必填：把调度包绑到哪个 assignment_id")
+    p.add_argument("--auto", action="store_true",
+                   help="接着跑完 check（+bind（+dispatch——各步的闸门不变")
+    # The rest of the chain's flags live here too, because ``--auto`` calls the
+    # same step functions and they read these names. They mean exactly what they
+    # mean on ``bind``/``dispatch``; the help says so rather than a second set of
+    # semantics existing on one command.
+    p.add_argument("--session", default="", help="同 bind：已存在的 sid（配 --activated）")
+    p.add_argument("--activated", action="store_true", help="同 bind：已看见 activated 行")
+    p.add_argument("--create", action="store_true", help="同 bind：让本工具建会话")
+    p.add_argument("--name", default="", help="同 bind：新会话键名")
+    p.add_argument("--cwd", default="", help="同 bind：建会话的目录")
+    p.add_argument("--timeout", type=int, default=300, help="同 bind/dispatch")
+    p.add_argument("--body-file", help="同 dispatch：短令正文文件")
+    p.add_argument("--from-router", action="store_true",
+                   help="同 dispatch：用路由器写下的 task 正文")
+    p.add_argument("--post-comment", action="store_true", help="同 dispatch：同时发评论")
     p.set_defaults(cmd="start")
 
     p = sub.add_parser("check", help="步骤 2：查绑定 + ctx 门禁，给四种结论")
@@ -59,6 +90,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("dispatch", help="步骤 4：发短令评论 + 投递帧")
     common(p)
     p.add_argument("--body-file", help="短令正文文件")
+    p.add_argument("--from-router", action="store_true",
+                   help="AT 单：用路由器写下的 task 正文（不手抄）")
     p.add_argument("--post-comment", action="store_true", help="同时发 Issue 评论")
     p.add_argument("--timeout", type=int, default=300)
     p.set_defaults(cmd="dispatch")

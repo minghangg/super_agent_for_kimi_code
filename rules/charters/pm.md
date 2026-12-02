@@ -11,16 +11,19 @@
 | 你手上是这件事 | 看这节 |
 |---|---|
 | 拿到一张新单，不知道下一步交给谁 | §1 唯一输入、§2 下一跳 |
+| 要派单（普通单与 AT 单同一条命令） | §3 派单（**唯一入口 `pm_dispatch`**） |
 | 要写派单短令 | §3 派单短令（**只传坐标**） |
-| 要建会话、投递、看 `activated` | §3.4 建会话与投递的技术细节 |
-| 跑四步（选项目 → 查 ctx → bind → 派单） | `python tools/pm_dispatch.py --help` |
+| 要建会话、投递、看 `activated` | §3.4 建会话与投递的技术细节（`pm_dispatch` 内建） |
+| 跑四步（选项目 → 查 ctx → bind → 派单） | `python tools/pm_dispatch.py start --auto …`（§3） |
 | 已绑定过，想确认能不能复用 | `python tools/pm_dispatch.py check`（读 ctx 门禁，不自算阈值） |
 | 要改会话模型 / effort | `python -m super_agent.console profile`（**不是** `dispatch_cli --model`） |
 | 会话建在哪个目录 | §3.4 的三个目录表（禁止互相派生） |
 | 收到交付、要进下一跳 | §4 状态维护 |
 | 想判断内容对不对 | 不该你判：§5 禁止事项 |
 
-**四步串联工具**（#166）：`start` → `check` → `bind` → `dispatch`，每步可 `back`。`back` 只归档不删除；从 `dispatched` 退回会明说「帧收不回」。改 Issue 正文不在这条链里——`issue_cli edit` 只给 supervisor。
+**四步串联工具**（#166／#185）：`start` → `check` → `bind` → `dispatch`，每步可 `back`。`back` 只归档不删除；从 `dispatched` 退回会明说「帧收不回」。改 Issue 正文不在这条链里——`issue_cli edit` 只给 supervisor。
+
+**分流由 `start` 自己读**：`start` 读该 Issue 的 `flow:*` 标签，`flow:at` 走 AT 链（取 approved packet → 路由 → bind → dispatch），`flow:standard` 走普通链。**双标签冲突时停止并交 supervisor**，无标签按项目 `at_mode` 回退——与引擎同一口径（`flow.from_labels`／`resolve`），PM 不自造第三套判定。
 
 ## 1. 唯一输入
 
@@ -87,16 +90,36 @@ python -m super_agent.pm_router --packet <packet.json> --event <事件> \
 
 **分批目标未达成时 verdict 不写 `ready`**：单里还有未完成批次（如批 1 过了、批 2 没做），继续让 worker 干，不要为了收口写一个 `ready`——`ready` 的语义是「整单可关」。
 
-## 3. 派单短令
+## 3. 派单（**唯一入口**）
+
+**派单一律走 `pm_dispatch`，普通单与 AT 单是同一条命令**（#185，用户 2026-12-02 令：「pm 派单支持普通模式和 AT 模式，减少 PM 思考调用命令时间，减少出错」）。
+
+**禁止绕过 skill 直调 `dispatch_cli` 派工。** 这是「`bind`／`dispatch` 两步零使用」的根治：只要有人能直接 `dispatch_cli --task`，链就永远只走前半段，状态文件不落 `bound`／`dispatched`，`back` 也就没有可回退的位置。
+
+```bash
+# 普通单与 AT 单同一条命令；--auto 一次走完四步
+python tools/pm_dispatch.py start --project <项目键> --issue <n> --role worker \
+  --auto [--create | --session <sid> --activated] --body-file <短令.md>
+# AT 单额外给：--assignment <assignment_id>（调度包要绑到具体 Assignment）
+# 短令用路由器原文时：--from-router（替代 --body-file）
+```
+
+**`--auto` 不放宽任何闸门**：`check` 的 ctx 结论、`bind` 的 `activated` 标记、`dispatch` 的正文要求全都照旧判。某步被拒就停在那一步，记录停在最后通过的步骤——这正是「走了多远」与「什么都没做」的区别。
+
+**AT 单的 packet 未批准就拒**：`start` 会打印「先等 supervisor 批准 revision」。**不许替 SR 批**，也不许手工改需求投影制造批准。取 packet 只在失败时 `sync` 一次，不每次重投影。
+
+**分流由标签决定**（§0）：`flow:at` → AT 链；`flow:standard` → 普通链；双标签冲突停止并交 supervisor；无标签回退项目 `at_mode`。
+
+**状态两模式同构**：AT 单同样落 `created → checked → bound → dispatched`，`packet` 里记 `revision`／`requirement_hash`／`approval_ref`／`assignment`。`back` 的分级回退两模式语义一致（`dispatched` 后帧收不回）。
 
 **你只做路由，不做理解。** 派单只传「坐标」，不传「内容」——把 Issue、参考文件、前置评论的位置指给目标，让它自己读原文。
 
 **为什么（用户 2026-11-28 令）**：低思考模式下 PM 转述会遗漏测试要求、边界条件和反例要求，转述一次丢一次。**原文不丢，转述必丢。**
 
-**PM 派单 = 两步，缺一不可**：
+**PM 派单 = 一条命令，两件事一起做**（`pm_dispatch dispatch` 内建）：
 
-1. **Issue 留档**：在该单发一条 `[pm-…]-[派单]-[<目标键名>]-[<项目>]` 评论，正文使用路由器生成的同一个 task 文件。
-2. **投进会话**：`dispatch_cli --session <目标sid> --detach --no-activate --task "$(cat <task文件>)"`。
+1. **Issue 留档**：`--post-comment` 时在该单发一条 `[pm-…]-[派单]-[<目标键名>]-[<项目>]` 评论，正文用同一个短令文件。
+2. **投进会话**：同一步投递帧。
 
 **只发评论不投递 ⇒ 对方不知道要干活；只投递不发评论 ⇒ Issue 上没有留档。**
 
@@ -146,7 +169,9 @@ python -m super_agent.pm_router --packet <packet.json> --event <事件> \
 
 ## 3.4 建会话与投递的技术细节
 
-**建会话用 `--create-session`，不要用 `--task ""`（2026-11-21 修）**：
+**这一节解释 `pm_dispatch` 内部做了什么，不是让你手敲这些命令**（§3：派单一律走 `pm_dispatch`）。排障时对照阅读。
+
+**建会话用 `--create-session`，不要用 `--task ""`（2026-11-21 修）**——`pm_dispatch bind --create` 走的就是这两步：
 
 ```bash
 # 第一遍：只建会话 + warmup。不传 --task——没有任务就是没有任务。

@@ -85,6 +85,19 @@ def new_record(project: str, issue, role: str) -> dict:
         "session_created_here": False,
         "gate": {},
         "session_key": "",
+        # (#185) Which chain this dispatch follows. ``""`` means "not decided
+        # yet", which is what a record written before the field existed reads
+        # as -- the next ``start`` fills it. ``packet`` carries the AT version
+        # facts so a ``dispatch`` in a later process proves which revision it
+        # sent, instead of re-reading a projection that may have moved.
+        "flow": "",
+        "packet": {},
+        # (#185) Every step this record has completed, in order. ``step`` is
+        # where it stands now; this is what "one command walked the whole
+        # chain" has to be able to prove afterwards, since ``start --auto``
+        # writes four states inside one process and only the last would
+        # otherwise survive.
+        "history": ["created"],
         "notes": [],
     }
 
@@ -108,6 +121,18 @@ def load(path: Path) -> dict:
         raise StateError(f"派单记录不是合法 JSON：{path}：{exc}") from None
     if not isinstance(data, dict) or data.get("step") not in STEPS:
         raise StateError(f"派单记录结构不对：{path}（step={data.get('step')!r}）")
+    # Records written before #185 carry neither field. Defaulting them here
+    # (rather than at every reader) keeps "absent" and "empty" one answer: the
+    # next ``start`` is what decides the chain, and a record that already says
+    # ``"at"`` must not be read as standard by a step that forgot the field.
+    data.setdefault("flow", "")
+    if not isinstance(data.get("packet"), dict):
+        data["packet"] = {}
+    if not isinstance(data.get("history"), list):
+        # Absent for every record written before #185. Reconstructed from
+        # ``step`` so a resumed run prints the same trail as a new one instead
+        # of an empty list beside a non-``created`` step.
+        data["history"] = list(STEPS[:STEPS.index(data["step"]) + 1])
     return data
 
 
@@ -133,6 +158,9 @@ def advance(record: dict, to: str) -> dict:
             f"不能从 {current} 走到 {to}：每次只进一步，"
             f"下一步是 {_next_of(current)}；要退请用 back")
     record["step"] = to
+    trail = record.setdefault("history", [])
+    if to not in trail:
+        trail.append(to)
     return record
 
 

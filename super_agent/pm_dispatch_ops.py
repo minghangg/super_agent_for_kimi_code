@@ -161,3 +161,70 @@ def ctx_gate(sid: str, *, timeout: int = 60) -> dict:
         return json.loads(lines[-1])
     except ValueError as exc:
         raise OpFailed(f"ctx 门禁输出不是 JSON：{lines[-1][:200]}（{exc}）") from None
+
+
+def _cli_env(project: str, issue, env_file: str, projects_file: str) -> list[str]:
+    """The ``--env-file``/``--projects-file`` pair, only when declared.
+
+    Passed through rather than resolved here: the PM's own invocation named the
+    repository table and the credential file, and a dispatch that read a
+    different one than the comment it just posted would be two answers to "which
+    repo is this issue in" (hard constraint 2: no project or path in code).
+    """
+    out = ["--project", str(project), "--issue", str(int(issue))]
+    if env_file:
+        out += ["--env-file", str(env_file)]
+    if projects_file:
+        out += ["--projects-file", str(projects_file)]
+    return out
+
+
+def requirement_sync(*, project: str, issue, env_file: str = "",
+                     projects_file: str = "", timeout: int = 120) -> str:
+    """Rebuild the AT requirement projection from GitHub, once.
+
+    Only called after a packet fetch failed (``pm.md`` §1): the stored
+    projection is the normal path, and syncing first would rewrite it on every
+    dispatch.
+    """
+    cmd = [sys.executable, "-m", "super_agent.requirements", "sync",
+           *_cli_env(project, issue, env_file, projects_file)]
+    got = _run(cmd, timeout)
+    if got.returncode != 0:
+        raise OpFailed(f"同步需求投影失败 rc={got.returncode}："
+                       f"{(got.stderr or got.stdout or '').strip()[:400]}")
+    return (got.stdout or "").strip()
+
+
+def requirement_packet(*, project: str, issue, assignment: str, output: Path,
+                       env_file: str = "", projects_file: str = "",
+                       timeout: int = 120, sync: bool = False) -> str:
+    """Write the approved packet to ``output``; the refusal is the diagnosis.
+
+    ``requirements packet`` is where approval is checked (``dispatch_packet``),
+    so a non-zero exit here is the answer "not approved" -- or the real reason,
+    which the caller must show rather than paraphrase.
+    """
+    cmd = [sys.executable, "-m", "super_agent.requirements", "packet",
+           *_cli_env(project, issue, env_file, projects_file),
+           "--assignment", str(assignment), "--output", str(output)]
+    if sync:
+        cmd.append("--sync")
+    got = _run(cmd, timeout)
+    if got.returncode != 0:
+        raise OpFailed((got.stderr or got.stdout or "").strip()[:600])
+    return (got.stdout or "").strip()
+
+
+def send_frame_with_marker(sid: str, body: str, marker: str, *,
+                           timeout: int = 300, dry_run: bool = False) -> str:
+    """Deliver a frame whose text carries the requirement version marker.
+
+    The marker is appended here rather than trusted to the caller: an AT
+    delivery without it is rejected by the engine and never reaches QA
+    (``session_contract.md`` §4), so the one step that sends is the one place
+    that can guarantee it is present.
+    """
+    if marker and marker not in body:
+        body = f"{body.rstrip()}\n\n{marker}\n"
+    return send_frame(sid, body, timeout=timeout, dry_run=dry_run)

@@ -1,0 +1,89 @@
+"""Turning a ``bind`` into a session id, and refusing one that is not proven.
+
+Why this module exists (#185)
+-----------------------------
+``bind`` had four rules in one function: an existing session needs the
+``activated`` marker, its id must be well formed, ``--create`` runs the
+dispatcher and requires the same marker back, and the directory a new session
+lands in is a declared fact rather than a guess. None of them is a *step* --
+they are the conditions a step must meet -- and keeping them in the shell is
+what grew the shell.
+
+The two dependencies are passed in: the allowlist reader and the session
+creator. Both are already the shell's (it owns the flags that name them), and a
+second import here would be a second answer about where projects come from.
+
+What is **not** here: the order of the chain, the record, the gate verdict.
+This module is asked only "give me a session id, or tell me why not".
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from super_agent import pm_dispatch_ops as ops
+from super_agent import session_ledger, session_root
+
+
+class SessionRefused(RuntimeError):
+    """No session id can be produced, or the one offered is not proven."""
+
+
+def obtain(record: dict, args, *, allowlist, create) -> tuple[str, bool, str]:
+    """``(sid, created_here, last_line)``; refuses an unproven session."""
+    if args.session:
+        if not args.activated:
+            raise SessionRefused(
+                "bind 一个已存在的会话必须给 --activated（你亲眼看到 warm-up 打了 "
+                "`[dispatch] activated (`）。没看到就 bind，等于让一个没读章程的会话"
+                "跑完整轮，事后看不出来")
+        # QA 7309923077 P0-3: the same shape gate ``issue_cli bind`` applies, by
+        # calling the same function. A truncated id can never be delivered to,
+        # and ``session_broker.bind_role`` only does ``str(sid)`` -- so this is
+        # the last place that can refuse one, and there is nothing to gain from
+        # a second pattern that could disagree with the first.
+        problem = session_ledger.sid_problem(args.session)
+        if problem:
+            raise SessionRefused(f"--session 不是完整 sid 形态；{problem}")
+        return args.session, False, ""
+    if not args.create:
+        raise SessionRefused(
+            "bind 需要 --session <sid> --activated，或 --create 让本工具建一个")
+    try:
+        made = create(session_name(record, args), session_cwd(record, args, allowlist),
+                      timeout=args.timeout)
+    except ops.OpFailed as exc:
+        raise SessionRefused(str(exc)) from None
+    record["session_key"] = made["name"]
+    return made["sid"], True, made["last"]
+
+
+def session_name(record: dict, args) -> str:
+    return args.name or f"{record['role']}-{record['project']}-{record['issue']}"
+
+
+def session_cwd(record: dict, args, allowlist) -> str:
+    """Where the new session is created: declared facts, never a guess.
+
+    worker -> the project's ``cwd`` from ``allowlist.json``; qa/at/pm -> the
+    declared ``agent.session_root`` (``pm.md`` §3.4's three directories, which do
+    not derive from one another).
+
+    A **relative** project ``cwd`` is refused by the probe rather than resolved
+    against anything: ``dispatch_cli`` calls ``os.path.abspath`` on what it is
+    given, so handing it ``"."`` from an allowlist entry would put the worker in
+    whichever directory the PM happened to run from -- measured as the exact
+    accident the Issue's addendum records. The declaration is a fact about the
+    deployment; it cannot mean "wherever the caller stands".
+    """
+    if args.cwd:
+        return str(Path(args.cwd).expanduser())
+    if record["role"] == "worker":
+        from super_agent import pm_dispatch_probe as probe
+        try:
+            return probe.worker_cwd(allowlist(), record["project"])
+        except LookupError as exc:
+            raise SessionRefused(str(exc)) from None
+    try:
+        return session_root.session_root()
+    except session_root.SessionRootMissing as exc:
+        raise SessionRefused(str(exc)) from None
