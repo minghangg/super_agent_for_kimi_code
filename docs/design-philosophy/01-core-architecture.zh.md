@@ -503,20 +503,41 @@ prepared ──► in_flight ──► done
 - 绑定清理失败或归档失败 → 进入 `close_reconcile`，不标 `completed`。
 - 已关闭 Issue 的迟到事件 → 只记审计，不重新开工。
 
-## 十三、常驻进程三件套与降级
+## 十三、常驻进程与降级
 
 采用标准库为主＋轻量异步：一个进程、一个事件循环、一个状态写者，默认串行外部动作，首版每项目一个活动写者。
+
+日常入口只有 `python -m super_agent.launcher run`（`super_agent/launcher.py`）。它把常驻工作拆成七条已注册的腿，同进程、同事件循环：
+
+| 腿 | 职责 | 形态 |
+|---|---|---|
+| A `wss` | WSS 长连接与事件服务 | `await` 常驻协程 |
+| B `engine` | 状态机、归档、outbox、关单对账 | 受控工作线程（`asyncio.to_thread`） |
+| C | Issue 与评论采集 | **不是独立腿**，与 B 同属 `run_round` 的采集阶段 |
+| C2 `decide_watch` | 收单检查、`delivery_tick` | 独立周期＋受控工作线程 |
+| D `at` | AT 问卷，端口 58731 | 常驻服务 |
+| E `readapi` | 只读 API，端口 58732 | 常驻服务 |
+| E `workbench_ui` | 工作台页面，端口 58733 | 常驻服务 |
+| F `reporter` | 常驻页面＋独立刷新周期 | 受控工作线程 |
+
+**C 为什么不单列成腿**：`run_issue_phase`（`engine.py`）在同一次调用里既读 listing 又消费前缀。拆成两条腿会读两遍 listing，并让两个线程各写一份 `cursor.json`——那正是本条要防的「第二写方」。详见 #157 设计定案。
+
+**「一个状态写者」是约束，不是现状**：`engine.pid` 拦得住第二个 launcher，**拦不住 operator 命令**。`cli unblock` 与 `cli resolve` 至今无锁 read-modify-write `index.json`，与运行中的 launcher 顺序执行即丢更新。见 `rules/shared/rules/worker_conduct.md` §8.5。
 
 ### 1. 单实例与无窗自启
 
 - 原子 pid 锁＋命令行/启动时间校验，stale 才接管。
+- **锁罩得住的只有常驻入口**：`launcher run`、`cli run`、`cli once`。一次性 operator 命令（`unblock`／`resolve`／`replay`）不在锁内，它们改 `index.json` 时必须自己保证不与引擎并发。
 - 计划任务条目（登录触发、无窗口、有限重启）**只是草案**，注册属实施期独立授权动作。
 - 动作只含解释器、脚本和公开参数，不含 token。
 - 事件总线/GitHub 失败由引擎指数退避。
 
 ### 2. 健康检查
 
-不新开端口，`health.json` 原子更新，`doctor` 交叉验证 pid：
+健康检查分两层，**页面与 API 的端口不是健康检查端口**：
+
+- **引擎自身**：不新开端口，`health.json` 原子更新，`doctor` 交叉验证 pid。
+- **launcher 各腿**：`/healthz`（`readapi`，默认 58732）按白名单发布组件行；工作台页面（58733）**没有** `/healthz`，不带 token 时任何路径先回 401。
 
 ```json
 {

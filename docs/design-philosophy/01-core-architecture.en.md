@@ -505,20 +505,41 @@ A failure at any step is visible in the index. If creation succeeded but bind di
 - Bind cleanup or archive failed → enter `close_reconcile`; do not mark `completed`.
 - A late event on an already-closed Issue → record an audit entry only; do not restart the work.
 
-## 13. The resident-process trio and degradation
+## 13. The resident process and degradation
 
 Mostly the standard library plus lightweight async: one process, one event loop, one state writer. External actions are serialized by default; one active writer per project in the first version.
+
+The daily entry point is `python -m super_agent.launcher run` (`super_agent/launcher.py`) and nothing else. It splits the resident work into seven registered legs, in one process and one event loop:
+
+| Leg | Job | Shape |
+|---|---|---|
+| A `wss` | WSS long connection and event service | `await`-ed resident coroutine |
+| B `engine` | State machine, archive, outbox, close reconciliation | Controlled worker thread (`asyncio.to_thread`) |
+| C | Issue and comment collection | **Not a separate leg** — the read phase of `run_round` |
+| C2 `decide_watch` | Intake check, `delivery_tick` | Own period + controlled worker thread |
+| D `at` | AT questionnaire, port 58731 | Resident service |
+| E `readapi` | Read-only API, port 58732 | Resident service |
+| E `workbench_ui` | Workbench page, port 58733 | Resident service |
+| F `reporter` | Resident page + independent refresh period | Controlled worker thread |
+
+**Why C is not its own leg:** `run_issue_phase` (`engine.py`) reads the listing and consumes the prefix in the same call. Two legs would read every listing twice and let two threads each write a copy of `cursor.json` — exactly the second writer this section exists to prevent. See the #157 design decision.
+
+**"One state writer" is a constraint, not the current state:** `engine.pid` stops a second launcher, but **it does not stop operator commands**. `cli unblock` and `cli resolve` still do an unlocked read-modify-write of `index.json`; run sequentially against a live launcher, the update is lost. See `rules/shared/rules/worker_conduct.md` §8.5.
 
 ### 13.1 Single instance and windowless autostart
 
 - Atomic pid lock plus command-line and start-time verification; take over only when stale.
+- **The lock covers only resident entry points**: `launcher run`, `cli run`, `cli once`. One-shot operator commands (`unblock` / `resolve` / `replay`) are outside it, so when they change `index.json` they must keep themselves off the engine's back.
 - The scheduled-task entry (logon trigger, no window, bounded restarts) is a **draft only**. Registering it is a separate implementation-time authorization.
 - The action contains only the interpreter, a script and public arguments — no tokens.
 - Bus/GitHub failures back off exponentially inside the engine.
 
 ### 13.2 Health
 
-No new port. `health.json` is updated atomically and `doctor` cross-checks the pid:
+Health has two layers, and **the page and API ports are not health-check ports**:
+
+- **The engine itself**: no new port. `health.json` is updated atomically and `doctor` cross-checks the pid.
+- **Each launcher leg**: `/healthz` (`readapi`, default 58732) publishes the component rows through a whitelist. The workbench page (58733) has **no** `/healthz`; without a token every path answers 401 first.
 
 ```json
 {
