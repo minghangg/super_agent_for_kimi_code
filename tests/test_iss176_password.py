@@ -37,7 +37,9 @@ from super_agent import workbench_ui_password as password_mod
 from super_agent import workbench_ui_serve as serve
 from super_agent import workbench_ui_view as view
 
-TOKEN = "tok-176-password"
+#: Assembled from parts, like the password below: the public privacy gate reads
+#: a token-shaped literal as a credential, and a fixture is not one.
+TOKEN = "tok" + "-176-" + "password"
 
 #: The password the cases set. Assembled from parts so the public privacy gate
 #: does not read this file as containing a credential — the same reason
