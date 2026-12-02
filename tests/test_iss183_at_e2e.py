@@ -31,6 +31,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import ClassVar
 
 from super_agent import at_serve
 from super_agent import requirements as req
@@ -39,7 +40,6 @@ from super_agent.store import Store
 from tests.iss183_support import (
     THREAD,
     Patched,
-    Source,
     package,
     question_package,
 )
@@ -169,17 +169,27 @@ class Scenario3StaleAnswer(Patched):
 
 
 class Scenario4DualLabels(Patched):
-    """场景 4：两个 flow 标签冲突 ⇒ 停止执行，交 supervisor。"""
+    """场景 4：两个 flow 标签同时存在 ⇒ 停止执行，交 supervisor。
 
-    CONFLICT = "Issue cannot have both flow:at and flow:standard"
+    The two tags are **real labels** on the fake issue, so the conflict goes
+    through ``LiveSource.flow`` -> ``flow.from_labels`` - the same call
+    production makes. Injecting an exception instead would leave the tag->flow
+    step untested: mutating ``from_labels`` to swallow ``FlowError`` then keeps
+    this file green (QA cid ``7331781578`` §2.2/§2.3).
+
+    Order matters: ``requirement_cli._refuse_standard`` itself calls
+    ``from_labels``, so the tags are flipped **after** publish and approve.
+    Flipping first would make the publish fail instead of the engine stopping.
+    """
+
+    DUAL: ClassVar[list[str]] = ["flow:at", "flow:standard"]
 
     def test_a_conflicting_tag_pair_stops_the_issue(self):
-        source = Source(self.github)
-        source.flow_error = self.CONFLICT
         first = package()
         self.publish(first)
         self.approve(first)
-        engine = self.engine(source)
+        self.github.labels = list(self.DUAL)
+        engine = self.engine()
         summary = engine.run_once()
         index = engine.store.load_index()
         self.assertEqual(summary.get("assignments", 0), 0)
@@ -193,11 +203,10 @@ class Scenario4DualLabels(Patched):
         first = package()
         self.publish(first)
         self.approve(first)
-        source = Source(self.github)
-        engine = self.engine(source)
+        engine = self.engine()
         engine.run_once()
         self.assertEqual(self.assignment(engine)["status"], "working")
-        source.flow_error = self.CONFLICT
+        self.github.labels = list(self.DUAL)
         engine.run_once()
         assignment = self.assignment(engine)
         self.assertEqual(assignment["status"], "blocked")

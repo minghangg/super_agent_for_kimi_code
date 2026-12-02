@@ -9,10 +9,14 @@
 ``FakeGithub`` 同时服务两个出口，这是本文件存在的核心理由：
 
 * ``requirement_cli`` 发布／批准走 ``issue_transport.call``（写）；
-* 引擎读 Issue 走 ``github.client.get``（读）。
+* 引擎读 Issue 走 ``github.client.get``（读），由**生产**的 ``LiveSource`` 发出。
 
-两者共用一份内存评论表，所以「AT 真的发了一条评论、引擎真的读到了它」
-是同一条链。两套夹具各写一份评论表时，测试会绿得毫无意义。
+两者共用一份内存评论表，所以「AT 真的发了一条评论、引擎真的读到了它」是同一条链。
+
+**但「同一份表」不等于「同一条链」**（QA cid ``7331781578`` §2.1）：读侧必须
+经过生产 ``LiveSource``——它的 ``_normalise``、分页与 ``client.get`` 的状态码处理
+才是出事的地方。手写的桩直接从内存 list 拼字典时，``client.get`` 一次都不跑，
+读路径坏了测试照样全绿。所以默认源是 ``live_source(...)``，桩只在注入故障时用。
 
 Run: ``python -m pytest tests/test_iss183_at_e2e.py -q``
 """
@@ -37,11 +41,11 @@ from super_agent import (
     session_events,
     session_ledger,
 )
-from super_agent import flow as flow_mod
 from super_agent import requirements as req
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine
 from super_agent.github import client as github_client
+from super_agent.github.source import LiveSource
 from super_agent.store import Store
 
 REPO = "owner/demo"
@@ -150,41 +154,9 @@ class FakeGithub:
                 for row in self.comments[start:start + per_page]]
 
 
-class Source:
-    """The engine's view over :class:`FakeGithub` - a plain list, as before.
-
-    ``paged`` returns a list, the pre-existing contract for a backend that
-    makes no pagination claim: the list *is* the listing. Pagination claims
-    belong to ``test_iss128_history_complete.py``, not here.
-    """
-
-    def __init__(self, github: FakeGithub):
-        self.github = github
-        self.flow_error = ""
-
-    def issues(self, limit=20):
-        return [ISSUE]
-
-    def title(self, issue):
-        return "AT mode"
-
-    def comments(self, issue):
-        from super_agent import markers
-        return [{"id": row["id"], "issue": ISSUE, "body": row["body"],
-                 "author": "writer", "created_at": row["created_at"],
-                 "session_key": markers.read_session_token(row["body"])}
-                for row in self.github.comments]
-
-    def paged(self, issue, *, since_id=0, max_pages=10):
-        return [row for row in self.comments(issue) if row["id"] > int(since_id or 0)]
-
-    def flow(self, issue):
-        if self.flow_error:
-            raise flow_mod.FlowError(self.flow_error)
-        return flow_mod.from_labels(self.github._label_rows())
-
-    def issue_state(self, issue):
-        return "open"
+def live_source(github: FakeGithub):
+    """The production source, reading the fake table through ``client.get``."""
+    return LiveSource(REPO, token="stub-token")
 
 
 class Harness(unittest.TestCase):
@@ -280,8 +252,12 @@ class Harness(unittest.TestCase):
         cfg["role"] = "supervisor"
         cfg["github"]["repo"] = REPO
         cfg["engine"]["max_comment_pages"] = 10
-        return Engine(cfg, Store(self.state), source or Source(self.github), None,
-                      project_allowlist=ProjectAllowlist(self.allow))
+        # The default is the production source, not a stand-in: it reads through
+        # ``github.client.get`` and normalises rows in ``LiveSource.comments``,
+        # so a passing test says something about the real read path (QA cid
+        # ``7331781578`` §2.1). ``Source`` is passed only to inject a fault.
+        return Engine(cfg, Store(self.state), source or live_source(self.github),
+                      None, project_allowlist=ProjectAllowlist(self.allow))
 
     def args(self, cmd: str, **extra):
         base = {"role": "", "project": PROJECT, "issue": ISSUE,
