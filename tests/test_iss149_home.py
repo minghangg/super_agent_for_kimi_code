@@ -31,7 +31,12 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from page_support import page_modules, third_party_imports
+from page_support import (
+    TEMPTING,
+    assert_page_invariants,
+    page_modules,
+    third_party_imports,
+)
 
 from super_agent import (
     agent_config,
@@ -437,19 +442,13 @@ class TestRoutes(_Home):
         self.index(needs=[{"comment_id": 11, "reason": "[user] 拍板",
                            "at": "2026-11-29T02:00:00Z"}])
         page = self.page()
-        self.assertIn('<html lang="zh-CN">', page)
-        self.assertEqual(page.count("<h1>"), 1)
-        self.assertEqual(page.count("<table>"), page.count("<caption>"))
-        self.assertNotIn("<script", page)
-        self.assertNotIn("https://", page.replace(
-            "https://github.com/owner/demo/issues/7", ""))
+        assert_page_invariants(
+            self, {"home": page},
+            allow_urls=("https://github.com/owner/demo/issues/7",))
 
 
 class TestDependencies(unittest.TestCase):
     """No new dependency, and the page is still not started by autostart."""
-
-    TEMPTING = frozenset({"aiohttp", "requests", "flask", "fastapi", "jinja2",
-                          "django", "starlette", "tornado", "bottle"})
 
     def test_the_new_modules_import_no_third_party_package(self):
         """Same one implementation as ``test_workbench_ui``; see its docstring.
@@ -461,7 +460,7 @@ class TestDependencies(unittest.TestCase):
         if not candidates:
             self.fail(f"{ROOT / 'super_agent'} 下没有 workbench_ui*.py：断言会空转通过")
         for path in candidates:
-            hits = third_party_imports(path, self.TEMPTING)
+            hits = third_party_imports(path, TEMPTING)
             self.assertEqual(hits, [], f"{path.name}: {hits}")
 
     def test_nothing_starts_the_page(self):

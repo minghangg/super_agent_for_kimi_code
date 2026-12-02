@@ -138,5 +138,78 @@ def page_modules(root) -> list:
     return sorted((root / "super_agent").glob("workbench_ui*.py"))
 
 
-__all__ = ["block", "free_port", "get", "get_quiet", "hammer", "page_modules",
+#: Third-party names a page like this is tempted to reach for. Shared so the
+#: dependency rule is one list: #149 and #81 each kept their own copy and they
+#: had already drifted (3 modules vs 7) while claiming to be the same rule.
+TEMPTING = frozenset({"aiohttp", "requests", "flask", "fastapi", "jinja2",
+                      "django", "starlette", "tornado", "bottle"})
+
+
+def assert_page_invariants(case, pages, *, allow_urls=(), require_meta=False,
+                           check_http=False):
+    """The markup rules every page of the workbench service is held to.
+
+    Four files asserted these separately (#184): one ``<h1>``, a caption per
+    table, no script, no external asset. The page dictionaries differ per file,
+    the rules do not -- adding a fifth rule used to mean editing four places.
+
+    ``allow_urls`` are the URLs a page may legitimately print (a GitHub
+    permalink). ``require_meta`` adds the charset check and ``check_http`` the
+    plain-``http://`` sweep; both are off by default because three of the four
+    files never asserted them, and a merge is not the place to tighten a judge.
+    """
+    for name, page in pages.items():
+        case.assertIn('<html lang="zh-CN">', page, name)
+        if require_meta:
+            head = page.split("</head>", 1)[0]
+            case.assertIn('<meta charset="utf-8">', head, name)
+        case.assertEqual(page.count("<h1>"), 1, name)
+        case.assertEqual(page.count("<table>"), page.count("<caption>"),
+                         f"{name}：每个 table 都要有 caption")
+        case.assertNotIn("<script", page, name)
+        residue = page
+        for url in allow_urls:
+            residue = residue.replace(url, "")
+        case.assertNotIn("https://", residue, name)
+        if check_http:
+            residue = residue.replace("http://127.0.0.1", "")
+            case.assertNotIn("http://", residue, name)
+
+
+def assert_m3_guards(case, server, paths, *, token, get, secret="",
+                     post_path=None, json_path=None):
+    """Criterion M3: one token, one host guard, one read-only verb.
+
+    Three files asserted the same middleware over different URL lists (#184).
+    The middleware is ``workbench_ui_serve``'s; only the paths differ, so the
+    paths are the argument and the assertion lives here.
+
+    ``get(server, path, token=None, host=None) -> (status, body)`` keeps each
+    file's own request helper -- their signatures differ and reconciling them
+    would be a second change hidden inside this one.
+    """
+    for path in paths:
+        status, body = get(server, path)
+        case.assertEqual(status, 401, path)
+        if secret:
+            case.assertNotIn(secret, body, path)
+    status, _body = get(server, paths[0], token=token, host="evil.example:80")
+    case.assertEqual(status, 421)
+    if json_path:
+        status, body = get(server, json_path)
+        case.assertEqual(status, 401, json_path)
+        case.assertNotIn("<html", body, json_path)
+    if post_path:
+        url = f"http://127.0.0.1:{server.server_address[1]}{post_path}"
+        url += ("&" if "?" in url else "?") + f"t={token}"
+        request = urllib.request.Request(url, data=b"{}", method="POST")
+        try:
+            urllib.request.urlopen(request, timeout=10)
+            case.fail("POST 不该成功")
+        except urllib.error.HTTPError as exc:
+            case.assertEqual(exc.code, 405)
+
+
+__all__ = ["TEMPTING", "assert_m3_guards", "assert_page_invariants", "block",
+           "free_port", "get", "get_quiet", "hammer", "page_modules",
            "third_party_imports", "tree", "wait_file", "wait_until"]

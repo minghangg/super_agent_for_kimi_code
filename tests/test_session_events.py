@@ -19,28 +19,25 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import workbench_support
+
 from super_agent import session_events
 
-
-def _joined(*parts: str) -> str:
-    """Assemble the private checkout name from fragments (privacy gate)."""
-    return "".join(parts)
-
-
-HERE = Path(__file__).resolve()
-LWA = HERE.parents[2] / _joined("Lai", "ke_work_with_", "agent")
-TOOLS = LWA / "tools"
-HAVE_LWA = (TOOLS / "sess_events.py").is_file()
-PROJECTS_FILE = LWA / "config" / "gh_projects.json"
+LWA = workbench_support.workbench_root()
+TOOLS = workbench_support.tool_dirs(LWA) if LWA is not None else []
+HAVE_LWA = workbench_support.tool("sess_events", LWA) is not None
+PROJECTS_FILE = workbench_support.config_file("gh_projects.json", LWA)
 
 
 def any_project_key() -> str:
     """A registered project name from the workbench config (no literal needed)."""
+    if PROJECTS_FILE is None:
+        return ""
     try:
         data = json.loads(PROJECTS_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
-    keys = sorted((data.get("projects") or {}))
+    keys = sorted(data.get("projects") or {})
     return keys[0] if keys else ""
 
 EVENT_TYPES_SEVEN = ("session.created", "session.archived", "session.restored",
@@ -67,7 +64,8 @@ SID_NEVER = "session_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 def _load(name: str):
     """Import a workbench tool by file path (they are not a package)."""
     import importlib.util
-    spec = importlib.util.spec_from_file_location(name, TOOLS / f"{name}.py")
+    path = workbench_support.tool(name, LWA)
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -84,7 +82,10 @@ class SessionStreamBase(unittest.TestCase):
                      ("SESS_EVENTS_STATE_DIR", "KIMI_BUS_MODE")}
         os.environ["SESS_EVENTS_STATE_DIR"] = str(self.root)
         os.environ["KIMI_BUS_MODE"] = "direct"
-        sys.path.insert(0, str(TOOLS))
+        # Both tool directories, so a tool's peer imports resolve after the
+        # migration split ``tools/`` in two (#184).
+        for directory in reversed(TOOLS):
+            sys.path.insert(0, str(directory))
         self.ev = _load("sess_events")
 
     def tearDown(self) -> None:
@@ -93,8 +94,9 @@ class SessionStreamBase(unittest.TestCase):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = val
-        if str(TOOLS) in sys.path:
-            sys.path.remove(str(TOOLS))
+        for directory in TOOLS:
+            while str(directory) in sys.path:
+                sys.path.remove(str(directory))
         self._tmp.cleanup()
 
     # ------------------------------------------------------------------ helpers
@@ -109,7 +111,9 @@ class SessionStreamBase(unittest.TestCase):
         env = dict(os.environ)
         env["SESS_EVENTS_STATE_DIR"] = str(self.root)
         env["KIMI_BUS_MODE"] = "direct"
-        return subprocess.run([sys.executable, str(TOOLS / args[0]), *args[1:]],
+        path = workbench_support.tool(args[0], LWA)
+        self.assertIsNotNone(path, f"workbench tool {args[0]} not found")
+        return subprocess.run([sys.executable, str(path), *args[1:]],
                               capture_output=True, text=True, timeout=120, env=env)
 
 

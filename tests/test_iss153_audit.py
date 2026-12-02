@@ -36,6 +36,7 @@ from tempfile import TemporaryDirectory
 
 import page_support
 from health_support import AGENT_DOC, ALLOWLIST
+from page_support import assert_m3_guards
 
 from super_agent import (
     agent_config,
@@ -324,17 +325,18 @@ class TestSurface(Bench):
             self.assertIn("events.jsonl" if "event" in path else "ledger.jsonl",
                           body, path)
 
-    def test_without_the_token_both_pages_are_401(self):
-        server, _token = self.serve()
-        for path in ("/events", "/audit", "/api/events.json"):
-            sep = "?" if "?" not in path else "&"
-            code, _body = self.get(server, f"{path}{sep}t=wrong", "expected")
-            self.assertEqual(code, 401, path)
+    def test_without_the_token_the_pages_are_401_and_a_foreign_host_is_421(self):
+        # Same middleware as #148/#152; this file's request helper takes the
+        # token positionally and the host as a headers dict, so it is adapted
+        # here rather than changed everywhere (#184).
+        def get(server, path, *, token=None, host=None):
+            return self.get(server, path, token or "wrong",
+                            {"Host": host} if host else None)
 
-    def test_a_foreign_host_is_refused(self):
         server, token = self.serve()
-        code, _body = self.get(server, "/audit", token, {"Host": "example.com"})
-        self.assertEqual(code, 421)
+        assert_m3_guards(self, server, ("/events", "/audit"),
+                         token=token, get=get, secret="owner/",
+                         json_path="/api/events.json")
 
     def test_a_get_writes_nothing_across_the_whole_tree(self):
         """判据 1: 遍历后整树 (mtime_ns, size) 全等."""

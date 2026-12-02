@@ -42,30 +42,26 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from super_agent import at_serve, config, markers
+import workbench_support
+
+from super_agent import at_serve, config
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine
 from super_agent.store import Store
 
+
 def _lwa_root() -> Path | None:
-    raw = os.environ.get("LWA_ROOT") or ""
-    candidates = [Path(raw)] if raw else []
-    candidates.append(Path(__file__).resolve().parent.parent.parent
-                      / "<private-workbench>")
-    for path in candidates:
-        if (path / "tools" / "gh_issue.py").is_file():
-            return path
-    return None
+    return workbench_support.workbench_root()
 
 
 LWA = _lwa_root()
+GH_ISSUE = workbench_support.tool("gh_issue", LWA) if LWA is not None else None
 
 
 def _producer_target() -> tuple[str, str]:
@@ -79,8 +75,10 @@ def _producer_target() -> tuple[str, str]:
     if LWA is None:
         return "demo", "owner/demo"
     try:
-        data = json.loads((LWA / "config" / "gh_projects.json")
-                          .read_text(encoding="utf-8"))
+        path = workbench_support.config_file("gh_projects.json", LWA)
+        if path is None:
+            return "demo", "owner/demo"
+        data = json.loads(path.read_text(encoding="utf-8"))
         projects = data.get("projects") or {}
     except (OSError, ValueError, AttributeError):
         return "demo", "owner/demo"
@@ -98,6 +96,9 @@ REPO = _REPO_RAW.strip().lower()
 THREAD = f"{REPO}#64"                 # what the engine keys by
 CLI_KEY = f"{PROJECT}#64"             # what gh_issue.bind writes
 AT_SID = "session_77777777-7777-4777-8777-777777777777"
+#: The key the producer binds and the key the verdict must name. ISS-88 made a
+#: verdict without one unverified; E3 predates that and kept sending none.
+AT_KEY = "at-e2e-8c41d2f7"
 OTHER_REPO = "owner/other"
 
 
@@ -208,7 +209,7 @@ class Base(unittest.TestCase):
         self.tmp.cleanup()
 
     # ------------------------------------------------------------ the producer
-    def bind_at(self, session=AT_SID, name="at-e2e-8c41d2f7", issue=64):
+    def bind_at(self, session=AT_SID, name=AT_KEY, issue=64):
         """Run the real ``gh_issue.py bind --bind-role at``.
 
         Not a helper that writes JSON - it shells out to the workbench CLI, so
@@ -216,10 +217,10 @@ class Base(unittest.TestCase):
         all exercised. A test that writes the file itself cannot fail when the
         producer rejects ``at``.
         """
-        if LWA is None:
+        if LWA is None or GH_ISSUE is None:
             self.skipTest("workbench not found; set LWA_ROOT to run E1-E3")
         proc = subprocess.run(
-            [sys.executable, str(LWA / "tools" / "gh_issue.py"), "bind",
+            [sys.executable, str(GH_ISSUE), "bind",
              "--role", "pm", "--project", PROJECT, "--issue", str(issue),
              "--bind-role", "at", "--session", session, "--name", name],
             cwd=str(LWA), capture_output=True, text=True,
@@ -256,7 +257,7 @@ class Base(unittest.TestCase):
         from super_agent import session_events
         rows = [
             {"seq": 1, "at": "2026-11-13T10:00:00+00:00",
-             "type": session_events.CREATED, "sid": AT_SID, "key": "at-e2e-8c41d2f7"},
+             "type": session_events.CREATED, "sid": AT_SID, "key": AT_KEY},
             {"seq": 2, "at": "2026-11-13T10:00:01+00:00",
              "type": session_events.BOUND, "sid": AT_SID, "key": THREAD,
              "role": "at", "issue": 64},
@@ -335,7 +336,7 @@ class E3AnswerComesBack(Base):
         try:
             engine = self.engine(engine_cfg={"at_question_port": port,
                                              "session_events_path": str(self.events)})
-            self.source.add(9100, QUESTIONS)
+            self.source.add(9100, QUESTIONS, session_key=AT_KEY)
             engine.run_once()
             payloads = self.bus.payloads("event.agent.supervisor")
             self.assertEqual(len(payloads), 1)
@@ -363,7 +364,7 @@ class E3AnswerComesBack(Base):
         self.assertEqual(self.bind_at().returncode, 0)
         self.write_bind_stream()
         engine = self.engine(engine_cfg={"at_question_port": 59999})
-        self.source.add(9100, QUESTIONS)
+        self.source.add(9100, QUESTIONS, session_key=AT_KEY)
         engine.run_once()
         files = list((self.state / "atserve" / "questions").glob("*.json"))
         self.assertEqual(len(files), 1)

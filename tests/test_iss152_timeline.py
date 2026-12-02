@@ -31,6 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from page_support import assert_m3_guards, assert_page_invariants
+
 from super_agent import (
     agent_config,
     workbench_root,
@@ -356,30 +358,14 @@ class TestNoWrites(_Bench):
 class TestReuseOfM3(_Bench):
     """硬判据 5: the new routes sit behind the existing token and host guard."""
 
-    def test_without_the_token_the_new_pages_are_401(self):
-        server, _ = self.serve()
-        for path in ("/timeline?issue=81", "/backlog", "/search?q=81",
-                     "/api/timeline.json?issue=81"):
-            status, body = self.get(server, path)
-            self.assertEqual(status, 401, path)
-            self.assertNotIn("owner/demo", body)
-
-    def test_a_foreign_host_is_421(self):
+    def test_the_new_routes_reuse_the_token_and_host_guard(self):
         server, token = self.serve()
-        status, _body = self.get(server, "/timeline?issue=81", token=token,
-                                 host="evil.example:80")
-        self.assertEqual(status, 421)
-
-    def test_a_writing_verb_is_405(self):
-        server, token = self.serve()
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_address[1]}/timeline?t={token}",
-            data=b"{}", method="POST")
-        try:
-            urllib.request.urlopen(request, timeout=10)
-            self.fail("POST 不该成功")
-        except urllib.error.HTTPError as exc:
-            self.assertEqual(exc.code, 405)
+        assert_m3_guards(
+            self, server,
+            ("/timeline?issue=81", "/backlog", "/search?q=81"),
+            token=token, get=self.get, secret="owner/demo",
+            json_path="/api/timeline.json?issue=81",
+            post_path="/timeline")
 
 
 class TestBacklog(_Bench):
@@ -541,22 +527,13 @@ class TestPageRules(_Bench):
         return server_rows
 
     def test_every_page_is_a_document_with_one_h1(self):
-        for name, page in self.render_all().items():
-            self.assertIn('<html lang="zh-CN">', page, name)
-            self.assertEqual(page.count("<h1>"), 1, name)
-
-    def test_every_table_has_a_caption_and_no_script(self):
-        for name, page in self.render_all().items():
-            self.assertEqual(page.count("<table>"), page.count("<caption>"), name)
-            self.assertNotIn("<script", page, name)
-
-    def test_no_external_asset_is_referenced(self):
-        """Only the GitHub permalink earns a URL; nothing is fetched at render."""
-        for name, page in self.render_all().items():
-            residue = page.replace("https://github.com/owner/demo/issues/81", "")
-            residue = residue.replace("#issuecomment-", "")
-            self.assertNotIn("https://", residue, name)
-            self.assertNotIn("http://", residue.replace("http://127.0.0.1", ""), name)
+        # ``#issuecomment-`` is the permalink fragment prefix, not a URL; it is
+        # stripped alongside the permalink so the "no external asset" sweep can
+        # see the rest of the page.
+        assert_page_invariants(
+            self, self.render_all(), check_http=True,
+            allow_urls=("https://github.com/owner/demo/issues/81",
+                        "#issuecomment-"))
 
     def test_a_hostile_verdict_string_is_escaped(self):
         index = json.loads(json.dumps(INDEX))

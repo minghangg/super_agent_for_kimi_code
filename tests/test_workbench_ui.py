@@ -29,9 +29,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import ClassVar
 
-from page_support import page_modules, third_party_imports
+from page_support import (
+    TEMPTING,
+    assert_page_invariants,
+    page_modules,
+    third_party_imports,
+)
 
 from super_agent import (
     agent_config,
@@ -534,27 +538,8 @@ class TestPages(_Workbench):
         }
 
     def test_every_page_is_a_document_with_one_h1(self):
-        for name, page in self.render_all().items():
-            self.assertIn('<html lang="zh-CN">', page, name)
-            head = page.split("</head>", 1)[0]
-            self.assertIn('<meta charset="utf-8">', head, name)
-            self.assertEqual(page.count("<h1>"), 1, name)
-
-    def test_no_external_asset_is_referenced(self):
-        for name, page in self.render_all().items():
-            self.assertNotIn("<script", page, name)
-            self.assertNotIn("http://", page.replace("http://127.0.0.1", ""), name)
-            self.assertNotIn("https://", page, name)
-
-    def test_every_table_has_a_caption(self):
-        """A ``<table>`` without a caption has no accessible name at all.
-
-        Measured on the first delivery: three tables per page and every one of
-        them announced as "table" with nothing to tell them apart.
-        """
-        for name, page in self.render_all().items():
-            self.assertEqual(page.count("<table>"), page.count("<caption>"),
-                             f"{name}：每个 table 都要有 caption")
+        assert_page_invariants(self, self.render_all(), require_meta=True,
+                               check_http=True)
 
     def test_every_page_offers_a_skip_link_to_main(self):
         """``<main>`` is reachable by keyboard without tabbing the whole nav."""
@@ -734,14 +719,6 @@ class TestDependencies(unittest.TestCase):
         self.assertTrue(any("aiohttp" in item for item in named), named)
         self.assertTrue(any("tzdata" in item for item in named), named)
 
-    #: Third-party names a page like this is tempted to reach for. The list is
-    #: explicit rather than "anything not in the stdlib": the assertion must be
-    #: readable, and a new dependency would also have to appear in
-    #: ``pyproject.toml``, which the case above pins.
-    TEMPTING: ClassVar[frozenset[str]] = frozenset({
-        "aiohttp", "requests", "flask", "fastapi", "jinja2", "django",
-        "starlette", "tornado", "bottle"})
-
     def test_the_new_modules_import_no_third_party_package(self):
         """The dependency rule, from the one implementation in ``page_support``.
 
@@ -751,7 +728,7 @@ class TestDependencies(unittest.TestCase):
         pins.
         """
         for path in page_modules(ROOT):
-            hits = third_party_imports(path, self.TEMPTING)
+            hits = third_party_imports(path, TEMPTING)
             self.assertEqual(hits, [], f"{path.name}: {hits}")
 
     def test_the_page_is_started_by_the_launcher_and_not_by_autostart(self):

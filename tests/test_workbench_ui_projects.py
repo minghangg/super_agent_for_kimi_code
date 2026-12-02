@@ -30,6 +30,8 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from page_support import assert_m3_guards, assert_page_invariants
+
 from super_agent import (
     agent_config,
     workbench_root,
@@ -397,35 +399,12 @@ class TestNoWrites(_Workbench):
 class TestReuseOfM3(_Workbench):
     """Criterion 4: the project routes sit behind the existing token and guard."""
 
-    def test_criterion_4_without_the_token_the_project_page_is_401(self):
-        server, _ = self.serve()
-        for path in ("/projects", "/projects/alpha", "/api/projects.json"):
-            status, body = self.get(server, path)
-            self.assertEqual(status, 401, path)
-            self.assertNotIn("owner/alpha", body)
-
-    def test_criterion_4_a_foreign_host_is_421_on_the_project_page(self):
+    def test_criterion_4_the_project_routes_reuse_the_token_and_host_guard(self):
         server, token = self.serve()
-        status, body = self.get(server, "/projects", token=token,
-                                host="evil.example:80")
-        self.assertEqual(status, 421, body)
-
-    def test_the_api_path_answers_401_as_json_not_html(self):
-        server, _ = self.serve()
-        status, body = self.get(server, "/api/projects.json")
-        self.assertEqual(status, 401)
-        self.assertNotIn("<html", body)
-
-    def test_a_writing_verb_on_the_project_page_is_405(self):
-        server, token = self.serve()
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_address[1]}/projects?t={token}",
-            data=b"{}", method="POST")
-        try:
-            urllib.request.urlopen(request, timeout=10)
-            self.fail("POST 不该成功")
-        except urllib.error.HTTPError as exc:
-            self.assertEqual(exc.code, 405)
+        assert_m3_guards(
+            self, server, ("/projects", "/projects/alpha"),
+            token=token, get=self.get, secret="owner/alpha",
+            json_path="/api/projects.json", post_path="/projects")
 
 
 class TestRoutes(_Workbench):
@@ -539,18 +518,7 @@ class TestPageRules(_Workbench):
         }
 
     def test_every_page_is_a_document_with_one_h1(self):
-        for name, page in self.pages().items():
-            self.assertIn('<html lang="zh-CN">', page, name)
-            self.assertEqual(page.count("<h1>"), 1, name)
-
-    def test_every_table_has_a_caption(self):
-        for name, page in self.pages().items():
-            self.assertEqual(page.count("<table>"), page.count("<caption>"), name)
-
-    def test_no_external_asset_is_referenced(self):
-        for name, page in self.pages().items():
-            self.assertNotIn("<script", page, name)
-            self.assertNotIn("https://", page, name)
+        assert_page_invariants(self, self.pages())
 
     def test_the_nav_marks_the_project_page_current(self):
         page = self.pages()["projects"]

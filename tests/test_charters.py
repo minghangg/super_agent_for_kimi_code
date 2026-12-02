@@ -28,6 +28,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import workbench_support
+
 from super_agent import agent_config, charters, dispatch_cli
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -237,7 +239,7 @@ class NoPrivateNames(unittest.TestCase):
     def test_the_shipped_charters_pass_the_privacy_gate_patterns(self):
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-        from privacy_gate import PATTERNS  # noqa: PLC0415
+        from privacy_gate import PATTERNS
 
         root = Path(__file__).resolve().parent.parent / "rules" / "charters"
         hits = {}
@@ -452,8 +454,9 @@ class CrossReferences(unittest.TestCase):
         every packaging difference is a de-privatising one -- the packaged text
         carries no private spelling, and no rule line was lost.
         """
-        wb = (Path(__file__).resolve().parents[2] / WORKBENCH_NAME
-              / "rules" / "shared" / "rules")
+        root_wb = workbench_support.workbench_root()
+        wb = (root_wb / "new_workbench" / "rules" / "shared" / "rules"
+              if root_wb is not None else Path(""))
         if not wb.is_dir():
             self.skipTest("no workbench copy on this machine")
         root = Path(charters.__file__).resolve().parents[1]

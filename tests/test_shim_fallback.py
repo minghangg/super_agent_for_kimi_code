@@ -25,8 +25,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import workbench_support
 from support_import_blocker import blocker_source
-
 from test_decide_watch import Fixture
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,11 +52,21 @@ class ShimFallback(Fixture):
         self.assertIn("RAISED super_agent.", proc.stdout)
 
     def test_whole_package_missing_falls_back_to_legacy_exports(self):
-        lwa_tools = Path("D:" + "/" + "github" + "/" + ("lai" + "ke") + "_work_with_agent/tools")
-        shim = lwa_tools / "decide_watch.py"
-        legacy = lwa_tools / "decide_watch_legacy.py"
-        if not shim.is_file() or not legacy.is_file():
-            self.skipTest("phase B shim not present yet")
+        """The shim's fallback, run against where the shim actually lives now.
+
+        ``tools/`` was split by the migration into ``legal/`` and
+        ``new_workbench/``, so the old fixed path found nothing and this case
+        skipped even though both the shim and its legacy copy were present one
+        directory over (#184). ``workbench_support.tool`` is the one place that
+        knows the new locations.
+        """
+        shim = workbench_support.tool("decide_watch")
+        if shim is None:
+            self.skipTest("the decide_watch shim is not in this checkout")
+        legacy = shim.parent / "decide_watch_legacy.py"
+        if not legacy.is_file():
+            self.skipTest("the shim has no legacy copy beside it")
+        lwa_tools = shim.parent
         code = (
             "import sys\n"
             + blocker_source(
@@ -68,7 +78,8 @@ class ShimFallback(Fixture):
             "print('HASH', decide_watch.LEGACY_FALLBACK_HASH[:12])\n"
             "print('SELFTEST', hasattr(decide_watch, 'self_test'))\n"
         ) % str(lwa_tools)
-        proc = subprocess.run([sys.executable, "-c", code], cwd=str(lwa_tools.parent),
+        proc = subprocess.run([sys.executable, "-c", code],
+                              cwd=str(lwa_tools.parent),
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("decide_watch_legacy.py", proc.stdout)

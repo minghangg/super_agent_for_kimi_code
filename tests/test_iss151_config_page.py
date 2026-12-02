@@ -19,6 +19,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from page_support import assert_page_invariants
+
 from super_agent import (
     workbench_ui_config_page as page_mod,
 )
@@ -64,14 +66,7 @@ class TestMarkup(_Base):
     """The three rules every page of this service is held to."""
 
     def test_one_h1_and_no_script(self):
-        page = self.render()
-        self.assertEqual(page.count("<h1>"), 1)
-        self.assertNotIn("<script", page)
-        self.assertNotIn("https://", page)
-
-    def test_every_table_has_a_caption(self):
-        page = self.render()
-        self.assertEqual(page.count("<table>"), page.count("<caption>"))
+        assert_page_invariants(self, {"config": self.render()})
 
     def test_the_skip_link_precedes_the_nav(self):
         page = self.render()
