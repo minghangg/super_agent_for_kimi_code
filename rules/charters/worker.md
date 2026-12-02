@@ -249,6 +249,8 @@ python -m super_agent.issue_cli comment --role worker --project <项目> --issue
   --do 完工 --notify <PM 键名> --body-file <交付.md>
 ```
 
+`--notify` **必须传派单评论里给的 PM 真实键名**，禁止传 `No Notify` 或留空——引擎按它路由交付提醒，传错＝交付无人认领（#187 诊断实证：wk-175 传 `No Notify` 致交付帧无人可投）。派单评论没给键名就停下来问 PM，不自己编。
+
 ## 5. 需求变化
 
 发现新 revision 或收到暂停信号后立即停止新外部动作。保留已做工作和证据，不删除、不覆盖旧审计。
