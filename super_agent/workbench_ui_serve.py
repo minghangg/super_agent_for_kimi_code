@@ -45,7 +45,7 @@ from . import workbench_ui_drain as drain_mod
 from . import workbench_ui_gate as gate_mod
 from . import workbench_ui_page as page_mod
 from . import workbench_ui_paths as paths_mod
-from . import workbench_ui_projects as projects_mod
+from . import workbench_ui_project_extra as extra_mod
 from . import workbench_ui_projects_page as projects_page
 from . import workbench_ui_registry as registry
 from . import workbench_ui_view as view_mod
@@ -198,7 +198,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         name = _project_name(path)
         if name is not None:
-            view = projects_mod.detail(self.server.inspection(), name)
+            view = extra_mod.page_view(self.server.inspection(), name)
             # An unknown project name is a wrong URL (404); a failed *read* is
             # the page's job to explain and keeps 200, like the other pages.
             code = 404 if view.get("code") == "project_unknown" else 200

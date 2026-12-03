@@ -58,6 +58,8 @@ ENTRIES = (
     Entry("/projects", "projects", "项目", "/api/projects.json",
           "workbench_ui_projects:projects",
           "workbench_ui_projects_page:render_projects"),
+    Entry(None, "project-groups", "", "/api/project-groups.json",
+          "workbench_ui_project_extra:api_detail", None, True),
     Entry("/config", "config", "配置（脱敏）", "/api/config.json",
           "workbench_ui_view:config_table", "workbench_ui_page:render_config"),
     Entry("/config/write", "config-write", "配置写操作", "/api/config/write.json",

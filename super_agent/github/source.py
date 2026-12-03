@@ -51,6 +51,9 @@ class LiveSource:
         self.on_hold_labels = tuple(
             str(x) for x in (on_hold_labels or ()) if str(x or "").strip())
         self._labels_by_issue: dict[int, list] = {}
+        #: Set by :meth:`issues_with_labels`: whether that read covered every
+        #: open issue, or only the first page of them.
+        self._listing_complete = False
 
     def _get_with_headers(self, path: str, query: dict | None = None):
         """``(payload, headers)``: the same GET, keeping the response headers.
@@ -110,11 +113,13 @@ class LiveSource:
         detail request per issue (#134 P1-1). The dict holds the whole page,
         not just the returned prefix, so a later ``flow()`` for an issue the
         ``limit`` cut off is still answerable from the same read.
+
+        **One page only.** ``per_page=100`` with no follow-up request means a
+        repository with more open issues than that leaves the rest out — which
+        is why :meth:`listing_complete` exists and why #178's reader asks it
+        before treating an absent number as a closed one.
         """
-        rows = self._get(f"/repos/{self.repo}/issues",
-                         {"state": "open", "per_page": 100})
-        if not isinstance(rows, list):
-            raise SourceError("unexpected issues payload")
+        rows, complete = self._get_listing()
         held = set(self.on_hold_labels)
         out, labels = [], {}
         for row in rows:
@@ -133,7 +138,31 @@ class LiveSource:
             out.append(number)
             if len(out) >= int(limit):
                 break
+        self._listing_complete = complete
         return out, labels
+
+    def _get_listing(self) -> tuple[list, bool]:
+        """``(rows, complete)`` for the open-issues page.
+
+        ``complete`` is ``len(rows) < 100``: the request asks for one page, so a
+        full page means there may be more. It travels with the rows because the
+        snapshot writer needs it, and a caller that had to re-derive it would be
+        a second reader of the same page size.
+        """
+        rows = self._get(f"/repos/{self.repo}/issues",
+                         {"state": "open", "per_page": 100})
+        if not isinstance(rows, list):
+            raise SourceError("unexpected issues payload")
+        return rows, len(rows) < 100
+
+    def listing_complete(self) -> bool:
+        """Whether the last :meth:`issues_with_labels` covered every open issue.
+
+        ``False`` before the first listing: an answer nobody fetched is not a
+        complete one, and the reader that caches the snapshot must not record a
+        completeness it never measured.
+        """
+        return bool(getattr(self, "_listing_complete", False))
 
     def flow(self, issue: int) -> str:
         number = int(issue)

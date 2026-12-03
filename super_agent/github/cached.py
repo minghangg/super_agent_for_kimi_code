@@ -45,9 +45,20 @@ class CachedLiveSource:
         the snapshot instead of one detail GET per issue (P1-1).
         """
         rows, labels = self._read_listing()
-        cache.write_issues(rows, labels=labels, root=self._cache_root())
+        cache.write_issues(rows, labels=labels, root=self._cache_root(),
+                           complete=self._read_complete())
         self._labels = labels
         return [int(x) for x in rows[:max(0, int(limit))]]
+
+    def _read_complete(self) -> bool:
+        """Whether the backend's listing covered every open issue.
+
+        ``LiveSource`` answers through :meth:`listing_complete`; a backend that
+        has no opinion is treated as incomplete, because recording 「完整」 for
+        a read nobody measured is the failure #178 paid for.
+        """
+        reader = getattr(self.backend, "listing_complete", None)
+        return bool(reader()) if callable(reader) else False
 
     def probe(self, issue: int) -> str:
         """``doctor()``'s reachability check: no snapshot write (P0-1).

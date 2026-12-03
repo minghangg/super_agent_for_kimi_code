@@ -153,6 +153,17 @@ def detail(insp: dict, name: str) -> dict:
         return {"ok": False, "code": "project_unknown",
                 "errors": [f"allowlist 里没有项目 {name!r}；现有：{known}"],
                 "warnings": []}
+    return detail_rows(ctx, data, row)
+
+
+def detail_rows(ctx: dict, data: dict, row: dict) -> dict:
+    """The #148 buckets for one project, from a context and a summary already read.
+
+    Shared with :func:`super_agent.workbench_ui_project_extra.page_view`, which
+    needs the same rows beside its own grouping: a page that read the ledger
+    once and the assignment rows twice would answer two questions from two
+    moments of a file the engine rewrites every round.
+    """
     book = ctx["book"]
     repo = issuekey.repo_full(row["repo"])
     rows = [rec for rec in book["records"] if _repo_of(rec) == repo] if book["ok"] else []

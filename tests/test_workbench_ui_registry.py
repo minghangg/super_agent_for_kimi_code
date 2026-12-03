@@ -41,8 +41,11 @@ ROOT = Path(__file__).resolve().parent.parent
 #:
 #: ``/health`` and ``/api/health.json`` were appended in 批 2, and ``/timeline``,
 #: ``/backlog`` and ``/search`` (with their APIs) in #152. ``/events`` and
-#: ``/audit`` (with their APIs) joined in #153, and ``/overview`` with
-#: ``/api/global.json`` in #177. That edit is the point
+#: ``/audit`` (with their APIs) joined in #153, ``/overview`` with
+#: ``/api/global.json`` in #177, and ``/api/project-groups.json`` in #178 (the
+#: per-project grouping's JSON beside the page it feeds — it adds no route, so
+#: the pattern route ``/projects/<项目短名>`` stays the only entry for detail
+#: pages). That edit is the point
 #: of the criterion, not an exemption from it: the list may only **grow by a row
 #: that a later batch registered**, never lose a path, and a path that disappears
 #: is still red. A subset comparison would have accepted exactly the regression
@@ -57,6 +60,7 @@ PUBLISHED_BEFORE = (
     "/api/backups.json", "/api/projects.json", "/api/health.json",
     "/api/timeline.json", "/api/backlog.json", "/api/search.json",
     "/api/events.json", "/api/audit.json", "/api/global.json",
+    "/api/project-groups.json",
     "/api/backups/<包名>/verify.json",
 )
 

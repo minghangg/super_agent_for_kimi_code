@@ -30,6 +30,11 @@ from ..session_map_store import write_atomic
 
 CACHE_DIR = "github_cache"
 
+#: How many open issues one listing page holds. The reader of the snapshot uses
+#: it to answer 「这张表完整吗」: a page that came back short is the last page, so
+#: an issue absent from it is closed; a full page may be followed by more.
+LIST_PAGE_SIZE = 100
+
 
 def cache_root() -> Path:
     """Where the cache lives: ``<engine-state>/github_cache``."""
@@ -62,7 +67,8 @@ def read_issues(root: Path | None = None) -> list | None:
 
 
 def write_issues(rows: list, *, labels: dict | None = None,
-                 etags: dict | None = None, root: Path | None = None) -> None:
+                 etags: dict | None = None, root: Path | None = None,
+                 complete: bool = True) -> None:
     """Store the **full** issues listing after a successful network read.
 
     Callers must pass the whole listing, never a ``limit``-truncated answer:
@@ -72,6 +78,12 @@ def write_issues(rows: list, *, labels: dict | None = None,
     ``labels`` is the ``{number: labels}`` map from the same request. It is
     stored beside the numbers so a ``flow()`` answer needs no second request
     (#134 P1-1).
+
+    ``complete`` says whether the listing covers **every** open issue. The live
+    source reads one page of 100, so on a repository with more open issues than
+    that a reader cannot conclude 「不在这张表里 ⇒ 已关」 — and #178 measured the
+    cost of trying: 15 closed issues reported as leftovers. ``meta.json`` keeps
+    the flag so the reader asks the question the file can answer.
     """
     base = root or cache_root()
     _write(base / "issues.json", list(rows))
@@ -79,6 +91,7 @@ def write_issues(rows: list, *, labels: dict | None = None,
                                  for k, v in (labels or {}).items()})
     _write(base / "meta.json", {
         "fetched_at": time.time(), "count": len(rows), "etags": dict(etags or {}),
+        "complete": bool(complete),
     })
 
 

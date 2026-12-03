@@ -26,7 +26,9 @@ import html
 
 from . import workbench_ui_query as query_mod
 from .workbench_ui_page import kv, page, table, warnings
+from .workbench_ui_project_extra import DAYS_KEY, HOLD_LABEL
 from .workbench_ui_shell import UNKNOWN, refusal
+from .workbench_ui_timeline import comment_url
 
 #: The stage columns of A3, in the order :data:`workbench_ui_projects.STAGES`
 #: defines them; the label is what the page prints.
@@ -113,7 +115,7 @@ def _records(row: dict) -> str:
 
 
 def render_project(view: dict, name: str) -> str:
-    """One project: its in-flight assignments (A2) and the closed ones (folded)."""
+    """One project: work in hand, leftovers and recent closes (#148 + #178)."""
     title = f"项目 {name}"
     if not view.get("ok"):
         return page(title, refusal(title, list(view.get("errors") or [])),
@@ -158,8 +160,109 @@ def render_project(view: dict, name: str) -> str:
             [(f"{len(view['unknown_state'])} 条 assignment 的状态不在引擎的"
               "已知集合里（未计入在飞，也未计入已结束）")], level="未知状态"))
         body.append(_assignment_table(view["unknown_state"], caption="未知状态 assignment"))
+    body.extend(_extra_sections(view))
     body.append('<p class="hint"><a href="/projects">← 回到项目列表</a></p>')
     return page(title, "".join(body), here="projects", project=name)
+
+
+def _extra_sections(view: dict) -> list[str]:
+    """The #178 half, rendered only when the view carries it.
+
+    A dict from :func:`workbench_ui_projects.detail` alone has no ``work`` key,
+    and the #148 tests render exactly that: an absent key means "this page was
+    asked for the assignment view only", not "the grouping failed". Answering
+    ``[]`` keeps the two subjects separable without a second page.
+    """
+    if "work" not in view:
+        return []
+    out = [f'<p class="hint">遗留判据：{_judgement(view)}</p>']
+    for note in view.get("notes") or []:
+        out.append(f'<p class="hint">{html.escape(note)}</p>')
+    out.append("<h2>工作单（在飞）</h2>")
+    out.append(_work_table(view.get("work") or []))
+    out.append("<h2>遗留单</h2>")
+    out.append(_leftover_table(view))
+    out.append("<h2>近期已关（近 "
+               f'{int(view.get("recent_days") or 0)} 天）</h2>')
+    out.append(_closed_table(view))
+    out.append("<h2>状态时间线</h2>")
+    out.append(_timeline_table(view.get("timeline") or []))
+    return out
+
+
+def _judgement(view: dict) -> str:
+    """The rule in words, with the deployment's own N in it."""
+    return (f"挂起（{HOLD_LABEL}）∨ 最近一次活动超过 {view['days']} 天"
+            f"（config/workbench_ui.json 的 {DAYS_KEY}）∨ L3 欠账。"
+            "三者任一成立即列入，表内分别标出是哪一条。")
+
+
+def _days_cell(value) -> str:
+    """An age in days, or 「—」 when it could not be computed."""
+    if value is None:
+        return f'<span class="none">{UNKNOWN}</span>'
+    return f"{value:.1f} 天"
+
+
+def _work_table(rows: list[dict]) -> str:
+    if not rows:
+        return '<p class="empty">无记录：这个项目当前没有非终态 assignment。</p>'
+    cells = [[html.escape(row["thread"]), html.escape(row["role"]),
+              html.escape(row["state_label"]),
+              f'<code>{html.escape(row["session_key"])}</code>'
+              if row["session_key"] else '<span class="none">未绑定会话</span>',
+              html.escape(row["updated_local"]), _days_cell(row["idle_days"])]
+             for row in rows]
+    return table(["thread", "role", "阶段", "在谁手上", "最近活动", "停留"],
+                 cells, caption="工作单", empty="无记录")
+
+
+def _leftover_table(view: dict) -> str:
+    """Held / quiet / owed, with the trigger named per row."""
+    labels = view.get("held") or {}
+    if not labels.get("ok"):
+        return refusal("遗留单", [labels.get("problem") or "标签缓存读不到"], hint=(
+            "挂起一列不可知（不等于 0%）；按「最近活动超过 N 天」仍能判定，"
+            "但「有没有挂起单」这一项无法回答。"))
+    rows = view.get("leftovers") or []
+    if not rows:
+        return (f'<p class="empty">无记录：没有挂起单，也没有超过 '
+                f"{view['days']} 天没动的单。</p>")
+    cells = [[html.escape(row["thread"]), html.escape(row["title"]) or UNKNOWN,
+              "是" if row["held"] else "否", _days_cell(row["idle_days"]),
+              html.escape(row["last"]["kind"]) or UNKNOWN,
+              html.escape(row["last"]["at_local"]) or UNKNOWN]
+             for row in rows]
+    return table(["thread", "标题", "挂起", "静默", "最近事件", "时间"], cells,
+                 caption="遗留单", empty="无记录")
+
+
+def _closed_table(view: dict) -> str:
+    rows = view.get("closed") or []
+    if not rows:
+        return (f'<p class="empty">无记录：近 {view["recent_days"]} 天没有关单。'
+                "</p>")
+    cells = []
+    for row in rows:
+        url = comment_url(row["thread"], row["cid"]) if row["cid"] else ""
+        cid = (f'<a href="{html.escape(url)}">{row["cid"]}</a>' if url
+               else '<span class="none">台账未记录关单评论</span>')
+        cells.append([html.escape(row["thread"]), html.escape(row["closed_local"]),
+                      cid])
+    return table(["thread", "关单时间", "裁决 cid"], cells, caption="近期已关",
+                 empty="无记录")
+
+
+def _timeline_table(rows: list[dict]) -> str:
+    if not rows:
+        return '<p class="empty">无记录：这个项目还没有可读出的事件。</p>'
+    cells = [[html.escape(row["thread"]), html.escape(row["group"]),
+              html.escape(row["kind"]) or UNKNOWN,
+              html.escape(row["text"]) or UNKNOWN,
+              html.escape(row["at_local"]) or UNKNOWN]
+             for row in rows]
+    return table(["thread", "分组", "最近事件", "说明", "时间"], cells,
+                 caption="状态时间线", empty="无记录")
 
 
 #: How many closed assignments a detail page prints. The page is a reading aid,
