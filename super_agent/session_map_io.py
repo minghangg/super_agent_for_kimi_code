@@ -227,3 +227,30 @@ def read_ledger(path: Path) -> tuple[dict, str]:
         if sid:
             out[key] = sid
     return out, ""
+
+
+def read_map_or_problem(path: Path) -> tuple[dict, str]:
+    """``(map, problem)``: the raw map, plus why it could not be read.
+
+    :func:`read_map` answers ``{}`` for both "empty" and "unreadable", which is
+    right for a best-effort reader and wrong for a caller that **decides**
+    something from the answer (``fail_loud.md`` §2.3). ``problem`` is ``""``
+    when the map was read, and a sentence when it was not; an absent file is a
+    normal state and answers ``({}, "")``.
+
+    Reading :func:`read_ledger` for a caller that needs the whole map: that one
+    flattens ``{key: {"id": sid}}`` into ``{key: sid}`` and drops every record
+    without an ``id``, which would silently lose a binding.
+    """
+    text = read_sessions_text(path)
+    if text is None:
+        if not Path(path).exists():
+            return {}, ""
+        return {}, f"读不出：{path}"
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return {}, f"解析失败：{path}（{type(exc).__name__}）"
+    if not isinstance(data, dict):
+        return {}, f"顶层不是对象：{path}"
+    return data, ""

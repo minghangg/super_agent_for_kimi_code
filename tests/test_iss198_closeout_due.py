@@ -34,7 +34,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from super_agent import cli, cli_closeout_options
+from super_agent import cli, cli_closeout_options, close_unbind
 from super_agent.engine_parts import closeout as closeout_mod
 from super_agent.pidlock import PidLock
 from super_agent.store import Store
@@ -104,6 +104,51 @@ class Ended(unittest.TestCase):
             index, retireable=lambda thread: True,
             issue_state=lambda n: "closed", limit=10)
         self.assertEqual(found, [(THREAD, 175)])
+
+
+class Bindings(unittest.TestCase):
+    """#198 QA 7373606840: "no binding" and "could not read the map" differ.
+
+    ``session_broker.read_issue_sessions`` answers ``{}`` for both, because it
+    reads through ``session_map_io.read_map`` (a reader that only needs "best
+    effort"). Deciding whether to unbind is not best effort: a corrupt map that
+    reads as ``{}`` produced the same line a clean ledger produces.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = {"engine": {"session_state_dir": str(self.root)}}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def path(self) -> Path:
+        from super_agent import session_ledger
+        return session_ledger.issue_sessions_path(self.cfg)
+
+    def test_an_absent_map_is_not_a_problem(self):
+        roles, problem = close_unbind.read_bindings(self.cfg)
+        self.assertEqual((roles, problem), ({}, ""))
+
+    def test_a_clean_map_reports_no_problem(self):
+        self.path().write_text(json.dumps(
+            {THREAD: {"qa": {"session": "q"}, "pm": {"session": "p"}}}),
+            encoding="utf-8")
+        roles, problem = close_unbind.read_bindings(self.cfg)
+        self.assertEqual(problem, "")
+        self.assertEqual(roles[THREAD], ["qa"], "pm 不随单离开")
+
+    def test_a_corrupt_map_is_named_not_read_as_empty(self):
+        self.path().write_text("{not json", encoding="utf-8")
+        roles, problem = close_unbind.read_bindings(self.cfg)
+        self.assertEqual(roles, {})
+        self.assertIn("解析失败", problem)
+
+    def test_a_non_object_map_is_named(self):
+        self.path().write_text("[]", encoding="utf-8")
+        _roles, problem = close_unbind.read_bindings(self.cfg)
+        self.assertIn("顶层不是对象", problem)
 
 
 class Cli(unittest.TestCase):
@@ -177,6 +222,54 @@ class Cli(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         self.assertIn("nothing to do", text)
         self.assertEqual(self.bindings(), {})
+
+    def test_a_corrupt_map_fails_loudly_instead_of_nothing_to_do(self):
+        """QA 7373606840: a corrupt map must not read as "no leftovers".
+
+        Before the fix the corrupt file went through ``session_map_io.read_map``
+        (``{}``) and the command answered ``nothing to do`` with ``rc=0`` - the
+        same output a clean ledger gives, so all seven stale threads would go
+        untouched and nobody could tell.
+        """
+        self.seed(row("asg_175_worker_1"))
+        (self.state / "issue_sessions.json").write_text("{not json",
+                                                        encoding="utf-8")
+        rc, text = self.run_cli()
+        self.assertEqual(rc, 3, text)
+        self.assertIn("绑定表读不出", text)
+        self.assertNotIn("nothing to do - no closed thread", text,
+                         "坏 map 不许与干净账本同形")
+
+    def test_an_absent_map_is_still_a_clean_ledger(self):
+        """A fresh state dir has no map at all; that must stay quiet."""
+        self.seed(row("asg_175_worker_1"))
+        rc, text = self.run_cli()
+        self.assertEqual(rc, 0, text)
+        self.assertIn("nothing to do", text)
+
+    def test_the_corrupt_map_is_recorded_in_the_run_event(self):
+        self.seed(row("asg_175_worker_1", status="working", archived="",
+                      closed_out=""))
+        (self.state / "issue_sessions.json").write_text("{not json",
+                                                        encoding="utf-8")
+        rc, _text = self.run_cli()
+        self.assertEqual(rc, 3)
+        rows = [json.loads(line) for line in
+                (self.state / "events.jsonl").read_text("utf-8").splitlines()
+                if "index.closeout" in line]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("解析失败", rows[0]["bindings_problem"])
+        self.assertEqual(rows[0]["unbound"], 0,
+                         "读不出绑定表时不许声称解绑过")
+
+    def test_the_dry_run_names_the_unreadable_map(self):
+        self.seed(row("asg_175_worker_1", status="working", archived="",
+                      closed_out=""))
+        (self.state / "issue_sessions.json").write_text("{not json",
+                                                        encoding="utf-8")
+        rc, text = self.run_cli(["--dry-run"])
+        self.assertEqual(rc, 3, text)
+        self.assertIn("bindings unreadable", text)
 
     def test_the_thread_path_clears_one_ended_thread(self):
         """The per-thread form: seven stale threads, one command each."""

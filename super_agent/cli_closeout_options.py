@@ -86,25 +86,19 @@ def _run(args, store, wanted: list[str], *, cfg=None, issue_state=None) -> int:
     index = store.load_index()
     dry = bool(getattr(args, "dry_run", False))
     issue_state = issue_state or _issue_state(args, store)
-    ledger: dict = {}
-    ledger_read = False
+    # Read the binding table **once, up front**: "no role bound" and "could not
+    # read the map" are different answers, and the second one must never turn
+    # into a quiet ``False`` somewhere downstream. Lazy reads were how a corrupt
+    # ``issue_sessions.json`` printed ``nothing to do`` - the same line a clean
+    # ledger prints (#198 QA 7373606840, ``fail_loud.md`` §2.3).
+    bindings, bindings_problem = close_unbind.read_bindings(cfg)
+    if bindings_problem:
+        print(f"closeout: 绑定表读不出（{bindings_problem}）——"
+              f"本轮不解绑任何线程", file=sys.stderr)
 
     def retireable(thread: str) -> bool:
-        """Does this thread still carry a role that may leave with the Issue?
-
-        The map is read **once** for the whole run: the answer is local, and a
-        question answered from disk must neither cost an Issue probe nor a file
-        read per candidate.
-        """
-        nonlocal ledger_read
-        if not ledger_read:
-            try:
-                ledger.update(close_unbind.session_broker.read_issue_sessions(
-                    cfg))
-            except (BrokerError, OSError):
-                return False
-            ledger_read = True
-        return bool(close_unbind.roles_to_unbind(ledger.get(thread)))
+        """Does this thread still carry a role that may leave with the Issue?"""
+        return bool(bindings.get(thread))
 
     if wanted:
         numbers = [(thread, issuekey.issue_number(thread)) for thread in wanted]
@@ -138,7 +132,13 @@ def _run(args, store, wanted: list[str], *, cfg=None, issue_state=None) -> int:
         candidates += [item for item in closeout_mod.stale(
             index, retireable=retireable, issue_state=issue_state,
             limit=10_000) if item not in done]
+    unread_problem = str(bindings_problem or "")
     if not candidates:
+        if unread_problem:
+            print("closeout: nothing to do - but the binding table could not be "
+                  f"read, so this says nothing about leftovers（{unread_problem}）",
+                  file=sys.stderr)
+            return 3
         print("closeout: nothing to do - no closed thread still owes an ending")
         return 0
 
@@ -167,13 +167,15 @@ def _run(args, store, wanted: list[str], *, cfg=None, issue_state=None) -> int:
                            if closeout_mod.provable(rec, snap)]
             # The rehearsal must say what the real run would change: the unbind
             # is part of the effect, and reporting only complete/stamp let a
-            # dry run promise less than it does (#196 P1-2).
-            would_unbind = close_unbind.roles_to_unbind(
-                close_unbind.session_broker.read_issue_sessions(cfg).get(thread))
+            # dry run promise less than it does (#196 P1-2). An unreadable map
+            # is named, not guessed at (#198 QA 7373606840).
+            would_unbind = list(bindings.get(thread) or [])
             print(f"[dry-run] {thread}: would complete {completable}, "
                   f"stamp {printable}"
                   + (f", unproved {unproved}" if unproved else "")
                   + (f", would unbind {would_unbind}" if would_unbind else "")
+                  + (f", bindings unreadable（{bindings_problem}）"
+                     if bindings_problem else "")
                   + f", leave {[rec.get('id') for rec in held if rec.get('id') not in completable]}")
             continue
         result = closeout_mod.settle(index, thread, snap=snap, now=_now(),
@@ -184,20 +186,24 @@ def _run(args, store, wanted: list[str], *, cfg=None, issue_state=None) -> int:
         stamped.extend(result["completed"])
         skipped += len(result["skipped"])
     if dry:
-        return 0
+        return 3 if bindings_problem else 0
     cleared = _unbind_closed(cfg, [thread for thread, _issue in candidates],
                              log=store.log_event)
     if not stamped and not cleared:
         print(f"closeout: nothing stamped ({skipped} rows unproved or held)")
-        return 0
+        return 3 if unread_problem else 0
     store.save_index(index)
     store.log_event({"type": "index.closeout", "at": _now(),
                      "threads": len(candidates), "archived": len(stamped),
-                     "skipped": skipped, "unbound": len(cleared)})
+                     "skipped": skipped, "unbound": len(cleared),
+                     **({"bindings_problem": unread_problem}
+                        if unread_problem else {})})
     print(f"closeout: stamped {len(stamped)} rows across {len(candidates)} "
           f"threads; {skipped} left unproved or held"
-          + (f"; unbound {len(cleared)} bindings" if cleared else ""))
-    return 0
+          + (f"; unbound {len(cleared)} bindings" if cleared else "")
+          + (f"; 绑定表读不出，解绑未做（{unread_problem}）"
+             if unread_problem else ""))
+    return 3 if unread_problem else 0
 
 
 def _unbind_closed(cfg, threads: list[str], *, log=None) -> list[str]:

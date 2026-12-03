@@ -49,6 +49,36 @@ def roles_to_unbind(entry: dict) -> list[str]:
                   if role not in session_broker.KEPT_ROLES)
 
 
+def read_bindings(cfg: dict | None = None) -> tuple[dict, str]:
+    """``(thread -> roles, problem)``: the whole map, plus why it was unreadable.
+
+    The read is :func:`super_agent.session_map_io.read_map_or_problem`, which
+    keeps "unreadable" out of "empty". The mapping to retireable roles belongs
+    here because ``KEPT_ROLES`` is this module's rule.
+
+    :func:`unbind_thread` still answers ``{}`` for both - right for a writer
+    that has just been told which roles to remove, wrong for a caller that
+    **decides** whether to unbind. Reading through ``session_broker`` gave the
+    latter ``{}`` on a corrupt file, so ``cli closeout`` printed ``nothing to
+    do`` - the same line a clean ledger prints - and none of the seven stale
+    threads were unbound (#198 QA 7373606840).
+    """
+    from . import session_ledger, session_map_io
+
+    data, problem = session_map_io.read_map_or_problem(
+        session_ledger.issue_sessions_path(cfg))
+    if problem:
+        return {}, f"issue_sessions.json {problem}"
+    return ({thread: roles_to_unbind(entry) for thread, entry in data.items()},
+            "")
+
+
+def retireable_roles(thread: str, *, cfg: dict | None = None) -> tuple[list[str], str]:
+    """``(roles, problem)`` for one thread; see :func:`read_bindings`."""
+    ledger, problem = read_bindings(cfg)
+    return list(ledger.get(thread) or []), problem
+
+
 def unbind_thread(thread: str, cfg: dict | None = None) -> list[str]:
     """End every retireable role of ``thread``; returns the roles removed.
 
