@@ -59,7 +59,7 @@ python -m super_agent.pm_router --packet <packet.json> --event <事件> \
 
 **`--index` 就是停手闸门的来源**：路由器从 `index.assignments[<packet.assignment>].review_readings` 自己算「尾部连续 reject 几条」，你不用手数 `index.json`。
 
-**路径必须拼，不能只取 `evidence.root`**：索引在 `<evidence.root>/<redacted.state_dir>/index.json`，`state_dir` 默认就是 `data`（`config_defaults.py`）。只拼到 `evidence.root` 会得到一个不存在的 `index.json`，路由器按 streak=0 放行——闸门等于没有。上面的命令现取两个值再拼，不写死目录名（依据：只拼到 `evidence.root` 会拿到不存在的索引，闸门等于没有）。
+**路径必须拼，不能只取 `evidence.root`**：索引在 `<evidence.root>/<redacted.state_dir>/index.json`，`state_dir` 默认就是 `data`（`config_defaults.py`）。只拼到 `evidence.root` 会得到一个不存在的 `index.json`，路由器按 streak=0 放行——闸门等于没有。上面的命令现取两个值再拼，不写死目录名。
 
 - 索引路径给错或读不了时，路由器在 stderr 打 `[警告]`／`[提示]` 并按 streak=0 继续。**看到那行就得停下修路径**——按 0 路由等于放弃停手闸门。
 - 已知确切数字时可改用 `--qa-reject-streak <n>` 直接给；两者都省略＝按 0 处理。
