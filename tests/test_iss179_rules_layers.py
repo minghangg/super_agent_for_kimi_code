@@ -462,5 +462,90 @@ class TestQaReturn(_Base):
         self.assertEqual(len(table), 12)
 
 
+class TestR3NarrowRepair(_Base):
+    """cid 7386129629: the two paths that had no case — and that is why they broke.
+
+    Both are ``config_import`` shapes the r2 suite never exercised: a package with
+    **no JSON document** (rules only), and a package whose config points at a
+    credential file. The first wrote into this repository's ``rules/``; the second
+    left a new machine unable to read the token it had just imported.
+    """
+
+    # ---------------------------------------------------------------- P0-A
+    def test_p0_a_a_rules_only_package_cannot_write_into_the_global_layer(self):
+        from super_agent import workbench_config_rules as rules
+
+        made = service.apply(self.root, {"charter": {"repo_root": str(rules.GLOBAL_RULES)}},
+                             "config_import",
+                             {"rules": {"repo": {"qa_probe.md": "# x"}},
+                              "confirm": True})
+        self.assertFalse(made["ok"], made)
+        self.assertEqual(made["code"], "global_layer_refused")
+        self.assertFalse((rules.GLOBAL_RULES / "qa_probe.md").exists(),
+                         "全局层被写入了")
+
+    def test_p0_a_a_third_layer_name_is_refused_on_the_rules_only_path(self):
+        made = service.preview(self.root,
+                               {"charter": {"repo_root": str(self.repo_layer)}},
+                               "config_import",
+                               {"rules": {"global": {"x.md": "# x"}}})
+        self.assertFalse(made["ok"])
+        self.assertEqual(made["code"], "bad_rules")
+
+    def test_p0_a_a_rules_only_package_still_writes_the_two_layers(self):
+        made = service.apply(self.root,
+                             {"charter": {"repo_root": str(self.repo_layer)}},
+                             "config_import",
+                             {"rules": {"repo": {"worker.md": "# x\n"}},
+                              "confirm": True})
+        self.assertTrue(made["ok"], made)
+        self.assertEqual((self.repo_layer / "worker.md").read_text("utf-8"), "# x\n")
+        self.assertIn("repo/worker.md", made["evidence"]["written"])
+
+    # ---------------------------------------------------------------- P0-B
+    def test_p0_b_the_token_pointer_survives_as_a_relative_path(self):
+        (self.root / "auth").mkdir(parents=True)
+        (self.root / "auth" / "github.env").write_text("GITHUB_TOKEN=dummy\n",
+                                                       encoding="utf-8")
+        doc = _doc()
+        doc["github"] = {"token_file": "auth/github.env"}
+        doc["engine"] = {"workbench_root": str(self.root)}
+        (self.root / "config" / "agent.json").write_text(json.dumps(doc),
+                                                         encoding="utf-8")
+        package = json.loads(service.export(self.root, doc,
+                                            "config_export", {})["text"])
+        pointer = package["files"]["config/agent.json"]["github"]["token_file"]
+        self.assertEqual(pointer, "auth/github.env")
+
+    def test_p0_b_an_absolute_path_from_another_machine_keeps_its_auth_tail(self):
+        (self.root / "auth").mkdir(parents=True)
+        (self.root / "auth" / "github.env").write_text("GITHUB_TOKEN=dummy\n",
+                                                       encoding="utf-8")
+        doc = _doc()
+        doc["github"] = {"token_file": str(self.root / "auth" / "github.env")}
+        (self.root / "config" / "agent.json").write_text(json.dumps(doc),
+                                                         encoding="utf-8")
+        package = json.loads(service.export(self.root, doc,
+                                            "config_export", {})["text"])
+        pointer = package["files"]["config/agent.json"]["github"]["token_file"]
+        self.assertEqual(pointer, "auth/github.env")
+
+    # ---------------------------------------------------------------- P1
+    def test_p1_the_checklist_no_longer_cites_the_repealed_red_line(self):
+        from super_agent import workbench_config_charter as charter_ops
+
+        rows = charter_ops.migration_checklist(self.root, _doc())
+        auth = next(row for row in rows if row["item"] == "auth/")
+        self.assertNotIn("红线", auth["note"])
+        self.assertNotIn("README", auth["note"])
+
+    def test_p1_a_chmod_that_did_not_take_is_a_warning(self):
+        from super_agent import workbench_config_multiwrite as mw
+
+        self.assertEqual(mw._restrict(self.root), "")   # both outcomes are strings
+        note = mw._restrict(self.base / "does-not-exist")
+        self.assertTrue(note, "失败时必须给出一句可读的原因")
+
+
 if __name__ == "__main__":
     unittest.main()

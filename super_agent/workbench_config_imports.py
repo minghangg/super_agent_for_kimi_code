@@ -100,43 +100,20 @@ def config_import(root, doc: dict, body: dict) -> dict:
 def _restore_only(root, doc: dict, body: dict) -> dict:
     """A package with no JSON document: restore its files, rules and credentials.
 
-    Same writes as the primary path, without a document merge or a per-field diff
-    — there is nothing to diff against. ``rows`` stays empty, which is what
-    ``preview`` renders as "no field changed, N files restored".
+    Same writes as the primary path, without a document merge or a per-field diff —
+    there is nothing to diff against. **The validation is the primary path's**, not
+    a second copy: this used to call ``rules.import_writes`` directly, so a
+    rules-only package skipped both the ``inside_global`` filter and the layer-name
+    whitelist and wrote into this repository's ``rules/`` (QA cid 7386129629 P0-A).
     """
     made = plan(target="config/agent.json", document=doc, restart=NEEDS_RESTART,
                 warnings=["包内没有 JSON 文档：只恢复文件、规则与凭据"])
-    made = _with_rest(made, root, {**(body.get("files") or {}),
-                                   **(body.get("auth") or {})},
-                      covered="config/agent.json")
-    if not made["ok"]:
-        return made
-    made["evidence"].pop("extra_files", None)
-    files = {**(body.get("files") or {}), **(body.get("auth") or {})}
-    from . import workbench_config_paths as paths_mod
-    from . import workbench_config_rules as rules
-
-    writes = []
-    for name, value in sorted(files.items()):
-        if paths_mod.under_auth(Path(root) / str(name)):
-            continue
-        target, problem = paths_mod.contained(root, name)
-        if problem:
-            return {**made, "ok": False, "code": "bad_path", "errors": [problem]}
-        writes.append({"rel": paths_mod.root_label(root, target),
-                       "path": str(target), "text": str(value)})
-    auth_files, auth_errors = _auth_rest(root, files)
-    if auth_errors:
-        return {**made, "ok": False, "code": "bad_auth", "errors": auth_errors}
-    writes.extend(auth_files)
-    rules_files = []
-    if body.get("rules"):
-        rules_files, errors = rules.import_writes(root, doc, body["rules"])
-        if errors:
-            return {**made, "ok": False, "code": "bad_rule_file", "errors": errors}
-    made["evidence"]["extra_files"] = writes + rules_files
-    made["evidence"]["summary"] = (f"{len(writes) + len(rules_files)} 个文件"
-                                   "（无文档变更）")
+    credentials = {**(body.get("files") or {}), **(body.get("auth") or {})}
+    made = _with_rest(made, root, credentials, covered="config/agent.json")
+    made = _with_rules(made, root, doc, body.get("rules"))
+    if made["ok"]:
+        written = len(made["evidence"].get("extra_files") or []) +             len(made["evidence"].get("rules_files") or [])
+        made["evidence"]["summary"] = f"{written} 个文件（无文档变更）"
     return made
 
 

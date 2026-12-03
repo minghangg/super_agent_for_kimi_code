@@ -328,12 +328,19 @@ class TestNoCredential(_Base):
                 self.assertNotEqual(status, 500, out)
                 self.assertNotIn(SECRET, json.dumps(out, ensure_ascii=False))
 
-    def test_criterion_7_the_config_export_drops_the_credential_pointer(self):
+    def test_criterion_7_the_config_export_keeps_a_portable_pointer(self):
+        """SR cid 7386193851 P0-B reversed this one.
+
+        The pointer used to be replaced with a placeholder; a new machine then
+        imported the credentials and could not open them. What survives is that the
+        path is **root-relative** — the package never carries another machine's
+        absolute directory.
+        """
         status, out = self.preview("config_export", {})
         self.assertEqual(status, 200, out)
-        text = json.dumps(out, ensure_ascii=False)
-        self.assertNotIn("auth/github.env", text)
-        self.assertIn("脱敏", text)
+        pointer = out["evidence"]["files"]["config/agent.json"]["github"]["token_file"]
+        self.assertEqual(pointer, "auth/github.env")
+        self.assertNotIn(str(self.root), out["text"])
 
     def test_a_credential_shaped_value_is_a_finding_not_a_refusal(self):
         """SR cid 7385229416 §1 reversed 「导出拒绝凭据形状」.

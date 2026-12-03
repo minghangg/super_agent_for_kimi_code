@@ -39,11 +39,15 @@ from . import workbench_backup_plan as plan_mod
 from . import workbench_config_paths as paths_mod
 from .workbench_result import result
 
-#: Field paths dropped from the **JSON** export by name. The rules values are kept:
-#: they are the deployment's directories, and an export without them cannot be
-#: diffed against another deployment. ``auth/`` is carried as files, so the pointer
-#: names inside the document stay — the package already holds the real thing.
-DROPPED_FIELDS = ("github.token_file", "github.token_env")
+#: Credential **pointer** fields: kept, made portable (see :func:`_redact`). The
+#: package carries the real ``auth/`` files, so the pointer must survive the move
+#: — a placeholder here is what made a new machine unable to read its own token
+#: (SR cid 7386193851 P0-B).
+POINTER_FIELDS = ("github.token_file", "github.token_env")
+
+#: Kept as the old name for callers that report "which fields the export touched":
+#: same list, different treatment.
+DROPPED_FIELDS = POINTER_FIELDS
 
 #: Directory whose **whole content** the package carries (ruling §1). Not a prefix
 #: check on incoming names — that is :mod:`super_agent.workbench_config_paths`.
@@ -246,14 +250,43 @@ def _rules_section(root, doc: dict) -> tuple[dict, list[str]]:
 
 
 def _redact(doc: dict) -> dict:
-    """The document without the pointer fields, key by key (never a text rewrite)."""
+    """The document with its credential **pointers** kept and only absolute paths cut.
+
+    SR ruling cid ``7386193851`` P0-B: replacing ``github.token_file`` with a
+    placeholder shipped a package whose ``auth/`` was present and whose config
+    pointed at a Chinese sentence — ``issue_transport.token()`` opened it as a path
+    and raised ``TokenMissing``. 「一键恢复」 broke exactly there, while the ruling
+    (§2) had already decided that the package carries plaintext credentials and
+    only the **page** must not echo them.
+
+    So the value stays, in the one form that survives a change of machine: a path
+    **relative to the workbench root** (``auth/github.env``). An absolute value
+    from the source machine is cut down to its ``auth/…`` tail when it has one —
+    that tail is the same file on the new machine — and otherwise replaced by a
+    named placeholder, because an absolute directory from another machine is not a
+    credential, it is a wrong pointer.
+    """
     out = json.loads(json.dumps(doc))
-    for dotted in DROPPED_FIELDS:
+    for dotted in POINTER_FIELDS:
         section, _, leaf = dotted.partition(".")
         node = out.get(section)
-        if isinstance(node, dict) and leaf in node:
-            node[leaf] = "（已脱敏：导出不含凭据指针）"
+        if not isinstance(node, dict) or leaf not in node:
+            continue
+        value = str(node[leaf] or "").strip()
+        if not value:
+            continue
+        node[leaf] = _portable_pointer(value) or f"（导出未保留：{leaf} 是另一台机器的绝对路径）"
     return out
+
+
+def _portable_pointer(value: str) -> str:
+    """``auth/…`` relative to the workbench root, or ``""`` when it cannot be one."""
+    text = value.replace("\\", "/")
+    parts = [part for part in text.split("/") if part]
+    if AUTH_DIR in parts:
+        return "/".join(parts[parts.index(AUTH_DIR):])
+    path = Path(text)
+    return "" if path.is_absolute() else text
 
 
 def prepare_import(root, body: dict) -> dict:
@@ -355,6 +388,6 @@ def merge(current: dict, incoming: dict) -> dict:
     return merged
 
 
-__all__ = ["AUTH_DIR", "BANNER", "DROPPED_FIELDS", "README_BODY", "auth_payload",
-           "conflicts", "export", "export_paths", "merge", "prepare_import",
-           "scan_text"]
+__all__ = ["AUTH_DIR", "BANNER", "DROPPED_FIELDS", "POINTER_FIELDS", "README_BODY",
+           "auth_payload", "conflicts", "export", "export_paths", "merge",
+           "prepare_import", "scan_text"]

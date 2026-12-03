@@ -274,7 +274,8 @@ def migration_checklist(root, doc: dict, after: dict | None = None) -> list[dict
     rows.append({"item": "auth/", "value": str(auth),
                  "state": "ok" if auth.is_dir() else "warn",
                  "note": "已存在" if auth.is_dir() else
-                         "不在导出包里（红线）：按包内 auth/README.md 手工补齐指针"})
+                         "包内 auth 未落盘：检查导入时是否带了 auth 段"
+                         "（本单已按裁决把 auth/ 全量放进导出包）"})
     restart = str(after.get("restart") or "") if after else ""
     rows.append({"item": "引擎重启", "value": restart or "改动后",
                  "state": "warn" if restart else "ok",

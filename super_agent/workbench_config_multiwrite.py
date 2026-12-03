@@ -78,18 +78,23 @@ def _is_credential(path: Path) -> bool:
     return paths_mod.under_auth(path)
 
 
-def _restrict(path: Path) -> None:
-    """Best effort ``0600`` on a credential file.
+def _restrict(path: Path) -> str:
+    """Try ``0600`` on a credential file; return ``""`` or the sentence saying why not.
 
     Best effort on purpose: Windows honours the read-only bit rather than a POSIX
     mode, so a platform that cannot apply this must not fail the import — the
     refusal the operator needs is "this credential could not be written", not
-    "this filesystem has no chmod". Said so here rather than left implicit.
+    "this filesystem has no chmod". What it must not do is stay silent: ruling §2
+    asks for tightened permissions, and an operator who reads "permissions
+    tightened" while they were not has lost the only signal about it (QA
+    cid 7386129629 P1-3).
     """
     try:
         os.chmod(path, 0o600)
-    except (OSError, NotImplementedError):
-        return
+    except (OSError, NotImplementedError) as exc:
+        return (f"{path.name} 未能收紧为 0600（{type(exc).__name__}）："
+                "Windows 上 chmod 只设只读位，请确认该文件不在共享目录")
+    return ""
 
 
 def _prune_dirs(created: list[Path]) -> None:
@@ -135,6 +140,7 @@ def write_many(files: list[dict], *, root, label: str) -> dict:
                       errors=["导入未写入任何文件：" + "；".join(problems[:5])])
     journals = []
     created: list[Path] = []
+    warnings: list[str] = []
     try:
         for item in files:
             target = Path(item["path"])
@@ -148,19 +154,33 @@ def write_many(files: list[dict], *, root, label: str) -> dict:
             journals.append(journal)
             journal.write(item.get("data") or item.get("text", ""))
             if _is_credential(target):
-                _restrict(target)
+                note = _restrict(target)
+                if note:
+                    warnings.append(note)
     except writer.WriteError as exc:
         restored = _rollback(journals)
         _prune_dirs(created)
         return result("config_apply", ok=False, code="write_failed",
                       evidence={"restored": restored},
                       errors=[str(exc)])
-    return result("config_apply", evidence={
+    return result("config_apply", warnings=warnings, evidence={
         "written": [item["rel"] for item in files],
         "count": len(files),
         "snapshot": journals[0].snapshot_label() if journals else "",
         "revision_after": [_revision(Path(item["path"])) for item in files],
     })
+
+
+def batch_facts(made: dict) -> dict:
+    """What a batch reports back: the files that landed and its own warnings.
+
+    A single-document apply reports its diff; a batch's fact is *which files* and
+    *what the transaction noticed* (a chmod that did not take). Kept beside
+    :func:`write_many` because it reads that function's answer, not the service's.
+    """
+    evidence = made.get("evidence") or {}
+    return {"written": list(evidence.get("written") or []),
+            "warnings": list(made.get("warnings") or [])}
 
 
 def package_batch(body_plan: dict) -> list[dict]:
@@ -220,4 +240,4 @@ def _revision(path: Path) -> str:
     return workbench_root.revision(path)
 
 
-__all__ = ["apply_rules", "package_batch", "write_many"]
+__all__ = ["apply_rules", "batch_facts", "package_batch", "write_many"]

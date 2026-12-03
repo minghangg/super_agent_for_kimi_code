@@ -192,7 +192,10 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         return refusal
     body_plan = made["evidence"]
     if body_plan.get("rules_files") and not body_plan.get("extra_files"):
-        return _apply_rules(root, body_plan)
+        # A layer is a directory, so the transaction is the multiwriter's: per-file
+        # rollback would leave half a layer new.
+        return multiwrite.apply_rules(root, body_plan,
+                                      restart=plan_base.NEEDS_RESTART)
     target = Path(body_plan["path"])
     restart = body_plan["restart"]
     warnings = list(made.get("warnings") or [])
@@ -231,7 +234,9 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         return result("config_apply", ok=False, code="write_failed",
                       evidence={"target": body_plan["target"], "restart": restart},
                       errors=[str(exc)])
+    facts = multiwrite.batch_facts(made_batch or {"ok": True})
     batch_evidence = (made_batch.get("evidence") if made_batch else None) or {}
+    warnings.extend(facts["warnings"])
     label = journal.snapshot_label() if journal is not None         else str(batch_evidence.get("snapshot") or "")
     operation_id = journal.operation_id if journal is not None         else str((made_batch or {}).get("operation_id") or "")
     if not appending and not writer.same_bytes(target, expected):
@@ -254,6 +259,8 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         # response is read and screenshotted too (#176).
         "diff": _mask_rows(body_plan.get("rows") or []),
     }
+    if facts["written"]:
+        evidence["written"] = facts["written"]
     # #179 第 4 项: the post-move checklist, when this operation was a move.
     charters_ops.attach_migration(evidence, root, operation)
     if appending:
@@ -264,15 +271,6 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         warnings.append("改动**需重启引擎**才生效（档 B）；当前进程仍按旧值运行")
     return result("config_apply", evidence=evidence, warnings=warnings,
                   operation_id=operation_id)
-
-
-def _apply_rules(root, body_plan: dict) -> dict:
-    """Write the rule files of a ``rules_import`` plan, all or none (#179).
-
-    The transaction is the multiwriter's, because a layer is a directory:
-    per-file rollback would leave half a layer new.
-    """
-    return multiwrite.apply_rules(root, body_plan, restart=plan_base.NEEDS_RESTART)
 
 
 def _revision(document: dict) -> str:
