@@ -86,10 +86,3 @@ def token_origin(env_file: str | None = None, *,
     except credential_mod.CredentialMissing:
         return ""
     return origin
-
-
-def _from_file(path: str, env_name: str) -> str:
-    """The one line matching ``env_name``; ``""`` when absent or unreadable."""
-    from . import credential as credential_mod
-
-    return credential_mod.value_from_file(path, env_name)

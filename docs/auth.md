@@ -86,8 +86,14 @@ mkdir -p auth && printf 'GITHUB_TOKEN=\n' > auth/github.env
 「键名 ＋ 赋值 ＋ 长字面量」这个形状。它拦不住「值被贴进 `.md` 正文」这种形态，
 所以本目录的第三与不出现清单靠人守，不靠机器。两道门都要。
 
-`auth/` 整个在 `RUNTIME_PREFIXES` 里，所以 `auth/projects/*.env` 天然不入库，
-不需要第二条规则。
+`auth/` 整个在 `RUNTIME_PREFIXES` 里，所以 `auth/projects/*.env` **天然不入库**：
+一旦有文件被跟踪，门禁就判 `runtime path tracked (prefix auth/)`，不需要为项目凭据
+再加一条重复的路径正则（#182 正文点名要的那条规则，目录这一半已由它覆盖）。
+
+「值被贴进某个正常源文件」那一半由 #182 新加的 `CREDENTIAL_FORMS` 拦：
+`GITHUB_TOKEN=…`、`GH_PAT=…`、`API_KEY=…`、`SSH_KEY=…` 这类「大写键名 ＋ 16 位以上
+字面量」的行，出现在任何被跟踪文件里即红。**假值同样命中**——形状就是规则，
+所以测试里的假 token 应当写成片段拼接，`SSH_KEY_PATH=<路径>` 仍合法（那是指针）。
 
 ## 与 `data/` 的区别
 

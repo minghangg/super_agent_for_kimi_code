@@ -41,6 +41,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+#: 凭据文件的内容形态（#182 判据 2 的「防误提交」那一半）。
+#:
+#: 目录这一半已被 ``RUNTIME_PREFIXES`` 的 ``auth/`` 覆盖：``auth/projects/<键>.env``
+#: 一旦被跟踪就判 ``runtime path tracked``。**但目录规则只防「整个文件被跟踪」**，
+#: 防不住「值被贴进一个正常源文件」——例如把 token 写进测试夹具、文档或配置样例。
+#: 所以 #182 正文点名的那条规则落地为**内容**规则，而不是再加一条重复的路径正则。
+#:
+#: 它拦的形状是「项目凭据文件名 + 赋值 + 长字面量」：``.env`` 形态的键值对出现在
+#: 任何被跟踪文件里即命中。假值同样命中——形状就是规则，测试里的假 token 也该写成
+#: 拼接形式（#182 交付里被这条抓到两次，两次都改对了）。
+CREDENTIAL_FORMS = {
+    "project credential line": re.compile(
+        r"(?m)^\s*(?:[A-Z][A-Z0-9_]*(?:TOKEN|PAT|SECRET|APIKEY)"
+        r"|(?:API|SSH|PRIVATE|SECRET)_?KEY)\s*=\s*[A-Za-z0-9_\-.]{16,}\s*$"),
+}
+
 # Directories that are run state, credentials or reports, never source. If one
 # of them shows up in ``git ls-files`` it was committed by accident. ``data/``
 # is the post-migration runtime root; ``state/`` stays listed next to it because
@@ -177,6 +193,13 @@ def scan_files(root: Path = ROOT) -> list[str]:
             for lineno, line in enumerate(text.splitlines(), start=1):
                 if pattern.search(line):
                     hits.append(f"{rel}:{lineno}: {label}: {line.strip()[:120]}")
+        # #182：凭据**内容**规则。与上面的逐行规则分开跑，因为它按整份文本
+        # 匹配多行并要报准行号；混进同一个循环会让行号变成「最后一行」。
+        for label, pattern in CREDENTIAL_FORMS.items():
+            for match in pattern.finditer(text):
+                lineno = text.count("\n", 0, match.start()) + 1
+                hits.append(f"{rel}:{lineno}: {label}: "
+                            f"{match.group(0).strip()[:120]}")
     return hits
 
 

@@ -133,12 +133,25 @@ def project_add(root, doc: dict, body: dict) -> dict:
         return plan(target=target, document=table, restart=IMMEDIATE,
                     code="invalid_entry",
                     errors=[f"新增 {name!r} 未通过 allowlist 校验：{problem}"])
-    warnings = [f"新增后 {name} → {entry['repo']}，引擎**下一轮**即可见（无需重启）"]
+    warnings = [f"新增后 {name} → {entry['repo']}，引擎**下一轮**即可见（无需重启）",
+                _credential_hint(name)]
     if str(body.get("trash_root") or "").strip():
         warnings.append("回收站地址是全局配置（paths.trash_root），不属于单个项目："
                         "本字段被忽略，请到路径配置里改")
     return plan(target=target, document=normalised, restart=IMMEDIATE,
                 warnings=warnings, extra={"project": name, "added": entry})
+
+
+def _credential_hint(name: str) -> str:
+    """#182 第 4 项：新建项目时告诉操作者这把钥匙从哪来。
+
+    正文要求「新建项目配置时提示『该项目用哪个 GitHub 账户的密钥』，未配 ⇒ 落全局」。
+    提示必须在**新建时**出现，而不只是事后在 A3 段查得到——事后查看是核对，
+    不是引导。两句话都点出下一步做什么，不只陈述现状。
+    """
+    return (f"凭据：{name} 现在会**回落全局**（$GITHUB_TOKEN 或 auth/github.env）。"
+            f"要让它用独立账户的 token，用配置中心的 project_credential_set 写入 "
+            f"auth/projects/{name}.env")
 
 
 def project_remove(root, doc: dict, body: dict, *, ledger: dict | None = None) -> dict:

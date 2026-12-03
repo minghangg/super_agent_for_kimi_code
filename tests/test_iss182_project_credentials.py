@@ -76,6 +76,25 @@ class _Isolated(unittest.TestCase):
         agent_config._reset_cache()
         self._tmp.cleanup()
 
+    def apply_project_token(self, project: str, value: str) -> Path:
+        """Write through the **production** path, not a test-only writer.
+
+        ``credential.write`` was deleted in #182 r2 (QA P1-2): it had no caller
+        outside the tests, so a format change would have silently split the two
+        writers. Setup now goes where the product goes.
+        """
+        from super_agent import workbench_config_service as service
+
+        made = service.apply(self.root, self._doc(), "project_credential_set",
+                             {"project": project, "token": value, "confirm": True})
+        if not made.get("ok"):
+            raise AssertionError(f"写入失败：{made.get('errors')}")
+        return self.root / "auth" / cred.PROJECT_DIR / f"{project}.env"
+
+    def _doc(self) -> dict:
+        return {"github": {"token_env": "GITHUB_TOKEN",
+                           "token_file": str(self.global_file)}}
+
     def write_project(self, project: str, value: str) -> Path:
         path = self.root / "auth" / cred.PROJECT_DIR / f"{project}.env"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,22 +205,45 @@ class TestWrite(_Isolated):
     """The value is written, never read back through any response."""
 
     def test_a_written_credential_wins_on_the_next_resolution(self):
-        cred.write(self.root, PROJECT_A, TOKEN_A)
+        self.apply_project_token(PROJECT_A, TOKEN_A)
         self.assertEqual(cred.resolve(PROJECT_A)[0], TOKEN_A)
 
     def test_writing_tightens_permissions_or_says_why_not(self):
-        path = cred.write(self.root, PROJECT_A, TOKEN_A)
+        path = self.apply_project_token(PROJECT_A, TOKEN_A)
         self.assertTrue(path.is_file())
         if os.name != "nt":
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_a_blank_value_is_refused_rather_than_written(self):
         with self.assertRaises(cred.CredentialRefused):
-            cred.write(self.root, PROJECT_A, "   ")
+            cred.write_project_file(self.root / "auth" / cred.PROJECT_DIR / "a.env", "  ")
         self.assertFalse((self.root / "auth" / cred.PROJECT_DIR).exists())
 
+    def test_the_write_path_and_the_reader_share_one_byte_builder(self):
+        """#182 QA P1-2: 「NAME=value
+ 怎么拼」只能有一份.
+
+        The production write path (`workbench_config_credential`) and the reader
+        must agree by construction, not by both happening to be right today. The
+        assertion is the round trip: bytes from the shared builder are the bytes
+        the shared reader parses.
+        """
+        from super_agent import workbench_config_credential as writer
+
+        text = cred.file_text(TOKEN_A)
+        self.assertEqual(text, "GITHUB_TOKEN=" + TOKEN_A + cred.NEWLINE)
+        path = self.root / "auth" / cred.PROJECT_DIR / "shared.env"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        self.assertEqual(cred.probe(path, "GITHUB_TOKEN"), (TOKEN_A, ""))
+        # The production planner builds its bytes with the same function.
+        made = writer.project_credential_set(
+            self.root, self._doc(), {"project": PROJECT_A, "token": TOKEN_A})
+        files = (made.get("evidence") or {}).get("credential_files") or []
+        self.assertEqual([f["text"] for f in files], [text])
+
     def test_describe_reports_a_mask_and_never_the_value(self):
-        cred.write(self.root, PROJECT_A, TOKEN_A)
+        self.apply_project_token(PROJECT_A, TOKEN_A)
         state = cred.describe(self.root, PROJECT_A)
         self.assertTrue(state["configured"])
         self.assertEqual(state["mask"], cred.MASK_PREFIX + TOKEN_A[-4:])
@@ -213,6 +255,69 @@ class TestWrite(_Isolated):
         self.assertEqual(unset["problem"], "")
         self.write_project(PROJECT_A, TOKEN_A)
         self.assertIn(f"{PROJECT_A}.env", cred.describe(self.root, PROJECT_A)["path"])
+
+
+class TestUnreadableIsNotAbsent(_Isolated):
+    """#182 QA P0-1／P0-2: 「读不出」不是「没有」，四条路径各一条用例。
+
+    The first delivery collapsed both into ``""`` and caught only ``OSError``, so a
+    UTF-16 file (what PowerShell 5.1's ``>`` writes, and what ``docs/auth.md``
+    tells people to create) crashed the page and made the CLI raise
+    ``UnicodeDecodeError`` instead of its own refusal. These cases pin each shape.
+    """
+
+    def _utf16(self, path: Path, value: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(("GITHUB_TOKEN=" + value + cred.NEWLINE).encode("utf-16"))
+        return path
+
+    def test_a_utf16_project_credential_is_reported_not_crashed(self):
+        """The page must render with a problem row, not raise (QA P0-1)."""
+        self._utf16(self.root / "auth" / cred.PROJECT_DIR / f"{PROJECT_A}.env", TOKEN_A)
+        state = cred.describe(self.root, PROJECT_A)
+        self.assertFalse(state["configured"])
+        self.assertIn("UnicodeDecodeError", state["problem"])
+        self.assertNotIn(TOKEN_A, json.dumps(state, ensure_ascii=False))
+
+    def test_a_utf16_credential_does_not_fall_back_to_the_global_token(self):
+        """A configured project must never silently use another account (QA P0-2)."""
+        self._utf16(self.root / "auth" / cred.PROJECT_DIR / f"{PROJECT_A}.env", TOKEN_A)
+        with self.assertRaises(cred.CredentialMissing) as caught:
+            cred.resolve(PROJECT_A)
+        self.assertIn(PROJECT_A, str(caught.exception))
+        self.assertIn("UnicodeDecodeError", str(caught.exception))
+
+    def test_a_utf16_global_file_keeps_the_cli_refusal_type(self):
+        """The CLI catches ``TokenMissing``; a decode error must not escape it."""
+        from super_agent import issue_transport
+
+        self._utf16(self.global_file, "GLOBAL_TOKEN_VALUE")
+        with self.assertRaises(issue_transport.TokenMissing):
+            issue_transport.token(None)
+
+    def test_a_directory_where_the_file_belongs_is_reported(self):
+        """QA P0-2's cheapest reproducible shape: the path exists, it is a dir."""
+        target = self.root / "auth" / cred.PROJECT_DIR / f"{PROJECT_A}.env"
+        target.mkdir(parents=True)
+        state = cred.describe(self.root, PROJECT_A)
+        self.assertFalse(state["configured"])
+        self.assertTrue(state["problem"], "目录占位必须报出原因，不能读成未配置")
+
+    def test_a_bom_does_not_hide_the_first_key(self):
+        """Notepad adds a BOM; without stripping it the first key never matches."""
+        path = self.root / "auth" / cred.PROJECT_DIR / f"{PROJECT_A}.env"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xef\xbb\xbf" + ("GITHUB_TOKEN=" + TOKEN_A + cred.NEWLINE
+                                           ).encode())
+        self.assertEqual(cred.probe(path, "GITHUB_TOKEN")[0], TOKEN_A)
+
+    def test_an_unreadable_source_is_named_in_the_refusal(self):
+        """The refusal must say 「存在但读不出」, not 「三级都为空」."""
+        self._utf16(self.root / "auth" / cred.PROJECT_DIR / f"{PROJECT_A}.env", TOKEN_A)
+        self.global_file.unlink()
+        text = cred.describe_missing(PROJECT_A, "GITHUB_TOKEN", None,
+                                     unreadable=["alpha.env 读不出（UnicodeDecodeError）"])
+        self.assertIn("读不出", text)
 
 
 class TestServiceOperations(_Isolated):
@@ -258,7 +363,7 @@ class TestServiceOperations(_Isolated):
         self.assertEqual(made.get("code"), "project_invalid")
 
     def test_clear_deletes_the_file_and_the_project_falls_back(self):
-        cred.write(self.root, PROJECT_A, TOKEN_A)
+        self.apply_project_token(PROJECT_A, TOKEN_A)
         made = service.apply(self.root, self._doc(), "project_credential_clear",
                              {"project": PROJECT_A, "confirm": True})
         self.assertTrue(made.get("ok"), made.get("errors"))
@@ -313,9 +418,8 @@ class TestPage(_Isolated):
 
     def setUp(self):
         super().setUp()
-        from super_agent.github import credential as cred_mod
 
-        cred_mod.write(self.root, PROJECT_A, TOKEN_A)
+        self.apply_project_token(PROJECT_A, TOKEN_A)
         table = {"schema_version": 1,
                  "defaults": {"mode": "observe", "creation_mode": "pm_created"},
                  "projects": {

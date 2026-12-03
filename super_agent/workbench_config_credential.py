@@ -65,8 +65,9 @@ def project_credential_set(root, doc: dict, body: dict) -> dict:
         return _refusal("project_invalid", [str(exc)])
     if path is None:
         return _refusal("root_missing", [f"凭据目录无法确定：{reason}"])
-    name = credential_mod.environment_name()
-    text = name + "=" + value.strip() + "\n"
+    # The bytes are built by the module that also reads them: one definition of
+    # what a credential file looks like, shared with the reader (#182 QA P1-2).
+    text = credential_mod.file_text(value)
     return plan(target=target, document={}, restart=IMMEDIATE, warnings=warnings,
                 extra={"project": credential_ref.normalize(project),
                        "mask": credential_mod.mask(value.strip()),

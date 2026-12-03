@@ -42,6 +42,10 @@ KEY_RE = credential_ref.KEY_RE
 #: 不足以重建任何一把。
 MASK_PREFIX = "****"
 
+#: 凭据文件的行尾。单独成常量是为了让「一个换行」不必写成转义序列——上一次
+#: 直接写 ``"\n"`` 时，编辑工具把它展开成了真正的换行，文件当场语法错误。
+NEWLINE = chr(10)
+
 
 class CredentialMissing(RuntimeError):
     """三级来源都读不出 token。消息点名项目与三条路径，永不带值。"""
@@ -105,31 +109,46 @@ def resolve(project: str | None = None, *, env_file: str | None = None,
     再 ``env_file``／声明的文件；``False`` 时反过来。项目级始终最先。
     """
     env_name = env_name or agent_config.token_source()[0]
+    unreadable: list[str] = []
     if project:
         path, _reason = project_file(project, environ=environ)
         if path is not None:
-            found = _from_file(path, env_name)
+            found, problem = probe(path, env_name)
             if found:
                 return found, str(path)
+            if problem:
+                # A project credential that exists but cannot be read must **not**
+                # fall through to the global token: the operator configured this
+                # project to use its own key, and answering with somebody else's is
+                # the failure this whole ticket exists to prevent (#182 QA P0-2).
+                # Raising here rather than recording and continuing is the whole
+                # point: a recorded reason plus a global token is still "silently
+                # used another account", which is what QA reproduced.
+                raise CredentialMissing(describe_missing(
+                    project, env_name, env_file, environ=environ,
+                    unreadable=[problem]))
     declared = env_file or agent_config.token_source()[1]
     if env_first:
         value = _from_env(env_name, environ)
         if value:
             return value, "env"
-        if declared:
-            found = _from_file(declared, env_name)
-            if found:
-                return found, str(declared)
+        found, problem = _read_declared(declared, env_name)
+        if found:
+            return found, str(declared)
+        if problem:
+            unreadable.append(problem)
     else:
-        if declared:
-            found = _from_file(declared, env_name)
-            if found:
-                return found, str(declared)
+        found, problem = _read_declared(declared, env_name)
+        if found:
+            return found, str(declared)
+        if problem:
+            unreadable.append(problem)
         value = _from_env(env_name, environ)
         if value:
             return value, "env"
     raise CredentialMissing(describe_missing(project, env_name, env_file,
-                                             environ=environ))
+                                             environ=environ,
+                                             unreadable=unreadable))
 
 
 def resolve_or_empty(project: str | None = None, **kw) -> tuple[str, str]:
@@ -144,8 +163,14 @@ def resolve_or_empty(project: str | None = None, **kw) -> tuple[str, str]:
 
 
 def describe_missing(project: str | None, env_name: str,
-                     env_file: str | None, *, environ=None) -> str:
-    """全缺时的拒绝文本：点名项目与三条路径，一条不省（#182 判据 3）。"""
+                     env_file: str | None, *, environ=None,
+                     unreadable=None) -> str:
+    """全缺时的拒绝文本：点名项目与三条路径，一条不省（#182 判据 3）。
+
+    ``unreadable`` 是沿途「存在但读不出」的原因。有它时必须写进文本：否则
+    操作者看到的是「三级都为空」，而磁盘上明明有一个文件——那会把「权限／编码」
+    报成「没配」，这份报错就成了误导。
+    """
     key = ""
     path_note = ""
     if project:
@@ -162,7 +187,16 @@ def describe_missing(project: str | None, env_name: str,
         lines.append(f"  1. 项目级：{path_note}")
     lines.append(f"  {'2' if key else '1'}. 文件：{declared or '未配置 github.token_file'}")
     lines.append(f"  {'3' if key else '2'}. 环境变量：${env_name} 未设置")
+    for note in unreadable or []:
+        lines.append(f"  ! {note}")
     return "\n".join(lines)
+
+
+def _read_declared(declared: str | None, env_name: str) -> tuple[str, str]:
+    """``(值, 问题)`` for the file the config declares; ``("", "")`` when none."""
+    if not declared:
+        return "", ""
+    return probe(declared, env_name)
 
 
 def mask(value: str) -> str:
@@ -190,34 +224,45 @@ def describe(root, project: str, *, environ=None) -> dict:
         return out
     out["path"] = _relative(path, root)
     env_name = agent_config.token_source()[0]
-    found = _from_file(path, env_name)
+    found, problem = probe(path, env_name)
     out["configured"] = bool(found)
     out["mask"] = mask(found)
+    # 「读不出」与「未配置」是两行不同的答案（本模块与页面模块都把它写成契约）。
+    # 返回 problem 而不是让它变成 configured=False 且 problem=""，正是 QA P0-2。
+    out["problem"] = problem
     return out
 
 
-def write(root, project: str, token_value: str, *, environ=None) -> Path:
-    """把项目 token 写进该项目自己的文件，返回路径。只写不读回。
+def file_text(token_value: str, *, env_name: str | None = None) -> str:
+    """凭据文件的**唯一**字节构造：``<变量名>=<值>`` 加一个换行。
 
-    写入前后都不返回、不记录值。文件以 ``0600`` 尝试收紧，做不到就抛
-    :class:`CredentialRefused`：一个「以为收紧了其实没有」的凭据文件，
-    比一个明说没能收紧的更危险。
+    写路径只有一处真正落盘（配置中心的快照事务），但「文件长什么样」必须只有一份：
+    读取侧靠 ``startswith("<变量名>=")`` 认出那一行，多一个空格、少一个换行、
+    换一种引号，文件就会写得进却读不出来。所以拼串留在这里，写事务调它（#182 QA P1-2）。
+    """
+    name = env_name or environment_name()
+    return name + "=" + str(token_value or "").strip() + NEWLINE
+
+
+def write_project_file(path, token_value: str, *, env_name: str | None = None) -> None:
+    """把 ``file_text`` 的字节写到 ``path``，原子替换并尝试 ``0600``。
+
+    **只给测试与一次性脚本用**：生产写入走配置中心的
+    ``project_credential_set`` → ``multiwrite.write_many``，因为那里有快照与回滚。
+    这个函数存在的价值是不让「怎么写一个凭据文件」在测试里再写一遍——两份实现
+    正是 QA P1-2 指出的形态。
     """
     value = str(token_value or "").strip()
     if not value:
         raise CredentialRefused("token 为空：要清空项目凭据请删文件，不要写空值"
                                 "（空值会被读成「未配置」，与删除等价但留下误导）")
-    path, reason = project_file(project, environ=environ)
-    if path is None:
-        raise CredentialRefused(f"凭据目录无法确定，未写入：{reason}")
-    env_name = agent_config.token_source()[0]
-    body = f"{env_name}={value}\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".tmp")
     try:
-        temp.write_text(body, encoding="utf-8")
+        temp.write_text(file_text(value, env_name=env_name), encoding="utf-8")
         os.chmod(temp, 0o600)
-        os.replace(temp, path)
+        os.replace(temp, target)
     except OSError as exc:
         try:
             temp.unlink()
@@ -226,8 +271,7 @@ def write(root, project: str, token_value: str, *, environ=None) -> Path:
             # 而清理失败也不该盖住真正的写入原因。
             pass
         raise CredentialRefused(
-            f"写不进 {_relative(path, root)}（{type(exc).__name__}: {exc}）") from None
-    return path
+            f"写不进 {target.name}（{type(exc).__name__}: {exc}）") from None
 
 
 def environment_name() -> str:
@@ -244,23 +288,60 @@ def value_from_file(path, env_name: str) -> str:
     """The value of the ``<env_name>=`` line in ``path``; ``""`` when absent.
 
     Public because two readers ask it -- this module and
-    :mod:`super_agent.github.token` -- and a second copy of "which line is the
-    credential" is exactly the drift this module exists to remove.
+    :mod:`super_agent.github.token`. It answers **only** "what is the value", so a
+    file it cannot decode also reads as ``""``: callers that must tell "absent"
+    from "unreadable" ask :func:`probe`, which returns the reason (#182 QA P0-1).
+    Collapsing the two here is safe precisely because the reporting path does not
+    use this function.
     """
-    return _from_file(path, env_name)
+    return _from_file(path, env_name)[0]
 
 
-def _from_file(path, env_name: str) -> str:
-    """``<env_name>=<value>`` 那一行的值；文件缺失或没有该行返回 ``""``。
+def probe(path, env_name: str) -> tuple[str, str]:
+    """``(值, 问题)``：读不出的原因单独返回，不压成空值（#182 QA P0-1／P0-2）。
 
-    缺失与读不出都返回空是既有口径（``github/token.py`` 从 #134 起如此），
-    这里不改：调用方区分「没有」与「读不出」靠的是 :func:`describe`，不是这个函数。
+    「没有这一行」与「读不出这个文件」是不同的答案，调用方必须分得开
+    （``fail_loud.md`` §三判据）。四类读不出都归到 ``problem``：
+
+    * 路径存在但不是文件（目录、断掉的符号链接）；
+    * 打开被拒（权限）；
+    * 内容解不出 UTF-8 —— **PowerShell 5.1 的 ``>`` 默认写 UTF-16LE**，而
+      ``docs/auth.md`` 正是教用户用 shell 建这个文件，所以这不是臆想的形态；
+    * 文件不存在 —— 这一条 ``problem`` 为空，因为「没有」就是「没有」。
+
+    ``problem`` 的文本不带值，只带类型与路径，页面直接显示它。
     """
+    target = Path(path)
+    if not target.exists():
+        return "", ""
+    if not target.is_file():
+        return "", f"{target.name} 存在但不是普通文件（目录或断链）：读不出凭据"
     try:
-        raw = Path(path).read_text(encoding="utf-8")
-    except OSError:
-        return ""
-    for line in raw.splitlines():
+        raw = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return "", (f"{target.name} 读不出（{type(exc).__name__}: {exc}）；"
+                    "凭据文件应是 UTF-8，PowerShell 5.1 的 `>` 默认写 UTF-16")
+    return _parse(raw, env_name), ""
+
+
+def _from_file(path, env_name: str) -> tuple[str, str]:
+    """``(值, 问题)``; the one reader every lookup goes through.
+
+    Kept private and tuple-returning so no caller can accidentally receive a bare
+    ``""`` for a file that is present but unreadable -- that collapse is exactly
+    what produced QA P0-1 and P0-2.
+    """
+    return probe(path, env_name)
+
+
+def _parse(raw: str, env_name: str) -> str:
+    """The value of the first ``<env_name>=`` line; ``""`` when there is none.
+
+    A UTF-8 BOM is stripped: Notepad and several editors add one, and a BOM makes
+    the first key read as ``﻿GITHUB_TOKEN`` -- a file that looks right and
+    matches nothing.
+    """
+    for line in raw.lstrip("﻿").splitlines():
         if line.startswith(f"{env_name}="):
             return line.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
@@ -286,6 +367,7 @@ __all__ = [
     "describe",
     "describe_missing",
     "environment_name",
+    "file_text",
     "mask",
     "project_dir",
     "project_file",
@@ -293,5 +375,5 @@ __all__ = [
     "resolve",
     "resolve_or_empty",
     "value_from_file",
-    "write",
+    "write_project_file",
 ]
