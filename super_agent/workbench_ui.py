@@ -83,26 +83,37 @@ def main(argv=None) -> int:
         server, token = serve_mod.make_server(
             host=args.host, port=args.port, config=(probe["evidence"]["root"], ""),
             inspect=lambda: view_mod.inspect(root),
-            transport=_transport())
+            transport=_transport(probe["evidence"]["root"]))
     except OSError as exc:
         print(f"workbench_ui: 无法绑定 {args.host}:{args.port} - {exc}", file=sys.stderr)
         return 1
     return serve_mod.serve(server, token)
 
 
-def _transport():
+def _transport(root=None):
     """The send callable this deployment allows, or ``None`` (#181).
 
-    The manual entry is the **second** path to the same server, so it follows the
-    same rule as the launcher leg: ``engine.at_send`` decides, and the decision is
-    :func:`super_agent.launcher_parts.at_service.send_transport`. Wiring it only
-    on the resident path is what the QA return measured.
-    """
-    from . import config as config_mod
-    from .launcher_parts.at_service import send_transport
+    **Read from the deployment's own document, not from the default table.**
+    ``config.load(None, {})`` answers ``DEFAULTS`` and never opens a file, so the
+    previous form of this function returned ``None`` for every deployment — the
+    QA P1-A. The rule is
+    :func:`super_agent.launcher_parts.workbench_config_root.send_transport`, the
+    same one the resident leg uses; that function answers from the runtime
+    directory and never from the login root, so a second deployment's ``at_send``
+    cannot authorise this one (QA P1-B).
 
-    cfg = config_mod.load(None, {})
-    return send_transport(cfg.get("engine") or {})
+    ``root`` is the workbench root this process serves; omitted, it resolves the
+    same way ``main`` resolves it — ``$SAFKC_WORKBENCH``, then the evidence-only
+    inference — so a caller asking "what would this process do" gets that answer.
+    """
+    from pathlib import Path
+
+    from . import workbench_root
+    from .launcher_parts.workbench_config_root import send_transport
+
+    if root is None:
+        root = workbench_root.resolve_root()[0]
+    return send_transport(root=Path(root))
 
 
 if __name__ == "__main__":

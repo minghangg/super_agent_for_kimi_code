@@ -153,15 +153,17 @@ async def serve(host: str, port: int, store, *, token: str | None = None,
     ``config_problem`` is non-empty when that root could not be resolved. The
     page still binds — an operator needs a page to see *why* — but every request
     answers 503 instead of falling through to the setup form (#194 QA P0-2).
-    ``transport`` is what a submitted answer goes through (#181); ``None`` is
-    resolved from ``engine.at_send`` rather than read as "cannot send".
+    ``transport`` is what a submitted answer goes through (#181). ``None`` means
+    "resolve it from **this runtime's** ``engine.at_send``" — deliberately **not**
+    from ``config_root``, which is the login root and may name another deployment
+    (QA P1-B: another deployment's ``at_send=on`` must not authorise this one).
     """
     from .. import workbench_ui_serve as serve_mod
     from .. import workbench_ui_view as view_mod
 
     report = _error_logger(store, "error")
     if transport is None:
-        transport = config_root_mod.send_transport(store, config_root)
+        transport = config_root_mod.send_transport(store)
     try:
         server, chosen = await asyncio.to_thread(
             serve_mod.make_server, host=host, port=port, token=token,

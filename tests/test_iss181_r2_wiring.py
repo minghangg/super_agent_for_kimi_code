@@ -310,6 +310,102 @@ class TestTheDirectEntryHonoursTheConfig(_Page):
             await asyncio.to_thread(server.server_close)
 
 
+class TestSendAuthorityIsTheDeploymentsOwn(_Page):
+    """r3: sending is authorised by **this** deployment, never by the login root.
+
+    Two ways the previous rounds got this wrong, and one guard each:
+
+    * the manual entry read ``DEFAULTS`` (``config.load(None, {})``) and so never
+      saw ``at_send`` at all — QA P1-A;
+    * the resident leg's fallback read ``config_root``, which resolves through
+      ``$SAFKC_WORKBENCH`` and can name another deployment — QA P1-B. One
+      deployment's ``at_send=on`` must not authorise another's answers to leave
+      the machine.
+    """
+
+    def _other(self, *, at_send: str = "on") -> Path:
+        """A second deployment on the same machine, with its own answer."""
+        other = Path(self._tmp.name) / "other"
+        (other / "config").mkdir(parents=True)
+        (other / "data").mkdir()
+        (other / "data" / "events.jsonl").write_text("", encoding="utf-8")
+        (other / "config" / "agent.json").write_text(json.dumps(
+            {"engine": {"at_send": at_send}}), encoding="utf-8")
+        return other
+
+    def _point_env_at(self, other: Path) -> None:
+        os.environ[workbench_root.WORKBENCH_ENV] = str(other)
+        agent_config._reset_cache()
+
+    def test_the_manual_entry_reads_the_deployments_own_file(self):
+        """P1-A verbatim: ``_transport()`` is ``None`` only when the file says so."""
+        from super_agent import workbench_ui
+
+        (self.home / "config" / "agent.json").write_text(json.dumps(
+            dict(AGENT_DOC, engine=dict(AGENT_DOC["engine"], at_send="on"))),
+            encoding="utf-8")
+        self._point_env_at(self.home)
+        self.assertIs(workbench_ui._transport(),
+                      at_serve._real_transport)
+
+    def test_the_manual_entry_without_at_send_stays_unwired(self):
+        from super_agent import workbench_ui
+
+        (self.home / "config" / "agent.json").write_text(json.dumps(
+            dict(AGENT_DOC, engine=dict(AGENT_DOC["engine"], at_send=""))),
+            encoding="utf-8")
+        self._point_env_at(self.home)
+        self.assertIsNone(workbench_ui._transport())
+
+    def test_another_deployments_at_send_does_not_authorise_this_one(self):
+        """P1-B verbatim: env points elsewhere, this deployment declares nothing."""
+        from super_agent.launcher_parts import workbench_config_root as config_root_mod
+
+        other = self._other(at_send="on")
+        self._point_env_at(other)
+        store = self.store()
+        # The login root really does resolve to the other deployment — that is
+        # what makes the guard necessary, not what it should follow.
+        login_root, source, _problem = config_root_mod.resolve(store)
+        self.assertEqual(Path(login_root).resolve(), other.resolve(), source)
+        self.assertIsNone(config_root_mod.send_transport(store))
+
+    def test_a_deployment_that_declares_at_send_still_sends(self):
+        from super_agent.launcher_parts import workbench_config_root as config_root_mod
+
+        other = self._other(at_send="")
+        self._point_env_at(other)
+        (self.home / "config" / "agent.json").write_text(json.dumps(
+            dict(AGENT_DOC, engine=dict(AGENT_DOC["engine"], at_send="on"))),
+            encoding="utf-8")
+        self.assertIs(config_root_mod.send_transport(self.store()),
+                      at_serve._real_transport)
+
+    def test_the_resident_leg_does_not_take_the_login_root_as_authority(self):
+        """The P1-B shape through the real leg: ``config_root`` is the other one."""
+        from super_agent.launcher_parts import workbench_config_root as config_root_mod
+
+        other = self._other(at_send="on")
+        self._point_env_at(other)
+        login_root, _source, _problem = config_root_mod.resolve(self.store())
+        seen: list = []
+
+        async def scenario():
+            server = await workbench_leg.serve(
+                "127.0.0.1", 0, self.store(), config_root=login_root,
+                config_problem="", transport=config_root_mod.send_transport(
+                    self.store()))
+            try:
+                seen.append(server.transport)
+            finally:
+                await asyncio.to_thread(server.shutdown)
+                await asyncio.to_thread(server.server_close)
+
+        asyncio.run(scenario())
+        self.assertEqual(seen, [None],
+                         "别的部署的 at_send=on 给本部署签了字（QA P1-B）")
+
+
 class TestStaleIsNotWaiting(_Page):
     """P1: a superseded question is not counted as 待答, anywhere."""
 

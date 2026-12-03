@@ -135,33 +135,43 @@ __all__ = ["FILE_REL", "adopt", "declared_for", "resolve", "same_bytes",
            "send_transport"]
 
 
-def send_transport(store, config_root=None):
-    """What this deployment says about sending an answer, or ``None``.
+def send_transport(store=None, config_root=None, *, root=None):
+    """What **this** deployment says about sending an answer, or ``None``.
 
-    ``config_root`` when the caller named one (the resident leg does), otherwise
-    the root this runtime belongs to — the page service is also reached directly
-    by a test or a third entry point, and there "the deployment" is still the one
-    ``store.root`` sits in.
+    **The answer never comes from the login root.** ``resolve`` follows
+    ``agent_config.root()``, and that means ``$SAFKC_WORKBENCH`` and the
+    process-wide ``named`` key can point it at a *different* deployment on the
+    same machine. Using it here let another deployment's ``at_send=on`` authorise
+    this one's answers to leave the machine (#181 QA P1-B). 「一个部署授权自己往外
+    发」 is a decision a deployment makes about itself, and the only evidence of
+    "itself" is its own runtime directory.
 
-    The login gate keeps its own rule and uses **only** the caller's
-    ``config_root``: a page must not start reading another directory's password
-    on the strength of an inference. This answers an unrelated question (may an
-    answer leave the machine) and must not widen that one.
+    Two ways to name that directory, and no other:
+
+    * ``store`` — the runtime object, whose ``root`` is ``<workbench>/data``;
+    * ``root`` — the directory itself, for a caller that holds no store (the
+      manual entry, whose ``--root`` is the workbench root).
+
+    ``config_root`` is accepted and **ignored**: callers written before this rule
+    passed the login root here, and a signature that refused it would make every
+    one of them a new bug on the day of the fix. Accepting it and not reading it
+    is what makes the guard true for them too.
+
+    Only ``<dir>/config/agent.json`` and ``<dir>/../config/agent.json`` are read:
+    ``store.root`` is ``<workbench>/data`` in a deployment, and the directory
+    itself when a caller points the state root at the top level. Neither carries a
+    document ⇒ not declared ⇒ ``None``, which the page reports as
+    「答案文档已保存，但没有回传」.
     """
-    if config_root:
-        return declared_for(config_root)
-    # No caller-named root: read the document the **runtime** root sits in, not
-    # ``resolve``'s answer. ``resolve`` asks ``agent_config.root()`` first, which
-    # reads ``$SAFKC_WORKBENCH`` and the process-wide ``named`` key — and a
-    # machine can have those pointing at another deployment entirely, which would
-    # answer this question about the wrong directory.
-    #
-    # Both layouts are real: ``store.root`` is ``<workbench>/data`` in a
-    # deployment, and the directory itself when a caller points the state root at
-    # the top level. Whichever carries ``config/agent.json`` is the answer.
     from pathlib import Path
 
-    for candidate in (Path(store.root), Path(store.root).parent):
+    if root is not None:
+        candidates = (Path(root) / "data", Path(root))
+    elif store is not None:
+        candidates = (Path(store.root), Path(store.root).parent)
+    else:
+        raise TypeError("send_transport 需要 store 或 root 之一")
+    for candidate in candidates:
         if (candidate / "config" / "agent.json").is_file():
             return declared_for(candidate)
     return None
