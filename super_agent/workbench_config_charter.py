@@ -26,7 +26,7 @@ deployment reports that deployment (the rule
 from __future__ import annotations
 
 from . import workbench_config_rules as rules
-from .workbench_config_plan import IMMEDIATE, NEEDS_RESTART, plan, rel
+from .workbench_config_plan import IMMEDIATE, NEEDS_RESTART, plan
 from .workbench_result import result
 
 #: The session names the layer view answers for: one per project-bound role plus
@@ -115,8 +115,8 @@ def _layer_rows(root, doc: dict) -> list[dict]:
 def _root_warnings(root, doc: dict, updated: dict, candidate, key: str,
                    label: str) -> list[str]:
     """What changing a root does that the operator should read before confirming."""
-    warnings = [f"{label} 是派单／会话创建的读取位：改后**新建的会话**按新层读取，"
-                "在飞会话不变"]
+    warnings = [(f"{label} 是派单／会话创建的读取位：改后**新建的会话**按新层读取，"
+                 "在飞会话不变")]
     layer = "project" if key == "project_root" else "repo"
     current = rules.layer_roots(root, doc).get(layer)
     if current != candidate:
@@ -201,13 +201,13 @@ def rules_import(root, doc: dict, body: dict) -> dict:
     if dropped:
         return plan(target="rules", document=doc, restart=NEEDS_RESTART,
                     code="global_layer_refused",
-                    errors=[f"{w['rel']} 会写进本仓全局层 rules/："
-                            "全局层由 git 更新（判据 2）" for w in dropped])
+                    errors=[(f"{w['rel']} 会写进本仓全局层 rules/："
+                             "全局层由 git 更新（判据 2）") for w in dropped])
     changed = _changed(writes)
     return plan(target="rules", document=doc, restart=NEEDS_RESTART,
                 warnings=[(f"导入 {len(writes)} 个文件，其中 {len(changed)} 个内容有变化；"
                            "写前逐个目录备份，任一失败整批回滚"),
-                          "全局层 rules/ 不经这条路径：它由 git pull 更新"],
+                          ("全局层 rules/ 不经这条路径：它由 git pull 更新")],
                 extra={"rules_files": writes, "changed": [w["rel"] for w in changed],
                        "layers": sorted(section)})
 
@@ -243,8 +243,8 @@ def read_layers(root, doc: dict) -> dict:
     """
     view = layer_view(root, doc)
     return result("charter_layers_view", evidence=view,
-                  warnings=["只读：显示当前配置下每个角色读哪几个文件；改根用 "
-                            "charter_repo_root_update／charter_project_root_update"])
+                  warnings=[("只读：显示当前配置下每个角色读哪几个文件；改根用 "
+                             "charter_repo_root_update／charter_project_root_update")])
 
 
 __all__ = ["PREVIEW_NAMES", "charter_layers_view", "charter_project_root_update",
