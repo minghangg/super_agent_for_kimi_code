@@ -106,7 +106,8 @@ def render(data: dict) -> str:
     choosable = data.get("choosable") or {}
     for operation, (title, tag, fields) in data["writable"].items():
         body.append(form(operation, title, tag, fields, data["csrf"],
-                         data["restart"].get(operation, ""), choosable))
+                         data["restart"].get(operation, ""),
+                         choosable.get(operation) or {}))
     for operation, (title, tag, hint) in data["imports"].items():
         body.append(form(operation, title, tag,
                          {"file": hint, "repo": "项目 owner/repo（台账必填）"},

@@ -91,20 +91,22 @@ def warn(msg: str) -> None:
     table_mod.warn(msg)
 
 
-def _bad(profile: dict) -> bool:
-    return not table_mod.entry_ok(profile)
-
-
 def load_profiles(path: str = "") -> dict:
     """Return the parsed config, or ``{}`` when it is missing/invalid.
 
-    Validation (ISS-32, extended by #162): ``schema_version`` must be one this
-    module understands (1 or 2), ``rotation`` must be a non-empty list of
-    ``{model, effort}``, every profile must carry a string ``model`` and
-    ``effort``, and -- when present -- the ``projects`` layer must be shaped the
-    same way and must not carry its own ``rotation``. Anything else is a bad
-    config: keep the built-in defaults and warn -- never raise, never change
-    behaviour. A schema 1 table is valid and yields no WARN.
+    Validation is :func:`super_agent.model_profile_table.table_problem` and
+    nothing else: ``schema_version`` known, ``rotation`` a non-empty list of
+    ``{model, effort}``, every ``profiles.<role>`` carrying ``model`` and
+    ``effort``, and a ``projects`` layer shaped the same way that carries no
+    ``rotation`` of its own (#162). Anything else is a bad config: keep the
+    built-in defaults and warn -- never raise, never change behaviour. A schema 1
+    table is valid and yields no WARN.
+
+    The gate lives in ``model_profile_table`` rather than here because the
+    configuration page must ask the *same* question (#180 QA P0): its first
+    version validated only ``projects``, so a table with one broken unrelated
+    role was reported as 「qa 跑 QA-REAL」 while the dispatcher had already fallen
+    back to the built-in default.
     """
     path = path or _profiles_path()
     if not os.path.isfile(path):
@@ -119,33 +121,10 @@ def load_profiles(path: str = "") -> dict:
     except ValueError as exc:
         warn(f"{path} 不是合法 JSON（{exc}），回退内置默认")
         return {}
-    if not isinstance(data, dict):
-        warn(f"{path} 顶层不是对象，回退内置默认")
-        return {}
-    if "schema_version" not in data:
-        warn(f"{path} 缺 schema_version，视为坏配置，回退内置默认")
-        return {}
-    if data.get("schema_version") not in table_mod.SCHEMA_VERSIONS:
-        warn(f"{path} 的 schema_version={data.get('schema_version')!r} 不认识"
-             f"（支持 {table_mod.SCHEMA_VERSIONS}），回退内置默认")
-        return {}
-    rotation = data.get("rotation")
-    if not isinstance(rotation, list) or not rotation:
-        warn(f"{path} 的 rotation 不是非空列表，视为坏配置，回退内置默认")
-        return {}
-    for i, cand in enumerate(rotation):
-        if _bad(cand):
-            warn(f"{path} 的 rotation[{i}] 缺 model/effort，视为坏配置，回退内置默认")
-            return {}
-    profiles = data.get("profiles")
-    if not isinstance(profiles, dict):
-        warn(f"{path} 的 profiles 不是对象，视为坏配置，回退内置默认")
-        return {}
-    for name, prof in profiles.items():
-        if _bad(prof):
-            warn(f"{path} 的 profiles[{name}] 缺 model/effort，视为坏配置，回退内置默认")
-            return {}
-    problem = table_mod.projects_problem(data.get("projects"))
+    # One gate, shared with the page (#180 QA P0): the surface is "would the
+    # dispatcher accept this table", and a page that answered that question with
+    # its own shorter list reported a model the dispatcher had already discarded.
+    problem = table_mod.table_problem(data)
     if problem:
         warn(f"{path} 的 {problem}，视为坏配置，回退内置默认")
         return {}

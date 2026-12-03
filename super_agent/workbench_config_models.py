@@ -35,11 +35,17 @@ transaction (preview -> diff -> confirm -> snapshot -> byte check -> rollback).
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from . import model_profile_table as table_mod
 from . import role_config
-from .workbench_config_plan import NEXT_DISPATCH, plan, rel, rooted
+from .workbench_config_plan import NEXT_DISPATCH, plan, rel
+from .workbench_config_table import (  # re-exported: the page imports one name
+    catalog_problem,
+    effective,
+    matrix,
+    profiles_path,
+    read,
+)
 
 #: Roles this page may write. ``worker`` is excluded on purpose: its model comes
 #: from ``rotation`` (a list, not a profile), so a ``profiles.worker`` entry would
@@ -49,141 +55,6 @@ WRITABLE_ROLES = tuple(r for r in role_config.BUILTIN_ROLES if r != "worker")
 #: The class every model edit belongs to. A profile is read when the next session
 #: is dispatched; nothing in flight changes (the model is fixed at creation).
 RESTART = NEXT_DISPATCH
-
-
-def profiles_path(root, doc: dict) -> Path:
-    """Where the profile table lives: two declared spellings, then the layout.
-
-    ``engine.model_profiles_path`` then ``models.profiles_file`` — the order
-    :mod:`super_agent.workbench_config_io` already copies, since an export and a
-    save that resolved the key differently would disagree about which table is
-    in force.
-    """
-    declared = str((doc.get("engine") or {}).get("model_profiles_path")
-                   or (doc.get("models") or {}).get("profiles_file") or "").strip()
-    if not declared:
-        return rooted(root, "config/model_profiles.json")
-    path = Path(declared).expanduser()
-    return path if path.is_absolute() else rooted(root, path)
-
-
-def read(root, doc: dict) -> dict:
-    """The table, or the reason it is not one. Never raises.
-
-    ``exists`` and ``problem`` are separate on purpose (#182 r2): "there is no
-    table yet" is the state of a fresh deployment and the first write creates
-    it, while "the file is there and unreadable" is a defect that must not be
-    answered by silently writing a new file over it.
-    """
-    path = profiles_path(root, doc)
-    label = rel(root, path)
-    if not path.is_file():
-        return {"ok": True, "path": label, "exists": False, "problem": "",
-                "table": {}}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return {"ok": False, "path": label, "exists": True, "table": {},
-                "problem": f"{label} 读不出：{type(exc).__name__}: {exc}"}
-    if not isinstance(data, dict):
-        return {"ok": False, "path": label, "exists": True, "table": {},
-                "problem": f"{label} 顶层不是对象（实际 {type(data).__name__}）"}
-    problem = table_mod.projects_problem(data.get("projects"))
-    if problem:
-        return {"ok": False, "path": label, "exists": True, "table": data,
-                "problem": (f"{label} 的 {problem}：整张表按坏配置处理，"
-                            "派单已回退内置默认")}
-    return {"ok": True, "path": label, "exists": True, "problem": "", "table": data}
-
-
-def effective(table: dict, role: str, project: str = "") -> dict:
-    """One cell: the profile in force, and **which layer** answered it.
-
-    The pick itself is :func:`super_agent.model_profile_table.pick` with
-    ``lenient`` and ``quiet`` — one rule, not a second copy of "project, then
-    global, then default". ``lenient`` is right here because a project the
-    allowlist knows and the profile table has never seen is not a typo: it simply
-    inherits, which is the fact this cell exists to show. ``quiet`` keeps a
-    matrix of every (project, role) cell from printing one WARN per cell; the
-    page prints the same fact as its 「内置默认」 column.
-    """
-    entry, source = table_mod.pick(table or {}, role, project, lenient=True,
-                                   quiet=True)
-    layer = {"project": "override", "role": "global", "config": "global"}.get(
-        source, "builtin")
-    return {"role": role, "project": project,
-            "model": str(entry.get("model") or ""),
-            "effort": str(entry.get("effort") or ""),
-            "thinking": str(entry.get("thinking") or ""),
-            "layer": layer}
-
-
-def matrix(root, doc: dict, project_names=()) -> dict:
-    """Every role's global value, and every (project, role) cell.
-
-    ``project_names`` are the allowlist's projects; the table's own ``projects``
-    keys are unioned in, so a project that has an override but no allowlist entry
-    is still visible — hiding it would make the page disagree with the file it
-    edits.
-    """
-    got = read(root, doc)
-    table = got["table"]
-    global_rows = [effective(table, role) for role in role_config.BUILTIN_ROLES
-                   if role != "worker"]
-    rotation = table.get("rotation")
-    if not isinstance(rotation, list) or not rotation:
-        from . import pick_worker_model
-        rotation = list(pick_worker_model.ROTATION)
-        rotation_source = "内置默认"
-    else:
-        rotation_source = "画像表"
-    declared = set(table_mod.projects_of(table))
-    names = sorted({str(n) for n in project_names if str(n).strip()} | declared)
-    project_rows = []
-    for name in names:
-        for role in role_config.BUILTIN_ROLES:
-            if role == "worker":
-                continue
-            cell = effective(table, role, name)
-            cell["declared"] = name in declared
-            project_rows.append(cell)
-    return {"ok": got["ok"], "path": got["path"], "exists": got["exists"],
-            "problem": got["problem"],
-            "global_rows": global_rows,
-            "rotation": [{"model": str(row.get("model") or ""),
-                          "effort": str(row.get("effort") or "")}
-                         for row in rotation if isinstance(row, dict)],
-            "rotation_source": rotation_source,
-            "project_names": names,
-            "project_rows": project_rows,
-            "note": ("覆盖（override）只改该项目的该角色；继承全局（global）跟着全局行走；"
-                     "内置默认（builtin）是没人声明时的兜底。worker 的模型来自轮换，"
-                     "轮换不分项目，本页只读。")}
-
-
-def catalog_problem(model: str, effort: str) -> str:
-    """Why this pair will not dispatch, or ``""`` when it is fine.
-
-    A **warning**, not a refusal: the dispatcher is the real gate and refuses
-    loudly (:mod:`super_agent.dispatch_profile`), while this page may simply be
-    running on a machine whose kimi-code config cannot be read. Folding "cannot
-    read the catalog" into "the model does not exist" would refuse a legitimate
-    save, and refusing nothing while saying nothing would let a typo sit there
-    quietly — so each case gets its own sentence.
-    """
-    try:
-        from . import dispatch_cli
-
-        catalog = dispatch_cli.load_catalog()
-    except Exception as exc:                     # noqa: BLE001  reported, not raised
-        return (f"拉不到 kimi-code 模型清单，未核对：{type(exc).__name__}: {exc}")
-    if model not in catalog.aliases:
-        return f"模型 {model!r} 不在 kimi-code 清单里：派单会拒绝这个角色"
-    efforts = catalog.efforts_of(model)
-    if efforts and effort not in efforts:
-        return (f"模型 {model!r} 支持的 effort 是 {'/'.join(efforts)}，"
-                f"不是 {effort!r}：派单会拒绝这个角色")
-    return ""
 
 
 def _spec(body: dict, current: dict) -> dict:
@@ -245,9 +116,13 @@ def model_update(root, doc: dict, body: dict) -> dict:
     path = profiles_path(root, doc)
     target = rel(root, path)
     got = read(root, doc)
-    if not got["ok"]:
+    if got["exists"] and not got["accepted"]:
+        # A table the dispatcher rejects is refused here too (QA P0 同根): saving
+        # into it succeeds on disk and changes no dispatch, which is the one
+        # outcome an operator cannot see. Repairing the file is a separate act.
         return plan(target=target, document={}, restart=RESTART,
-                    code="profiles_unreadable", errors=[got["problem"]])
+                    code="table_rejected",
+                    errors=[got["problem"], "先修文件，再改角色：本操作不写一张派单器不收的表"])
     role = str(body.get("role") or "").strip().lower()
     project = str(body.get("project") or "").strip()
     if not role:
@@ -293,16 +168,14 @@ def model_update(root, doc: dict, body: dict) -> dict:
                     errors=[(f"{role} 的画像必须同时有 model 与 effort"
                              f"（改后会是 {spec}）")])
     profiles[role] = spec
-    problem = table_mod.projects_problem(current.get("projects"))
+    # The same gate ``load_profiles`` refuses on, applied to the document about to
+    # be written: a save that produces a table the dispatcher discards is worse
+    # than a refusal, because it reports success.
+    problem = table_mod.table_problem(current)
     if problem:
         return plan(target=target, document=got["table"], restart=RESTART,
-                    code="invalid_table", errors=[problem])
-    rotation = current.get("rotation")
-    if not isinstance(rotation, list) or not rotation:
-        return plan(target=target, document=got["table"], restart=RESTART,
-                    code="rotation_missing",
-                    errors=[(f"{target} 的 rotation 不是非空列表：整张表会被判坏配置，"
-                             "先补齐再改角色")])
+                    code="invalid_table",
+                    errors=[f"改后这张表派单器仍会拒收：{problem}"])
     warnings = ["新派单起生效；在飞会话不改（模型在会话创建时确定）"]
     if project:
         warnings.append(f"只改项目 {project} 的 {role}：其它项目与全局画像不受影响")
@@ -327,9 +200,13 @@ def model_project_clear(root, doc: dict, body: dict) -> dict:
     path = profiles_path(root, doc)
     target = rel(root, path)
     got = read(root, doc)
-    if not got["ok"]:
+    if got["exists"] and not got["accepted"]:
+        # A table the dispatcher rejects is refused here too (QA P0 同根): saving
+        # into it succeeds on disk and changes no dispatch, which is the one
+        # outcome an operator cannot see. Repairing the file is a separate act.
         return plan(target=target, document={}, restart=RESTART,
-                    code="profiles_unreadable", errors=[got["problem"]])
+                    code="table_rejected",
+                    errors=[got["problem"], "先修文件，再改角色：本操作不写一张派单器不收的表"])
     role = str(body.get("role") or "").strip().lower()
     project = str(body.get("project") or "").strip()
     if not role or not project:

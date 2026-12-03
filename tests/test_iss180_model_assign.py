@@ -283,8 +283,15 @@ class CatalogChoices(unittest.TestCase):
                     expected.append(effort)
         self.assertEqual(got["effort"], expected)
 
-    def test_an_unreadable_catalog_answers_empty_not_a_guess(self):
-        self.assertEqual(section.choices(object()), {})
+    def test_an_unreadable_catalog_answers_the_reason_not_a_guess(self):
+        """#180 QA P1-2: the failure must carry a sentence, not just emptiness.
+
+        An empty answer with no reason is indistinguishable from "this machine
+        has no models" — the #148 rule the rest of the page already follows.
+        """
+        got = section.choices(object())
+        self.assertNotIn("model", got)
+        self.assertIn("形状不对", got["problem"])
 
     def test_the_page_renders_a_select_for_the_model_field(self):
         page = page_mod.render(self.page_data())
@@ -333,6 +340,135 @@ class RestartClass(_Base):
             # any of the three satisfies 裁定 B, which asks for a class, not a word.
             self.assertTrue(any(word in label for word in ("生效", "重启")),
                             f"{ident} 的标签没有生效标记")
+
+
+class RejectedTableIsNotEchoed(_Base):
+    """QA r2 P0: the page must never report a model the dispatcher discarded.
+
+    The table below is broken in a role this page does not display (``pm``), which
+    is exactly the case the first delivery missed: the reader validated only the
+    ``projects`` layer, so a defect elsewhere in the file was invisible here while
+    the dispatcher rejected the file whole.
+    """
+
+    def _write(self, table: dict) -> None:
+        self.profiles.write_text(json.dumps(table), encoding="utf-8")
+
+    def test_a_broken_unrelated_role_rejects_the_whole_table(self):
+        self._write({**support.TABLE,
+                     "profiles": {"qa": {"model": "QA-REAL", "effort": "high"},
+                                  "pm": {"model": "no-effort"}}})
+        got = models.read(self.root, self.doc())
+        self.assertFalse(got["ok"])
+        self.assertFalse(got["accepted"])
+        self.assertIn("profiles[pm]", got["problem"])
+
+    def test_the_matrix_shows_the_builtin_default_not_the_dead_file(self):
+        self._write({**support.TABLE,
+                     "profiles": {"qa": {"model": "QA-REAL", "effort": "high"},
+                                  "pm": {"model": "no-effort"}}})
+        data = models.matrix(self.root, self.doc(), [])
+        rows = {row["role"]: row for row in data["global_rows"]}
+        self.assertTrue(data["rejected"])
+        self.assertEqual(rows["qa"]["layer"], "builtin")
+        self.assertEqual(rows["qa"]["model"],
+                         support.TABLE["rotation"][0]["model"])
+
+    def test_the_page_says_the_dispatcher_rejects_it(self):
+        self._write({**support.TABLE,
+                     "profiles": {"pm": {"model": "no-effort"}}})
+        page = page_mod.render(page_mod.view(view.inspect(self.root)))
+        self.assertIn("派单器**整表拒收**", page.replace("<strong>", "**")
+                      .replace("</strong>", "**"))
+
+    def test_a_save_into_a_rejected_table_is_refused(self):
+        self._write({**support.TABLE, "schema_version": 3})
+        status, out = self.apply("model_update",
+                                 {"role": "qa", "model": "new-qa",
+                                  "effort": "high", "confirm": True})
+        self.assertEqual(status, 400, out)
+        self.assertEqual(out["code"], "table_rejected")
+        self.assertEqual(self.table()["schema_version"], 3, "被拒的写入改了文件")
+
+    def test_the_page_and_the_dispatcher_agree_on_a_bad_table(self):
+        """The criterion itself: the number on the page is the number dispatched."""
+        from iss162_support import cmd, isolated_table
+
+        self._write({**support.TABLE,
+                     "profiles": {"qa": {"model": "QA-REAL", "effort": "high"},
+                                  "pm": {"model": "no-effort"}}})
+        shown = {row["role"]: row["model"]
+                 for row in models.matrix(self.root, self.doc(), [])["global_rows"]}
+        with isolated_table(self.table()):
+            rc, raw, _err = cmd("--profile", "qa", "--json")
+        self.assertEqual(rc, 0, raw)
+        self.assertEqual(shown["qa"], json.loads(raw)["model"],
+                         "页面报的模型不是派单器真用的模型")
+
+
+class RoleFieldPerOperation(_Base):
+    """QA r2 P1-1: one shared role list cannot serve two writers."""
+
+    def test_role_update_offers_worker(self):
+        page = page_mod.render(page_mod.view(view.inspect(self.root)))
+        chunk = page.split('id="role_update-R1-role"', 1)[1].split("</select>", 1)[0]
+        self.assertIn('value="worker"', chunk,
+                      "role_update 接受 worker，下拉却把它丢了")
+
+    def test_model_update_does_not_offer_worker(self):
+        page = page_mod.render(page_mod.view(view.inspect(self.root)))
+        chunk = page.split('id="model_update-M3-role"', 1)[1].split("</select>", 1)[0]
+        self.assertNotIn('value="worker"', chunk,
+                         "model_update 会拒绝 worker，下拉不该提供它")
+
+
+class ReasonsHaveTheirOwnChannel(_Base):
+    """QA r2 P1-2: three failures, three sentences, three headings."""
+
+    def test_a_broken_project_table_reports_under_its_own_heading(self):
+        from unittest import mock
+
+        from super_agent import workbench_config_projects as projects
+
+        with mock.patch.object(projects, "read_project_table",
+                               side_effect=OSError("项目表炸了")):
+            data = page_mod.view(view.inspect(self.root))
+        self.assertEqual(data["model_matrix"]["catalog_problem"], "")
+        self.assertIn("项目表炸了", data["model_matrix"]["project_problem"])
+        page = page_mod.render(data)
+        section = page.split("warn-项目表", 1)[1].split("</section>", 1)[0]
+        self.assertIn("项目表炸了", section)
+
+    def test_an_unreadable_catalog_reports_under_the_catalog_heading(self):
+        from unittest import mock
+
+        from super_agent import dispatch_cli
+
+        with mock.patch.object(dispatch_cli, "load_catalog",
+                               side_effect=OSError("config.toml 不在")):
+            data = page_mod.view(view.inspect(self.root))
+        self.assertIn("config.toml 不在", data["model_matrix"]["catalog_problem"])
+        page = page_mod.render(data)
+        section = page.split("warn-模型清单", 1)[1].split("</section>", 1)[0]
+        self.assertIn("config.toml 不在", section)
+
+
+class OneVerdictPerFact(_Base):
+    """QA r2 P1-3 / P2: one table, one conclusion, one rendering."""
+
+    def test_the_profile_table_is_named_once(self):
+        page = page_mod.render(page_mod.view(view.inspect(self.root)))
+        self.assertEqual(page.count("config/model_profiles.json"), 1,
+                         "同一份画像表给了两处结论")
+        self.assertNotIn("（未配置，用内置）", page)
+
+    def test_the_rotation_is_rendered_once(self):
+        page = page_mod.render(page_mod.view(view.inspect(self.root)))
+        self.assertEqual(page.count("worker 轮换"), 1, "轮换表渲染了两遍")
+
+    def test_the_verdict_is_about_the_dispatcher(self):
+        page = page_mod.render(page_mod.view(view.inspect(self.root)))
+        self.assertIn("派单器是否采纳", page)
 
 
 if __name__ == "__main__":

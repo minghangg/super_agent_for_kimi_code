@@ -96,6 +96,47 @@ def projects_problem(projects) -> str:
     return ""
 
 
+def table_problem(data) -> str:
+    """Why the dispatcher would **reject this whole table**, or ``""``.
+
+    This is the one place that answers 「派单器认不认这张表」. It exists because
+    the answer was written twice and the two copies disagreed: the page validated
+    only the ``projects`` layer while :func:`super_agent.pick_worker_model.load_profiles`
+    also rejected a bad ``schema_version``, an empty ``rotation`` and a single
+    incomplete ``profiles.<role>``. A page that said 「这个角色跑 QA-REAL」 over a
+    table the dispatcher had thrown away was wrong in the one direction nobody
+    recovers from — the operator changes a row, saves, and nothing moves.
+
+    The sentence names the *first* problem, like every other check here: a list
+    of eleven defects is read as one, and the operator fixes them one at a time.
+
+    Deliberately **not** a validation of ``projects`` alone and not a suggestion:
+    every caller that must know whether the table is in force asks this, and
+    ``load_profiles`` refuses exactly when this is non-empty.
+    """
+    if not isinstance(data, dict):
+        return f"顶层不是对象（实际 {type(data).__name__}）"
+    if "schema_version" not in data:
+        return "缺 schema_version"
+    version = data.get("schema_version")
+    if version not in SCHEMA_VERSIONS:
+        return f"schema_version={version!r} 不认识（支持 {SCHEMA_VERSIONS}）"
+    rotation = data.get("rotation")
+    if not isinstance(rotation, list) or not rotation:
+        return "rotation 不是非空列表"
+    for index, candidate in enumerate(rotation):
+        if not entry_ok(candidate):
+            return f"rotation[{index}] 缺 model/effort"
+    profiles = data.get("profiles")
+    if not isinstance(profiles, dict):
+        return "profiles 不是对象"
+    for role, profile in profiles.items():
+        if not entry_ok(profile):
+            return f"profiles[{role}] 缺 model/effort"
+    return projects_problem(data.get("projects"))
+
+
+
 def projects_of(table: dict) -> dict:
     projects = (table or {}).get("projects")
     return projects if isinstance(projects, dict) else {}

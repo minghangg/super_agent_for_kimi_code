@@ -131,26 +131,34 @@ def view(insp: dict) -> dict:
     }
 
 
-#: Fields whose value must come from a closed set, and which set. Keyed by field
-#: name rather than by operation: ``role`` is the same list in both M operations.
-CHOOSABLE_FIELDS = {"model": "model", "effort": "effort", "role": "role"}
-
-
 def choosable_fields(choices: dict) -> dict:
-    """``field -> options`` for the form inputs that must be selections (判据 3).
+    """``operation -> {field -> options}`` for the inputs that are selections.
+
+    Keyed by **operation and then field**, not by field name alone (QA P1-1). The
+    same field name means different things to different writers: ``role_update``
+    accepts ``worker`` (a worker's aliases and prefix are ordinary configuration)
+    while ``model_update`` refuses it — a worker's model comes from the rotation,
+    so ``profiles.worker`` would be a key nothing reads. One shared list had to be
+    either too narrow (worker unreachable on the page while the route answered it)
+    or too wide (a dropdown offering a value the route rejects).
 
     ``choices`` is the catalog's own answer
     (:func:`super_agent.workbench_ui_config_models.choices`); an empty one leaves
-    every field a text input, because a dropdown built from nothing offers no
-    model and reads as "you have none".
+    the model fields as text inputs, because a dropdown built from nothing offers
+    no model and reads as "you have none".
     """
     from . import role_config
 
-    out = {"role": [r for r in role_config.BUILTIN_ROLES if r != "worker"]}
-    for field_name, source in CHOOSABLE_FIELDS.items():
-        if source in choices:
-            out[field_name] = list(choices[source])
-    return out
+    every_role = list(role_config.BUILTIN_ROLES)
+    model_roles = [r for r in every_role if r != "worker"]
+    catalog = {name: list(choices[source])
+               for name, source in (("model", "model"), ("effort", "effort"))
+               if source in choices}
+    return {
+        "role_update": {"role": every_role},
+        "model_update": {"role": model_roles, **catalog},
+        "model_project_clear": {"role": model_roles},
+    }
 
 
 def restart_classes(doc: dict) -> dict:
@@ -236,22 +244,19 @@ def _paths(rows: list[dict], trash: dict) -> str:
 
 
 def _models(models: dict) -> str:
-    body = ["<h2>模型（画像与可用清单）</h2>"]
-    body.append(kv([("画像表", models["profiles_file"] or "（未配置，用内置）")]))
-    if models.get("problem"):
-        body.append(warnings([models["problem"]], level="模型"))
-    rotation = models["rotation"] or models["builtin_rotation"]
-    rows = [[html.escape(str(r.get("model") or "")), html.escape(str(r.get("effort") or ""))]
-            for r in rotation if isinstance(r, dict)]
-    body.append(table(["model", "effort"], rows,
-                      caption="worker 轮换", empty="没有轮换档位"))
-    profiles = [[html.escape(name), html.escape(str(spec.get("model") or "")),
-                 html.escape(str(spec.get("effort") or "")),
-                 html.escape(str(spec.get("thinking") or "—"))]
-                for name, spec in sorted((models["profiles"] or {}).items())
-                if isinstance(spec, dict)]
-    body.append(table(["角色", "model", "effort", "thinking"], profiles,
-                      caption="角色画像", empty="文件里没有角色画像（用内置默认）"))
+    """Only what the model-assignment section does not already show (QA P1-3/P2).
+
+    This section used to print the profile-table path, the rotation and every
+    role's profile. #180's section prints all three — and prints the path by a
+    rule that also finds the layout default, so the two disagreed about one file:
+    「存在」 here, 「（未配置，用内置）」 forty lines down. Two verdicts on one fact
+    are worse than one section with a gap.
+
+    What stays is the catalog listing, which the assignment section does not
+    show: provider, supported efforts and default effort per alias. That is a
+    different subject — 「这台机器能用哪些模型」 rather than 「哪个角色现在跑哪个」.
+    """
+    body = ["<h2>可用模型（本机清单）</h2>"]
     available = models["available"]
     if not available.get("ok"):
         # 判据（模型项）：a failed fetch shows the reason, never an empty list.
@@ -259,7 +264,8 @@ def _models(models: dict) -> str:
                              level="可用模型"))
     else:
         body.append(f'<p class="hint">kimi-code 可用模型 {len(available["models"])} 个，'
-                    f'provider {len(available["providers"])} 个。</p>')
+                    f'provider {len(available["providers"])} 个；'
+                    '角色与项目怎么分配见上一段。</p>')
         body.append(table(
             ["model", "provider", "efforts", "默认 effort"],
             [[html.escape(r["model"]), html.escape(r["provider"]),

@@ -41,19 +41,23 @@ LAYER_WORDS = {
 
 
 def choices(catalog=None) -> dict:
-    """``{"model": [...], "effort": [...]}`` from the kimi-code catalog, or ``{}``.
+    """``{"model": [...], "effort": [...]}``, or ``{"problem": reason}``.
 
     Flattened across providers because the form posts one value; the provider is
-    implicit in the alias, which is what ``--model`` takes. An unreadable catalog
-    answers ``{}`` — the caller prints the reason and renders plain inputs.
+    implicit in the alias, which is what ``--model`` takes.
+
+    A failure returns its **reason** rather than an empty dict (QA P1-2): the
+    caller that renders the section must be able to say 「拉不到模型清单」 for the
+    same reason the page's older model section does (#148). An empty answer with
+    no sentence reads as "this machine has no models", which is a different fact.
     """
     if catalog is None:
         try:
             from . import dispatch_cli
 
             catalog = dispatch_cli.load_catalog()
-        except Exception:                          # noqa: BLE001  reported by view()
-            return {}
+        except Exception as exc:                   # noqa: BLE001  returned as a reason
+            return {"problem": f"拉不到模型清单：{type(exc).__name__}: {exc}"}
     try:
         aliases = list(catalog.aliases)
         efforts: list[str] = []
@@ -61,17 +65,28 @@ def choices(catalog=None) -> dict:
             for effort in catalog.efforts_of(alias):
                 if effort not in efforts:
                     efforts.append(effort)
-    except (AttributeError, TypeError):
-        return {}
+    except (AttributeError, TypeError) as exc:
+        return {"problem": f"模型目录形状不对：{type(exc).__name__}: {exc}"}
+    if not aliases:
+        return {"problem": "kimi-code 配置里没有声明任何模型"}
     return {"model": aliases, "effort": efforts}
 
 
 def view(doc: dict, root, catalog=None) -> dict:
-    """The matrix, the rotation, the dropdown choices and any catalog problem."""
-    names, problem = _project_names(root, doc)
+    """The matrix, the rotation, the dropdown choices and their separate reasons.
+
+    Three failures are three facts and get three keys (QA P1-2). They arrived on
+    one key first, so a broken **project table** was printed under the heading
+    「模型清单」 and a genuinely unreadable catalog printed nothing at all:
+    a section that mixes two subjects under one label teaches the operator to
+    trust the wrong sentence.
+    """
+    names, project_problem = _project_names(root, doc)
     got = models.matrix(root, doc, names)
-    got["catalog_problem"] = problem
-    got["choices"] = choices(catalog)
+    catalog_choices = choices(catalog)
+    got["catalog_problem"] = str(catalog_choices.get("problem") or "")
+    got["choices"] = catalog_choices if not got["catalog_problem"] else {}
+    got["project_problem"] = project_problem
     return got
 
 
@@ -93,12 +108,27 @@ def _project_names(root, doc: dict) -> tuple[list[str], str]:
 
 
 def render(data: dict) -> str:
-    """全局角色表、worker 轮换、每项目覆盖表，然后是可写操作的说明。"""
+    """全局角色表、worker 轮换、每项目覆盖表，然后是可写操作的说明。
+
+    The verdict line is about the **dispatcher**, not the file layout: 「存在」
+    plus 「派单器采纳」 is the pair that answers 「我改的行会不会生效」. A file that
+    exists and is rejected says so, and the rows below then show the built-in
+    defaults — the values the dispatcher will actually use — with the reason
+    printed above them (P0).
+    """
     body = ["<h2>模型分配（全局角色 ＋ 项目×角色）</h2>"]
+    if not data.get("exists"):
+        verdict = "不存在：派单用内置默认，首次保存会创建"
+    elif data.get("accepted"):
+        verdict = "存在，派单器采纳"
+    else:
+        verdict = "存在，但派单器**整表拒收**，下面显示的是内置默认"
     body.append(kv([("画像表", data.get("path") or "（未配置）"),
-                    ("文件状态", "存在" if data.get("exists") else "不存在（首次保存会创建）")]))
+                    ("派单器是否采纳", verdict)]))
     if data.get("problem"):
         body.append(warnings([data["problem"]], level="模型表"))
+    if data.get("project_problem"):
+        body.append(warnings([data["project_problem"]], level="项目表"))
     if data.get("catalog_problem"):
         body.append(warnings([data["catalog_problem"]], level="模型清单"))
     rows = [[html.escape(row["role"]), html.escape(row["model"]),
