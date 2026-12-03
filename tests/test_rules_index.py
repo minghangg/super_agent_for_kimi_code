@@ -241,6 +241,38 @@ class Guard(unittest.TestCase):
         )
         self.assertEqual(wording_assertions(source), [])
 
+    def test_the_guard_fires_on_a_slash_bearing_sentence(self):
+        """A rule sentence that happens to carry a slash is still a sentence.
+
+        ``qa.md:3`` reads ``指定 requirement revision/hash 的方案或实现``. Copying
+        it verbatim -- the whole point of a wording assertion -- brings the slash
+        along. Treating every separator-bearing string as a path exempted 19% of
+        the rule body from the guard (QA #197 P1-C).
+        """
+        source = (
+            'from pathlib import Path\n'
+            'def test_t():\n'
+            '    text = Path("rules/charters/qa.md").read_text()\n'
+            '    assert "指定 requirement revision/hash 的方案或实现" in text\n'
+        )
+        hits = wording_assertions(source)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("revision/hash", hits[0][1])
+
+    def test_the_guard_still_ignores_a_bare_path_token(self):
+        """Counter-example to the fix above: widening must not catch paths.
+
+        ``rules/shared/rules/x.md`` is one token with a separator, no space and
+        no CJK. That is what "path, not prose" has to keep meaning.
+        """
+        source = (
+            'from pathlib import Path\n'
+            'def test_t():\n'
+            '    text = Path("rules/charters/qa.md").read_text()\n'
+            '    assert "rules/shared/rules/x.md" in text\n'
+        )
+        self.assertEqual(wording_assertions(source), [])
+
     def test_the_scan_actually_reaches_the_test_tree(self):
         """Counter-example: an empty corpus passes the scan for free."""
         scanned = [p for p in TESTS.glob("*.py") if p.resolve() != SELF]

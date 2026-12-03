@@ -18,13 +18,18 @@ _CJK = re.compile(r"[\u3400-\u9fff]")
 
 
 def is_prose(text: str) -> bool:
-    """A sentence, not an identifier or a path.
+    """A sentence, not an identifier or a bare path token.
 
-    ``rules/shared/rules/x.md`` has no space and is not prose. ``[QA] 结论：通过``
-    and ``degraded -> degraded is never a recovery`` are, and that is the point:
-    only prose can be a wording assertion.
+    A path is a *single* token: ``rules/shared/rules/x.md`` has a separator and
+    no space and no CJK. A sentence may well carry a slash and still be prose --
+    ``rules/`` body text is full of ``revision/hash``, ``L0/L1``, ``worker/QA``,
+    ``flow:at`` (measured 19% of its sentences contain one). Excluding every
+    separator-bearing string would exempt a fifth of the rule text from the
+    guard, and copying a sentence verbatim is exactly what a wording assertion
+    does (QA #197 P1-C).
     """
-    if "/" in text or "\\" in text:
+    has_sep = "/" in text or "\\" in text
+    if has_sep and " " not in text and not _CJK.search(text):
         return False
     if _CJK.search(text):
         return len(text) >= 6
