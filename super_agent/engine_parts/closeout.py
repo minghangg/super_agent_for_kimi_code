@@ -67,6 +67,73 @@ def pending_threads(index: dict) -> dict[str, int]:
     return out
 
 
+def ended(rec: dict) -> bool:
+    """Has this row's lifecycle ended, by a stamp *or* by reaching a terminal state?"""
+    if is_archived(rec):
+        return True
+    return str((rec or {}).get("status") or "") not in OPEN_STATUSES
+
+
+def ended_threads(index: dict) -> dict[str, int]:
+    """``thread -> issue number`` for threads with **no** row left owing an ending.
+
+    A thread with one open row belongs to :func:`pending_threads` instead: it
+    still needs a settle, and settling is the wider action. Keeping the two sets
+    disjoint is what makes the second one safe to hand to a caller that only
+    unbinds.
+    """
+    seen: dict[str, int | None] = {}
+    open_thread: set[str] = set()
+    for rec in (index.get("assignments") or {}).values():
+        if not isinstance(rec, dict):
+            continue
+        thread = str(rec.get("thread") or "")
+        if not thread:
+            continue
+        if not ended(rec):
+            open_thread.add(thread)
+            seen[thread] = None
+            continue
+        if thread in open_thread or isinstance(seen.get(thread), int):
+            continue
+        try:
+            seen[thread] = int(rec.get("issue"))
+        except (TypeError, ValueError):
+            continue
+    return {thread: number for thread, number in seen.items()
+            if number is not None}
+
+
+def stale(index: dict, *, retireable, issue_state, limit: int) -> list[tuple[str, int]]:
+    """``[(thread, issue)]`` whose rows are ended but whose bindings are not.
+
+    The gap ISS-195 and #196 left between them: #195 stamped the rows, #196
+    taught ``issue_cli close`` to unbind, and a ledger older than both kept the
+    registrations. ``pending_threads`` cannot see those threads - their rows are
+    already ended - so ``cli closeout`` reported ``nothing to do`` while seven
+    bindings stayed put and every round added another
+    ``close_reconcile.blocked`` (measured 2026-12-03: 442-853 attempts each).
+
+    ``retireable`` answers "does this thread still carry a role that may leave"
+    and is asked **before** the Issue probe: a question answered from the local
+    map must not cost a live request. ``issue_state`` and ``limit`` behave as in
+    :func:`due` - the caller owns the probe and its memo, and the limit bounds
+    probes rather than results.
+    """
+    found: list[tuple[str, int]] = []
+    probed: dict[int, str] = {}
+    for thread, issue in sorted(ended_threads(index).items()):
+        if limit > 0 and len(found) >= limit:
+            break
+        if not retireable(thread):
+            continue
+        if issue not in probed:
+            probed[issue] = str(issue_state(issue) or "")
+        if probed[issue] == "closed":
+            found.append((thread, issue))
+    return found
+
+
 def due(index: dict, *, issue_state, limit: int) -> list[tuple[str, int]]:
     """``[(thread, issue)]`` whose Issue is proved closed, stable order.
 

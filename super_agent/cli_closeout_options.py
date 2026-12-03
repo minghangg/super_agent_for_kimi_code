@@ -86,6 +86,26 @@ def _run(args, store, wanted: list[str], *, cfg=None, issue_state=None) -> int:
     index = store.load_index()
     dry = bool(getattr(args, "dry_run", False))
     issue_state = issue_state or _issue_state(args, store)
+    ledger: dict = {}
+    ledger_read = False
+
+    def retireable(thread: str) -> bool:
+        """Does this thread still carry a role that may leave with the Issue?
+
+        The map is read **once** for the whole run: the answer is local, and a
+        question answered from disk must neither cost an Issue probe nor a file
+        read per candidate.
+        """
+        nonlocal ledger_read
+        if not ledger_read:
+            try:
+                ledger.update(close_unbind.session_broker.read_issue_sessions(
+                    cfg))
+            except (BrokerError, OSError):
+                return False
+            ledger_read = True
+        return bool(close_unbind.roles_to_unbind(ledger.get(thread)))
+
     if wanted:
         numbers = [(thread, issuekey.issue_number(thread)) for thread in wanted]
         bad = [thread for thread, number in numbers if number is None]
@@ -110,6 +130,14 @@ def _run(args, store, wanted: list[str], *, cfg=None, issue_state=None) -> int:
     else:
         candidates = closeout_mod.due(index, issue_state=issue_state,
                                       limit=10_000)
+        # #198: a thread #195 already ended still owes its registrations. Its
+        # rows are gone from ``pending_threads``, so ``due`` cannot see it, and
+        # without this second set ``closeout`` said "nothing to do" while seven
+        # bindings stayed and every round wrote another blocked row.
+        done = {(thread, issue) for thread, issue in candidates}
+        candidates += [item for item in closeout_mod.stale(
+            index, retireable=retireable, issue_state=issue_state,
+            limit=10_000) if item not in done]
     if not candidates:
         print("closeout: nothing to do - no closed thread still owes an ending")
         return 0
