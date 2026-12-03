@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 
-from . import cli_options
+from . import cli, cli_closeout_options, cli_options
 from . import needs as needs_mod
 from .runloop import DEFAULT_MAX_FAILURES
 
@@ -161,6 +161,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_unblock.add_argument("--reason", default="",
                            help="why the block is over (recorded in the event)")
     p_unblock.set_defaults(func=cli.cmd_unblock)
+
+    p_closeout = sub.add_parser(
+        "closeout",
+        help="end the rows of closed Issues now (one-off; the engine also does "
+             "this every round)")
+    cli_options.add_common(p_closeout, suppress=True)
+    cli_options.index_options(p_closeout, suppress=True)
+    p_closeout.add_argument("--thread", default="",
+                            help="owner/name#12 (repeatable form: comma-separated); "
+                                 "default = every closed thread still owing an ending")
+    p_closeout.add_argument("--dry-run", action="store_true",
+                            help="print what would end, write nothing")
+    p_closeout.set_defaults(func=cli_closeout_options.cmd_closeout)
 
     p_resolve = sub.add_parser(
         "resolve", help="dismiss one needs_person entry (exit 2 = some keys not written)")

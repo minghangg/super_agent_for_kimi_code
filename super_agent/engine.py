@@ -103,8 +103,11 @@ from .engine_parts import project_lookup as project_lookup_mod
 from .engine_parts import source_faults as source_faults_mod
 from .engine_parts.at_routes import AtRoutes
 from .engine_parts import archive as archive_mod
+from .engine_parts import archived_state as archived_state_mod
 from .engine_parts import at_ledger as at_ledger_mod
 from .engine_parts import close as close_mod
+from .engine_parts import close_loop as close_loop_mod
+from .engine_parts import closeout as closeout_mod
 from .engine_parts import closed_needs as closed_needs_mod
 from .engine_parts import collect as collect_mod
 from .engine_parts import consume as consume_mod
@@ -258,20 +261,17 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         self._active_assignments_last = 0
         # One skipped-write event per round, not one per save site.
         self._index_skip_logged = False
-        self._archived_cache: dict | None = None
-        self._archived_unreadable = False
-        self._probe_fault = ""  # why the session probe could not answer
-        self._probe_fatal = False
-        # Archive refusals already written to ``events.jsonl``, read once on
-        # first use (see ``_note_archived_sid``). Round-scoped state would be
-        # the bug: the whole point is that round 2 adds no second line.
-        self._archived_noted: set | None = None
-        # sid -> archived, asked from the server once per round (see
-        # ``_live_archived``); reset at the start of every round.
-        self._live_check: dict[str, bool] = {}
-        # Set the first time the cross-check being off changes an answer (see
-        # ``_live_archived``): "off" is otherwise invisible in the event stream.
-        self._crosscheck_off_logged = False
+        # Archive answers and refusal memory live in one object with its own
+        # fields (engine_parts/archived_state.py). Composition, not a mixin:
+        # the object never reaches back into the engine.
+        self._archived = archived_state_mod.ArchivedState(
+            stream=self._archived_stream,
+            session_info=lambda sid: self._session_api().session_info(sid),
+            log=lambda: self.store.log_event,
+            crosscheck=lambda: bool(getattr(self, "archived_crosscheck", True)),
+            fault_line=fault_report_mod.one_line,
+            fault_fatal=source_faults_mod.is_fatal,
+            events_path=lambda: self.store.events_path)
         # Keys whose supervisor record carries no decision: logged once each,
         # so a retry loop does not repeat the same warning every round.
         self._undecidable_logged: set[str] = set()
@@ -873,7 +873,7 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
             data, "at", released=state.get("released") or (),
             sessions=state.get("sessions") or {},
             accept=lambda name, sid: not (sid and getattr(self, "session_api", None)
-                                          is not None and self._live_archived(sid)))
+                                          is not None and self._archived.live_archived(sid)))
         return keys
 
     def _at_sid(self, thread: str) -> str:
@@ -2481,7 +2481,7 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
                 return {"dispatched": False, "reason": gate["reason"]}
             # Refused every round, but **logged once**: archive is a reversible
             # operational act, so this is not a permanent refusal.
-            self._note_archived_sid(gate["sid"], action)
+            self._archived.note_refusal(gate["sid"], action)
             return {"dispatched": False, "refused": True,
                     "reason": gate["reason"]}
 
@@ -2821,216 +2821,63 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         return None
 
     def _sid_archived(self, sid: str) -> bool:
-        """Is this sid archived? Unreadable state counts as archived (closed).
+        """Forwarder: :meth:`engine_parts.archived_state.ArchivedState.sid_archived`."""
+        return self._archived.sid_archived(sid)
 
-        Two sources, in this order, and the answer is cached for the round:
+    def _archived_stream(self):
+        """``(events, missing)`` from the lifecycle stream; see session_truth."""
+        events_path, _sessions = self._session_stream()
+        return session_events.read_stream(events_path)
 
-        1. the lifecycle stream (``rec["archived"]``) - cheap, but incomplete,
-           because an archive made through ``POST /api/v1/sessions:archive``
-           writes no ``session.archived`` row (only the workbench's own
-           ``tools/sess_events.py:emit`` writes that event);
-        2. the server's ``session_info(sid)["archived"]``, asked **once per sid
-           per round** and only for a sid the stream still calls live - see
-           :meth:`_live_archived`.
+    @property
+    def _probe_fault(self) -> str:
+        return self._archived.fault
 
-        Fail **closed** on purpose: if the session service cannot be asked, a
-        dispatch to that sid might hit a closed session, and the safe answer is
-        "assume closed, refuse the send". The reverse choice would keep pushing
-        events into a session that no longer exists.
-        """
-        if not sid:
-            return False
-        snapshot = self._archived_cache
-        if snapshot is None:
-            snapshot = self._refresh_archived_cache()
-        if self._archived_unreadable:
-            return True
-        if snapshot.get(sid):
-            # The stream is authoritative when it *did* record the archive.
-            return True
-        # ``False`` only means "no archive event was written", which is the
-        # normal state after an API-side archive. Ask the server.
-        return self._live_archived(sid)
-
-    def _archived_noted_key(self, sid: str, action: dict) -> tuple:
-        """Forwarder: :func:`engine_parts.archive.refusal_key`."""
-        return archive_mod.refusal_key(sid, action)
-
-    def _note_archived_sid(self, sid: str, action: dict) -> None:
-        """Write ``dispatch.archived_sid`` at most once per refusal identity.
-
-        The refusal itself is unchanged and still happens every round: a route
-        that comes back from ``restore`` must be able to deliver, so nothing is
-        marked permanent here (RULES §33 - archive is reversible, unlike a
-        closed issue). What is bounded is the *event*: the check is cheap, the
-        identical log line every round was not (#84: 229 rows for one sid).
-
-        The memory of "already written" is the event stream itself, read once
-        per process and then kept in :attr:`_archived_noted` (see
-        :func:`engine_parts.archive.load_noted`).
-        """
-        key = self._archived_noted_key(sid, action)
-        if self._archived_noted is None:
-            self._archived_noted = self._load_archived_noted()
-        if key in self._archived_noted:
-            return
-        self._archived_noted.add(key)
-        self.store.log_event({"type": "dispatch.archived_sid", "at": _now(),
-                              "sid": sid,
-                              "action": action.get("kind"),
-                              "assignment": action.get("assignment_id")})
-
-    def _load_archived_noted(self) -> set:
-        """Forwarder: :func:`engine_parts.archive.load_noted`."""
-        return archive_mod.load_noted(self.store.events_path,
-                                      self._archived_noted_key)
-
-    def _live_archived(self, sid: str) -> bool:
-        """Ask the server about one sid; cached for the round, fail-closed.
-
-        The cache holds a per-round answer *per sid*, so a round with ten
-        candidates makes at most ten ``session_info`` calls and a dispatch
-        check on the same sid later in that round makes none.
-        """
-        if not self.archived_crosscheck:
-            # Stream-only mode: no server call, so ``False`` means "the stream
-            # has no archive event", not "the session is live". That answer is
-            # silently optimistic, so leave one trace the first time it is
-            # given: otherwise a production config that turned the check off
-            # looks exactly like a healthy stream.
-            if not self._crosscheck_off_logged:
-                self._crosscheck_off_logged = True
-                self.store.log_event({
-                    "type": "engine.crosscheck_disabled", "at": _now(), "sid": sid,
-                    "detail": "engine.archived_crosscheck is off: an archived sid "
-                              "that wrote no session.archived row is treated as live",
-                })
-            return False
-        cache = self._live_check
-        if sid in cache:
-            return cache[sid]
-        try:
-            info = self._session_api().session_info(sid)
-        except Exception as exc:  # noqa: BLE001  unreachable means "closed"
-            cache[sid] = True
-            # "Unknown" is not "archived": do not fork a second assignment, but
-            # tell the round, with the cause, instead of passing as success.
-            self._probe_fault = fault_report_mod.one_line(exc)
-            self._probe_fatal = source_faults_mod.is_fatal(exc)
-            self.store.log_event({"type": "assignment.archived_unreachable",
-                                  "at": _now(), "sid": sid,
-                                  "error": f"{type(exc).__name__}: {exc}",
-                                  "trace": fault_report_mod.describe(exc)})
-            return True
-        if not isinstance(info, dict) or info.get("_err"):
-            cache[sid] = True
-            self._probe_fault = str((info or {}).get("_err") or "no session info")
-            self.store.log_event({"type": "assignment.archived_unreachable",
-                                  "at": _now(), "sid": sid,
-                                  "error": self._probe_fault})
-            return True
-        cache[sid] = bool(info.get("archived"))
-        return cache[sid]
-
-    def _refresh_archived_cache(self) -> dict:
-        """One refresh per round of ``sid -> archived`` from the session stream.
-
-        Every sid the stream mentions is cached, archived **and** live. A sid
-        that is absent from the cache is unknown to the stream and therefore
-        needs the server check in :meth:`_live_archived`.
-
-        "Unavailable" means *no segment exists*, decided by
-        :func:`session_events.read_stream` - not ``path.is_file()``. The writer
-        rotates the current file to ``.1``, and the old ``is_file()`` test read
-        that instant as an unreadable stream: every sid then became "unknown"
-        and every binding fell to the server check (ISS-79, same family as the
-        two silent points in the reader).
-        """
-        try:
-            events_path, _sessions = self._session_stream()
-            events, missing = session_events.read_stream(events_path)
-        except Exception:  # noqa: BLE001  unreadable means "assume archived"
-            events, missing = [], True
-        cache, unreadable = archive_mod.from_stream(events, missing)
-        self._archived_cache = cache
-        self._archived_unreadable = unreadable
-        return cache
+    @property
+    def _probe_fatal(self) -> bool:
+        return self._archived.fatal
 
     def archive_thread(self, thread: str, index: dict | None = None) -> dict:
-        """Archive a worker whose review passed, idempotently.
+        """Archive a thread's delivered rows, idempotently.
 
-        The archive is gated by :func:`assignments.qa_gate` and the gate sits
-        **between the idempotency check and ``begin_action``**: ``begin_action``
-        is the first side effect of the pass (it persists a ``prepared`` record
-        and moves the try counter), so a refusal placed after it would already
-        have written state. Refused assignments are skipped with
-        ``assignment.qa_gate_refused`` and stay ``waiting_review`` - a thread
-        that is still waiting for QA is not a fault, and inventing a ``blocked``
-        state for it would make every in-flight delivery look broken.
-
-        Success moves the assignment to ``waiting_release``, **not**
-        ``completed``: the work is done and archived, but the Issue is not
-        proved closed yet. ``completed`` is written by the close reconciliation
-        (four conditions, two rounds), never here.
-
-        The precondition is "the delivery pass handled this delivery", asked by
-        :func:`engine_parts.archive.delivered` of two witnesses - the #143
-        marker and the pre-#143 ``notified_at``. Neither the bus event nor its
-        try counter can answer it any more: nothing is dispatched, so no
-        counter is ever written.
+        Forwarder: :func:`engine_parts.archive.run` holds the pass and takes the
+        callables it needs. Success moves a row to ``waiting_release``, never
+        ``completed`` - that needs the close reconciliation's two rounds.
         """
-        out = {"archived": [], "skipped": [], "blocked": [], "errors": []}
         save = index is None
         index = self.store.load_index() if index is None else index
-        for aid, rec in sorted((index.get("assignments") or {}).items()):
-            if str(rec.get("thread") or "") != thread:
-                continue
-            decision, detail = archive_mod.eligible(
+        out = archive_mod.run(
+            index, thread,
+            eligible=lambda aid, rec: archive_mod.eligible(
                 aid, rec,
                 archive_attempted=lambda a, d: self.store.action_attempted(
-                    action_id(a, "archive", str(d))))
-            if decision == "skip":
-                out["skipped"].append(aid)
-                continue
-            delivery = rec.get("delivery_comment_id")
-            # The gate, and its position: after the idempotency checks in
-            # ``eligible``, before ``begin_action`` below - which is the first
-            # side effect (a persisted ``prepared`` record and a bumped try
-            # counter). A gate placed after it would have written state it then
-            # refuses.
-            gate_ok, gate_why = asg_mod.qa_gate(rec)
-            if not gate_ok:
-                # First sighting + a 30-round re-alert; see engine_parts.archive.
-                archive_mod.note_qa_refusal(self, index, aid, rec,
-                                            gate_why, _now())
-                out["skipped"].append(aid)
-                continue
-            sid = str(rec.get("sid") or "")
-            if not sid:
-                self._mark_blocked(rec, asg_mod.NO_SID_REASON)
-                out["blocked"].append(aid)
-                continue
-            base = action_id(aid, "archive", str(delivery))
-            self.store.begin_action(base, verb="archive", kind="archive",
-                                    assignment_id=aid, input_ref=str(delivery),
-                                    payload={"sid": sid},
-                                    issue=rec.get("issue"))
-            ok, error = self._archive_one(sid)
-            archived = self._read_back_archived(sid)
-            if ok and archived:
-                self.store.mark_done(base, sid=sid)
-                archive_mod.record_archived(rec, delivery=delivery, now=_now())
-                # Only the archive counter is prunable: it is terminal.
-                self.store.prune_attempts(base)
-                out["archived"].append(aid)
-            else:
-                self._mark_blocked(rec, error or "archive not confirmed by read-back",
-                                   cid=delivery)
-                self.store.mark_uncertain(base, error or "archive unconfirmed")
-                out["blocked"].append(aid)
+                    action_id(a, "archive", str(d)))),
+            gate=asg_mod.qa_gate,
+            note_refusal=lambda idx, aid, rec, why: archive_mod.note_qa_refusal(
+                self, idx, aid, rec, why, _now()),
+            blocked_row=lambda rec, reason, cid: self._mark_blocked(
+                rec, reason, cid=cid),
+            begin=lambda aid, delivery, sid, issue: self._begin_archive(
+                aid, delivery, sid, issue),
+            archive_one=self._archive_one,
+            read_back=self._read_back_archived,
+            mark_done=lambda base, sid: self.store.mark_done(base, sid=sid),
+            mark_uncertain=lambda base, error: self.store.mark_uncertain(base, error),
+            prune=lambda base: self.store.prune_attempts(base),
+            record=lambda rec, delivery, stamp: archive_mod.record_archived(
+                rec, delivery=delivery, now=stamp),
+            log=self.store.log_event, now=_now)
         if save:
             self.store.save_index(index)
         return out
+
+    def _begin_archive(self, aid: str, delivery, sid: str, issue):
+        """``begin_action`` for one archive: the pass's first side effect."""
+        base = action_id(aid, "archive", str(delivery))
+        self.store.begin_action(base, verb="archive", kind="archive",
+                                assignment_id=aid, input_ref=str(delivery),
+                                payload={"sid": sid}, issue=issue)
+        return base
 
     def _session_api(self):
         if self.session_api is not None:
@@ -3039,15 +2886,9 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         return api
 
     def _archive_one(self, sid: str) -> tuple[bool, str]:
-        adapter = self._archiver()
-        try:
-            if adapter is not None and hasattr(adapter, "archive"):
-                result = adapter.archive({"id": "", "sid": sid}, "thread completed")
-                return bool(result.get("ok")), str(result.get("error") or "")
-            ok, _payload = self._session_api().archive_session(sid)
-            return bool(ok), ""
-        except Exception as exc:  # noqa: BLE001  reported as a blocked archive
-            return False, f"{type(exc).__name__}: {exc}"
+        """Forwarder: :func:`engine_parts.archive.one`, with this engine's adapter."""
+        return archive_mod.one(sid, adapter=self._archiver(),
+                               session_api=self._session_api)
 
     def _read_back_archived(self, sid: str) -> bool:
         """``archived is True`` for ``sid``; False on any doubt."""
@@ -3058,20 +2899,11 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         return bool((info or {}).get("archived"))
 
     def _mark_blocked(self, rec: dict, reason: str, *, cid=None) -> None:
-        """Block one assignment through the shared tombstone writer.
-
-        ``cid`` follows the rule the state machine documents: ``None`` for a
-        failure that happened before a delivery was acted on (no sid), the
-        delivery id once the archive started. The attempt counter is monotonic,
-        so the same delivery failing twice is attempt 2 rather than a reset key.
-        """
+        """Block one row: ``cid`` is ``None`` only before a delivery was acted on."""
         asg_mod.mark_blocked(rec, reason, cid=cid, at=_now())
 
     def _issue_state(self, issue) -> str:
-        """``source.issue_state(issue)``, failures folded to ``unknown``.
-
-        Fail closed: an unreadable probe must never look like a closed Issue.
-        """
+        """``source.issue_state``; a failed read is ``unknown``, never closed."""
         number = int(issue)
         return self._closed_states.state(
             number, lambda: issue_state_mod.read_state(
@@ -3079,126 +2911,91 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
 
     # ------------------------------------------------- close reconciliation
     def _binding_roles(self, thread: str) -> list[str]:
-        """Roles still registered for ``thread``, per :mod:`engine_parts.close`."""
-        return close_mod.binding_roles(self._load_issue_sessions().get(thread))
+        """Roles still registered for ``thread``, across both key spellings.
+
+        ``issue_cli`` writes ``<project>#<n>``; the engine keys
+        ``<owner>/<repo>#<n>``. Reading one spelling made every CLI-written
+        binding invisible, so ``binding_cleared`` stayed false and closed
+        threads looped in ``close_reconcile`` (ISS-195: 165 rounds each).
+        """
+        ledger = self._load_issue_sessions()
+        for key in self._issue_session_keys(thread):
+            entry = ledger.get(key)
+            if isinstance(entry, dict):
+                return close_mod.binding_roles(entry)
+        return []
 
     def _running_tasks(self, sid: str):
-        """``(running, skipped)`` for one sid; the judgement is in the module.
-
-        The probe itself stays here because it is the only place that decides
-        which client answers (``direct.tasks``), and an unreadable table is
-        reported as ``unreadable:`` rather than as idle.
-        """
+        """``(running, skipped)`` for one sid; an unreadable table is not idle."""
         if not sid:
             return [], "no sid"
         try:
             from . import direct
             rows = direct.tasks(sid)
-        except Exception as exc:  # noqa: BLE001  an unreadable table is not "idle"
+        except Exception as exc:  # noqa: BLE001  unreadable is not idle
             return [], f"unreadable: {type(exc).__name__}"
         return close_mod.running_tasks(rows)
 
     def close_conditions(self, thread: str, index: dict) -> dict:
         """The four conditions that make a closed thread provable.
 
-        Every answer is a live read: ``_read_back_archived`` asks the server
-        and is **not** cached, so two rounds that both say "archived" are two
-        independent observations rather than one repeated from memory.
-
-        Forwarder: the decision lives in :func:`engine_parts.close.conditions`,
-        which takes the readers as arguments and never touches the store.
+        Every answer is a live read: ``_read_back_archived`` is not cached, so
+        two rounds saying "archived" are two independent observations.
         """
         recs = [rec for rec in (index.get("assignments") or {}).values()
                 if str(rec.get("thread") or "") == thread]
-        issue = None
-        for rec in recs:
-            if rec.get("issue") is not None:
-                issue = int(rec.get("issue"))
-                break
+        issue = next((int(rec["issue"]) for rec in recs
+                      if rec.get("issue") is not None), None)
         return close_mod.conditions(
             recs,
-            issue_state=(self._issue_state(issue) if issue is not None
-                         else "unknown"),
+            issue_state=self._issue_state(issue) if issue is not None else "unknown",
             binding_roles=self._binding_roles(thread),
             archived_of=self._read_back_archived,
             running_of=self._running_tasks)
 
     def _close_blocked_reason(self, snapshot: dict) -> str:
-        """Forwarder: :func:`engine_parts.close.blocked_reason`."""
         return close_mod.blocked_reason(snapshot)
 
     def _cycle_start(self, rec: dict) -> str:
-        """Forwarder: :func:`engine_parts.close.cycle_start` - the current cycle."""
         return close_mod.cycle_start(rec, _now())
-
     def _reconcile_thread(self, index: dict, thread: str) -> dict:
-        """One observation of one held thread; the record lives in the index.
-
-        Forwarder: the state machine (four conditions, two consecutive rounds,
-        a refusal that keeps the record ``pending``) lives in
-        :func:`engine_parts.close.reconcile`. The engine supplies only the two
-        readers and the side effects it owns, so a loop inside one round still
-        cannot confirm itself - ``run_count`` is read from the index, not held
-        here.
-        """
+        """One observation of one held thread; the record lives in the index."""
         return close_mod.reconcile(
-            index, thread,
-            conditions=lambda: self.close_conditions(thread, index),
-            enter_reconcile=asg_mod.enter_close_reconcile,
-            complete=asg_mod.complete,
-            clear_refused=self._clear_refused,
-            log=self.store.log_event, now=_now())
+            index, thread, conditions=lambda: self.close_conditions(thread, index),
+            enter_reconcile=asg_mod.enter_close_reconcile, complete=asg_mod.complete,
+            clear_refused=self._clear_refused, log=self.store.log_event, now=_now())
 
     def _round_closed_threads(self, index: dict) -> list[dict]:
-        """Check held releases only; never batch-close unfinished assignments."""
-        engine_cfg = self.cfg.get("engine") or {}
-        try:
-            limit = max(1, int(engine_cfg.get("max_closed_thread_checks") or 10))
-        except (TypeError, ValueError):
-            limit = 10
-        threads = sorted({str(rec.get("thread") or "")
-                          for rec in (index.get("assignments") or {}).values()
-                          if str(rec.get("status") or "") in
-                          ("waiting_release", "close_reconcile")})
-        out = []
-        for thread in [t for t in threads if t][:limit]:
-            try:
-                out.append(self._reconcile_thread(index, thread))
-            except Exception as exc:  # noqa: BLE001  one bad thread is isolated
-                self.store.log_event({"type": "close_reconcile.blocked",
-                                      "at": _now(), "thread": thread,
-                                      "reason": f"{type(exc).__name__}: {exc}"})
-                out.append({"thread": thread, "status": "pending",
-                            "completed": [], "reason": str(exc)})
-        return out
+        """Reconcile held releases; close-outs ran first, so these are still open."""
+        return close_loop_mod.held_threads(
+            index, cfg=self.cfg, reconcile=self._reconcile_thread,
+            log=self.store.log_event, now=_now)
+
+    def _round_issue_closeouts(self, index: dict) -> list[dict]:
+        """End the rows of every thread whose Issue is closed (ISS-195).
+
+        Forwarder: ``close_loop.issue_closeouts``. The trigger is the Issue's
+        own state through the memo (only ``closed`` is remembered), so a
+        reopened Issue re-enters and no row is ended on a guess.
+        """
+        return close_loop_mod.issue_closeouts(
+            index, cfg=self.cfg, issue_state=self._issue_state,
+            conditions=self.close_conditions, stamp=closeout_mod.stamp,
+            log=self.store.log_event, now=_now)
 
     def reconcile_close(self, thread: str, index: dict | None = None) -> dict:
-        """Close a thread: every assignment completed, then reconcile the stream."""
+        """Close a thread: every assignment completed, then reconcile the stream.
+
+        Forwarder: the decision is :func:`engine_parts.close_loop.reconcile_close`,
+        which refuses while any assignment is unfinished and records the report
+        as ``thread.reconciled`` either way.
+        """
         index = index if index is not None else self.store.load_index()
-        recs = [rec for rec in (index.get("assignments") or {}).values()
-                if str(rec.get("thread") or "") == thread]
-        unfinished = [rec["id"] for rec in recs
-                      if str(rec.get("status") or "") not in asg_mod.TERMINAL_STATES]
-        if unfinished:
-            return {"ok": False, "reason": "assignments not completed",
-                    "unfinished": sorted(unfinished)}
-        try:
-            events_path, sessions_path = self._session_stream()
-            report = session_events.reconcile(events_path, sessions_path, None)
-            server_supplied = bool(report.get("server_supplied"))
-            self.store.log_event({"type": "thread.reconciled", "at": _now(),
-                                  "thread": thread, "ok": bool(report.get("ok")),
-                                  "server_supplied": server_supplied,
-                                  "diff": report.get("diff_non_empty") or []})
-            return {"ok": bool(report.get("ok")),
-                    "server_supplied": server_supplied,
-                    "diff": report.get("diff_non_empty") or []}
-        except Exception as exc:  # noqa: BLE001  a failed reconcile is reported
-            self.store.log_event({"type": "thread.reconciled", "at": _now(),
-                                  "thread": thread, "ok": False,
-                                  "error": f"{type(exc).__name__}: {exc}"})
-            return {"ok": False, "server_supplied": False,
-                    "error": f"{type(exc).__name__}: {exc}"}
+        return close_loop_mod.reconcile_close(
+            index, thread, terminal=asg_mod.TERMINAL_STATES,
+            resolve_paths=self._session_stream,
+            reconcile_stream=session_events.reconcile,
+            log=self.store.log_event, now=_now)
 
     # ------------------------------------------------------------------- round
     def run_once(self) -> dict:
@@ -3451,10 +3248,7 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         cursor = self.store.load_cursor(strict=not allow_empty)
         # Both caches are round-scoped: the stream snapshot is re-read lazily
         # and each candidate sid is asked of the server at most once per round.
-        self._archived_cache = None
-        self._archived_unreadable = False
-        self._probe_fault = ""  # round-scoped: reported by _read_and_consume
-        self._live_check = {}
+        self._archived.reset_round()
         self._session_state_cache = None
         self._session_map_cache = None
         gh_cfg = self.cfg.get("github") or {}
@@ -3581,15 +3375,10 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         self._retry_assistant_frames(index)
         # Archive last: a review that arrived this round is archived this
         # round, and the archived-sid guard applies from the next dispatch on.
-        self._archived_cache = None
-        for thread in sorted({str(rec.get("thread") or "")
-                              for rec in (index.get("assignments") or {}).values()
-                              if str(rec.get("status") or "") in
-                              ("waiting_review", "waiting_release")}):
-            if thread and thread not in round_result.failed:
-                result = self.archive_thread(thread, index)
-                summary.setdefault("archived", []).extend(result["archived"])
-                summary.setdefault("archive_blocked", []).extend(result["blocked"])
+        self._archived.snapshot = None
+        close_loop_mod.archive_pass(index, failed=round_result.failed,
+                                    archive_thread=self.archive_thread,
+                                    summary=summary)
         summary["needs_resolved_closed"] = self._resolve_closed_needs(index)
 
         # Index is written once per round, atomically: a crash leaves the old one.
@@ -3617,6 +3406,12 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         # Close reconciliation last: the round's own archives are visible to it,
         # and ``run_count`` is already incremented, so the two-round streak can
         # only be advanced by a genuine next round.
+        #
+        # Close-outs run **first** and are the wider net (ISS-195): they end the
+        # rows of any thread whose Issue is closed, including the 93 measured
+        # rows that never reached a hold state. What survives them is genuinely
+        # open, so the held-thread scan below no longer re-checks ended work.
+        summary["closed_out"] = self._round_issue_closeouts(index)
         self._round_closed_threads(index)
         self._remind_release_timeouts(index)
         self._check_pm_stall(index)
@@ -3813,7 +3608,7 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
             summary["errors"].append(f"session probe: {self._probe_fault}")
             if self._probe_fatal:
                 summary["source_fatal"] = True  # same rule as the source: stop now
-            self._probe_fault, self._probe_fatal = "", False
+            self._archived.fault, self._archived.fatal = "", False
 
         triage_batch_mod.triage_batch(self, index, issue, key, rec, fresh,
                                       accepted=accepted, summary=summary)

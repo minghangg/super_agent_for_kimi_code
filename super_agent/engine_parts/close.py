@@ -215,12 +215,75 @@ def reconcile(index: dict, thread: str, *, conditions, enter_reconcile,
             "conditions": snap["conditions"], "consecutive_ok": streak}
 
 
+def settled_rows(index: dict, thread: str) -> tuple[list[dict], list[dict]]:
+    """``(held, behind)`` rows of one thread: the gate's, and the gate's blind spot.
+
+    ``held`` are the rows the close-out may move through :func:`complete` -
+    ``waiting_release`` / ``close_reconcile``, both of which carry a QA pass.
+    ``behind`` are rows that a closed issue leaves behind and the gate will
+    never end: a QA assignment records the verdict *about* work, so it has no
+    ``qa_verdict`` of its own, and a rejected QA row is refused by design.
+    They are stamped ``archived_at`` instead (ISS-195); inventing a verdict to
+    move them would be the fake completion this module exists to prevent.
+    """
+    held, behind = [], []
+    for rec in (index.get("assignments") or {}).values():
+        if str(rec.get("thread") or "") != thread:
+            continue
+        status = str(rec.get("status") or "")
+        if status in ("cancelled", "completed"):
+            continue
+        if status in ("waiting_release", "close_reconcile"):
+            held.append(rec)
+        else:
+            behind.append(rec)
+    return held, behind
+
+
+def closeout(index: dict, thread: str, *, now: str, complete, stamp) -> dict:
+    """End a closed thread's remaining rows, and say what ended them.
+
+    Called once the Issue is **proved closed**. The rows the gate can move go
+    through ``complete``; the rest get ``archived_at`` from ``stamp`` so that
+    :func:`assignments.active_assignments` stops counting them. Neither path
+    invents a QA verdict, and ``cancelled`` rows are left untouched.
+
+    Both writers are injected for the same reason :func:`reconcile` injects
+    its own: this module decides *which row ends how*, not who writes the
+    state machine's transitions.
+
+    Returns ``{"completed": [...], "archived": [...], "refused": [...]}`` -
+    three lists so a caller can log each row by the reason it ended.
+    """
+    held, behind = settled_rows(index, thread)
+    completed, refused, archived = [], [], []
+    for rec in held:
+        outcome = complete(rec)
+        if outcome.get("changed"):
+            completed.append(str(rec.get("id") or ""))
+        else:
+            refused.append(str(rec.get("id") or ""))
+    for rec in behind:
+        outcome = stamp(rec, now=now)
+        if outcome.get("changed"):
+            archived.append(str(rec.get("id") or ""))
+    return {"completed": completed, "archived": archived, "refused": refused}
+
+
 def binding_roles(ledger) -> list[str]:
     """Roles still registered for one thread in ``issue_sessions.json``.
 
     A role whose entry is not a non-empty dict is not registered: a retired
     binding leaves its key behind, and counting that as "still bound" would make
     a closed thread look live forever.
+
+    **A registered binding is a hold, archived session or not.** Asking the
+    archive state here looked like the fix for the ISS-195 loop and is not: the
+    registration is a *claim that a session works this thread*, and the
+    archive is the *end of that session*. A stale registration is cleared by the
+    writer that owned it (``issue_cli close``, and the one-time ``cli closeout``
+    migration), not by quietly reinterpreting the reader - otherwise a thread
+    whose session came back from ``restore`` would be completed behind its back.
     """
     if not isinstance(ledger, dict):
         return []

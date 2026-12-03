@@ -214,3 +214,79 @@ def note_qa_refusal(engine, index: dict, aid: str, rec: dict,
         delivery=rec.get("delivery_comment_id"), now=now)
     if row is not None:
         engine.store.log_event(row)
+
+
+def run(index: dict, thread: str, *, eligible, gate, note_refusal, blocked_row,
+        begin, archive_one, read_back, mark_done, mark_uncertain, prune,
+        record, log, now) -> dict:
+    """Archive one thread's delivered rows. One row at a time, idempotently.
+
+    Moved out of ``engine.py`` for the same reason every other ``engine_parts``
+    module exists: it is one responsibility (which row to archive, and what a
+    refusal means) and it never needs the engine object - only the eight
+    callables below, which is what makes the ordering testable without a store.
+
+    **The order is the contract.** ``eligible`` (idempotency: already archived,
+    wrong state, no delivery, this archive already attempted) runs before
+    ``gate`` (a QA pass must be on record), and both run before ``begin``, which
+    is the first side effect - it persists a ``prepared`` record and moves the
+    try counter. A gate placed after ``begin`` would have written state it then
+    refuses.
+
+    A row that fails ``gate`` is skipped, not blocked: a thread still waiting for
+    QA is not a fault, and inventing ``blocked`` for it would make every
+    in-flight delivery look broken.
+    """
+    out = {"archived": [], "skipped": [], "blocked": [], "errors": []}
+    for aid, rec in sorted((index.get("assignments") or {}).items()):
+        if str(rec.get("thread") or "") != thread:
+            continue
+        decision, _detail = eligible(aid, rec)
+        if decision == "skip":
+            out["skipped"].append(aid)
+            continue
+        delivery = rec.get("delivery_comment_id")
+        gate_ok, gate_why = gate(rec)
+        if not gate_ok:
+            note_refusal(index, aid, rec, gate_why)
+            out["skipped"].append(aid)
+            continue
+        sid = str(rec.get("sid") or "")
+        if not sid:
+            blocked_row(rec, "no sid recorded", None)
+            out["blocked"].append(aid)
+            continue
+        base = begin(aid, delivery, sid, rec.get("issue"))
+        ok, error = archive_one(sid)
+        if ok and read_back(sid):
+            mark_done(base, sid)
+            record(rec, delivery, now())
+            prune(base)
+            out["archived"].append(aid)
+        else:
+            blocked_row(rec, error or "archive not confirmed by read-back", delivery)
+            mark_uncertain(base, error or "archive unconfirmed")
+            out["blocked"].append(aid)
+    return out
+
+
+def one(sid: str, *, adapter, session_api) -> tuple[bool, str]:
+    """Archive one sid; ``(ok, error)``, never raises.
+
+    Two paths, one contract: a configured adapter (the workbench's own tool) or
+    the session API directly. Both report success only when the call said so -
+    the read-back that decides "really archived" is the caller's, because it is
+    the one that can refuse a dispatch.
+
+    A failing archive is **reported**, not raised: the caller turns it into a
+    ``blocked`` row with the attempt counter bumped, which is the state a person
+    can retry from. Raising here would lose the round.
+    """
+    try:
+        if adapter is not None and hasattr(adapter, "archive"):
+            result = adapter.archive({"id": "", "sid": sid}, "thread completed")
+            return bool(result.get("ok")), str(result.get("error") or "")
+        ok, _payload = session_api().archive_session(sid)
+        return bool(ok), ""
+    except Exception as exc:  # noqa: BLE001  reported as a blocked archive
+        return False, f"{type(exc).__name__}: {exc}"

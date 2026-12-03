@@ -80,6 +80,36 @@ def _pick(new, old):
     return old
 
 
+def thread_spellings(key, repo=None, project=None) -> list[str]:
+    """Every spelling of one thread, strongest first.
+
+    Two maps and two writers disagree about a thread's name. The engine keys
+    ``owner/repo#42`` (:func:`thread_key`); ``issue_cli bind`` and ``close``
+    have written ``<project>#42`` - the workbench's short project name - since
+    before the qualified form existed. A reader that knows only one spelling
+    finds nothing and reports "not registered", which is how a close-out became
+    a silent skip and a thread looped for 165 rounds (ISS-195).
+
+    Order: the key as given, then the qualified form, then the short name. The
+    input key is kept first because it may be the only correct one (a legacy
+    numeric key, or a project name the caller knows and this module does not).
+    """
+    out: list[str] = []
+
+    def add(candidate) -> None:
+        text = str(candidate or "").strip()
+        if text and text not in out:
+            out.append(text)
+
+    add(key)
+    number = issue_number(key)
+    if number is None:
+        return out
+    add(thread_key(repo, number) if repo else "")
+    add(f"{project}#{number}" if project else "")
+    return out
+
+
 def migrate(index: dict, cursor: dict, repo, *, log_event=None) -> dict:
     """Copy legacy numeric entries to qualified keys, in place, idempotently.
 

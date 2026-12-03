@@ -54,6 +54,7 @@ from . import allowlist as allowlist_mod
 from . import config as config_mod
 from . import flow as flow_mod
 from . import issue_project_names as project_names
+from . import issuekey
 from . import role_config as roles_mod
 from . import session_ledger as ledger_mod
 
@@ -690,27 +691,37 @@ def cmd_close(args, ctx) -> int:
     # Order matters: archive first, delete the registration only when every
     # archive is done. The old order dropped the registration first, so a
     # failed archive left no record that anything was still to be done.
-    key = f"{args.project}#{args.issue}"
+    #
+    # The registration is looked up in **every** spelling this thread has
+    # (ISS-195): ``bind`` writes ``<project>#<n>`` and the engine keys a thread
+    # ``<owner>/<repo>#<n>``, so a close that read only one spelling silently
+    # skipped the whole close-out - 「未登记本单会话，跳过归档」 - while the
+    # engine saw the other spelling as a live binding and looped in
+    # ``close_reconcile`` for 165 rounds. Both spellings are cleared here.
+    keys = _thread_keys(args.project, args.issue, repo)
     db = ledger_mod.load_issue_sessions(cfg=ctx.cfg)
-    rec = db.get(key)
-    if rec and not args.dry_run:
+    found = [(key, db[key]) for key in keys
+             if isinstance(db.get(key), dict) and db[key]]
+    if found and not args.dry_run:
         fixed = ledger_mod.fixed_session_ids(ctx.roles.fixed_session_key, cfg=ctx.cfg)
         failed: list[tuple[str, str, str]] = []
         skipped = 0
-        for bind_role, item in sorted((rec or {}).items()):
-            sid = str((item or {}).get("session") or "")
-            if not sid:
-                continue
-            if sid in fixed:
-                print(f"跳过在册固定会话 {fixed[sid]}（{bind_role} {sid[:12]}…，不归档）")
-                continue
-            print(f"归档本单 {bind_role}：{(item or {}).get('name') or sid[:12]}")
-            done = _archive_session(sid, ctx.engine)
-            if done is None:
-                skipped += 1
-                continue
-            if not done:
-                failed.append((bind_role, sid, str((item or {}).get("name") or "")))
+        for key, rec in found:
+            for bind_role, item in sorted((rec or {}).items()):
+                sid = str((item or {}).get("session") or "")
+                if not sid:
+                    continue
+                if sid in fixed:
+                    print(f"跳过在册固定会话 {fixed[sid]}（{bind_role} {sid[:12]}…，不归档）")
+                    continue
+                print(f"归档本单 {bind_role}：{(item or {}).get('name') or sid[:12]}")
+                done = _archive_session(sid, ctx.engine)
+                if done is None:
+                    skipped += 1
+                    continue
+                if not done:
+                    failed.append((bind_role, sid,
+                                   str((item or {}).get("name") or "")))
         if failed:
             print("归档失败（登记**保留**，可重试）：", file=sys.stderr)
             for bind_role, sid, name in failed:
@@ -719,14 +730,31 @@ def cmd_close(args, ctx) -> int:
                 raise SystemExit(f"close：{len(failed)} 个会话归档失败（--strict）")
             return 0
         if skipped:
+            # No archive command configured: nothing was attempted, so the
+            # registration must stay. Clearing it would lose the only record
+            # that these sessions still hold the thread.
             print(f"（{skipped} 个会话未归档：归档命令未配置，登记保留）")
-            return 0
-        ledger_mod.close_session(key, cfg=ctx.cfg)
-    elif rec and args.dry_run:
-        print(f"（dry-run：本单登记 {key} 有 {len(rec)} 个会话，未归档、未删登记）")
-    elif not rec:
-        print("（未登记本单会话，跳过归档；应用 bind 命令登记）")
+        else:
+            for key, _rec in found:
+                ledger_mod.close_session(key, cfg=ctx.cfg)
+    elif found and args.dry_run:
+        print(f"（dry-run：本单登记 {[key for key, _ in found]} 共 "
+              f"{sum(len(rec) for _, rec in found)} 个会话，未归档、未删登记）")
+    else:
+        print("（本单没有已登记会话；assignment 行仍由引擎关单轮归档）")
+    # The ledger rows are **not** written here. ``index.json`` has one locked
+    # writer (the engine), and an unlocked read-modify-write from the CLI is
+    # how a round's rows get dropped (worker.md §3.1.0b). The engine's close-out
+    # pass ends the rows of every closed Issue on its next round; that is also
+    # what keeps a reopened Issue from inheriting a fabricated ending.
+    print("assignment 行由引擎下一轮按「issue 已关」归档，本命令不直写 index.json")
     return 0
+
+
+def _thread_keys(project: str, issue: int, repo: str) -> list[str]:
+    """Every ``issue_sessions.json`` spelling of this thread; see :func:`issuekey.thread_spellings`."""
+    return issuekey.thread_spellings(f"{project}#{issue}", repo=repo,
+                                     project=project)
 
 
 def cmd_projects(args, ctx) -> int:

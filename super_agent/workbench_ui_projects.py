@@ -67,7 +67,8 @@ STAGES = (("working", "working"), ("waiting_review", "等 QA"),
 _NAMED = {state for state, _label in STAGES}
 
 #: The fields a row publishes. Anything else in a record is engine bookkeeping.
-ROW_FIELDS = ("id", "thread", "issue", "role", "status", "session_key", "updated_at")
+ROW_FIELDS = ("id", "thread", "issue", "role", "status", "session_key",
+              "updated_at", "archived_at")
 
 
 def ledger_path(root, doc: dict, cfg) -> Path | None:
@@ -105,7 +106,8 @@ def ledger(root, doc: dict, cfg) -> dict:
             continue
         row = {key: rec.get(key) for key in ROW_FIELDS}
         row["id"] = str(row.get("id") or aid)
-        for key in ("thread", "role", "status", "session_key", "updated_at"):
+        for key in ("thread", "role", "status", "session_key", "updated_at",
+                    "archived_at"):
             row[key] = str(row.get(key) or "")
         records.append(row)
     return {"ok": True, "code": "", "path": doc_["path"], "problem": "",
@@ -153,13 +155,19 @@ def detail(insp: dict, name: str) -> dict:
     book = ctx["book"]
     repo = issuekey.repo_full(row["repo"])
     rows = [rec for rec in book["records"] if _repo_of(rec) == repo] if book["ok"] else []
-    active = [rec for rec in rows if rec["status"] in NON_TERMINAL]
-    terminal = [rec for rec in rows if rec["status"] in TERMINAL]
+    # Three buckets, decided once each: still owed work, ended, and a status this
+    # page does not know. ``archived_at`` moves a row to "ended" whatever its
+    # status says (ISS-195) - the archived rows are printed, not dropped.
+    active = [rec for rec in rows if is_open(rec)]
+    ended = [rec for rec in rows
+             if not is_open(rec) and (rec["archived_at"]
+                                      or rec["status"] in TERMINAL)]
     other = [rec for rec in rows
-             if rec["status"] not in NON_TERMINAL and rec["status"] not in TERMINAL]
+             if not is_open(rec) and not rec["archived_at"]
+             and rec["status"] not in TERMINAL]
     return {"ok": True, "warnings": list(data["warnings"]),
             "root": data["root"], "ledger": data["ledger"],
-            "project": row, "active": _sorted(active), "terminal": _sorted(terminal),
+            "project": row, "active": _sorted(active), "terminal": _sorted(ended),
             "unknown_state": _sorted(other)}
 
 
@@ -210,6 +218,24 @@ def _group(records: list[dict]) -> dict[str, list[int]]:
     return out
 
 
+def is_open(rec: dict) -> bool:
+    """Does this row still need work? ``archived_at`` decides, then ``status``.
+
+    The ledger can hold a row whose ``status`` a gate will never move - a QA
+    assignment has no verdict about itself, so ``complete`` refuses it by design
+    - while its ``archived_at`` records that the lifecycle ended (ISS-195).
+    Counting the status alone showed five closed Issues as ``working`` on the
+    live page for a day. An ``archived_at`` therefore wins over any status.
+
+    A row with neither an ``archived_at`` nor a known status is not counted as
+    open: ``_row`` puts it in ``other``/``unknown_state`` where a reader can see
+    it, rather than in a stage bucket that claims work is in flight.
+    """
+    if str(rec.get("archived_at") or "").strip():
+        return False
+    return str(rec.get("status") or "") in NON_TERMINAL
+
+
 def _row(name: str, entry: dict, groups: dict, book: dict) -> dict:
     repo = issuekey.repo_full(entry.get("repo"))
     indices = groups.get(repo) or []
@@ -235,7 +261,7 @@ def _row(name: str, entry: dict, groups: dict, book: dict) -> dict:
         return row
     counts = {state: 0 for state in NON_TERMINAL}
     for rec in records:
-        if rec["status"] in counts:
+        if is_open(rec) and rec["status"] in counts:
             counts[rec["status"]] += 1
     row["total"] = len(records)
     row["no_records"] = not records

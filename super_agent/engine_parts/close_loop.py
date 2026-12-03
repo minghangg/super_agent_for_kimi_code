@@ -1,0 +1,159 @@
+"""The close-out passes over the assignment ledger (ISS-130 cleanup, ISS-195).
+
+Why this module exists
+----------------------
+``engine.py`` is one of the files over the 300-line target, and every close
+fix used to add a method to it: the four-condition read, the two-round
+reconciliation, the round scans. That is how it reached 4k lines - not with
+one big write, but with a few dozen lines per fix. Moving one whole
+responsibility out is what the incremental-architecture rule asks for.
+
+Two passes live here, and the order between them is the contract:
+
+* :func:`issue_closeouts` runs **first**. It ends the rows of any thread whose
+  Issue is proved closed - including the rows a QA gate will never move, which
+  is the half of ISS-195 that stayed ``working`` for a day.
+* :func:`held_threads` runs **second**, over what is still held. Those rows
+  still have a completion path (four conditions, two rounds, both in
+  :mod:`super_agent.engine_parts.close`), so this pass must not short-circuit
+  them.
+
+Neither function touches the store: the caller passes the two probes, the two
+writers and the log, exactly the shape the surrounding ``engine_parts`` modules
+use. That is also what keeps them testable without building an engine.
+
+**No mixin.** These are plain functions taking their dependencies, not a base
+class reading ``self._foo``: a base that shares ``self`` with its host is not a
+split, it is the same coupling moved to another file.
+"""
+from __future__ import annotations
+
+from . import closeout as closeout_mod
+
+
+def _limit(cfg: dict) -> int:
+    """Round cap from ``engine.max_closed_thread_checks``, floored at 1."""
+    engine_cfg = cfg.get("engine") or {}
+    try:
+        return max(1, int(engine_cfg.get("max_closed_thread_checks") or 10))
+    except (TypeError, ValueError):
+        return 10
+
+
+def issue_closeouts(index: dict, *, cfg: dict, issue_state, conditions,
+                    stamp, log, now) -> list[dict]:
+    """End the rows of every thread whose Issue is proved closed.
+
+    ``conditions`` takes ``(thread, index)`` and returns one observed snapshot -
+    the same four conditions the reconciliation uses, so an archival stamp can
+    never claim a close-out the ledger could not prove. ``stamp`` is
+    :func:`super_agent.assignments.archive_on_close`.
+
+    ``limit`` bounds the probes: reading an Issue state is a live request and a
+    measured ledger had 58 Issues with rows still open, so probing all of them
+    every round to end a handful would be a steady cost with no ceiling.
+
+    One bad thread is isolated. A settle that raises is logged as
+    ``issue.closeout_failed`` and skipped, so one unreadable session cannot stop
+    the rest of the round - the same rule :func:`held_threads` follows.
+    """
+    out = []
+    for thread, issue in closeout_mod.due(index, issue_state=issue_state,
+                                          limit=_limit(cfg)):
+        try:
+            snap = conditions(thread, index)
+            out.append(closeout_mod.settle(index, thread, snap=snap, now=now(),
+                                           stamp=stamp, log=log))
+        except Exception as exc:  # noqa: BLE001  one bad thread is isolated
+            log({"type": "issue.closeout_failed", "at": now(), "thread": thread,
+                 "issue": issue,
+                 "reason": f"{type(exc).__name__}: {exc}"})
+            out.append({"thread": thread, "archived": [], "skipped": [],
+                        "error": str(exc)})
+    return out
+
+
+def held_threads(index: dict, *, cfg: dict, reconcile, log, now) -> list[dict]:
+    """Reconcile every thread still holding a release.
+
+    Runs after :func:`issue_closeouts`, so what it sees is genuinely open. A
+    thread whose reconcile raises is logged and reported as pending rather than
+    dropped: a stopped scan and a clean scan must not look the same.
+    """
+    threads = sorted({str(rec.get("thread") or "")
+                      for rec in (index.get("assignments") or {}).values()
+                      if str(rec.get("status") or "") in
+                      ("waiting_release", "close_reconcile")})
+    out = []
+    for thread in [t for t in threads if t][:_limit(cfg)]:
+        try:
+            out.append(reconcile(index, thread))
+        except Exception as exc:  # noqa: BLE001  one bad thread is isolated
+            log({"type": "close_reconcile.blocked", "at": now(),
+                 "thread": thread, "reason": f"{type(exc).__name__}: {exc}"})
+            out.append({"thread": thread, "status": "pending",
+                        "completed": [], "reason": str(exc)})
+    return out
+
+
+def reconcile_close(index: dict, thread: str, *, terminal, resolve_paths,
+                    reconcile_stream, log, now) -> dict:
+    """Reconcile the session stream for a thread whose assignments all ended.
+
+    Refuses while any assignment is not terminal: reconciling a stream against
+    half-finished work would compare two different versions of the truth.
+
+    ``resolve_paths`` raises when the deployment declares no stream - a
+    configured state, not a fault, and the caller's to report. A reconcile that
+    raises is recorded as ``thread.reconciled`` with ``ok=False`` and returned,
+    never swallowed: an unreadable comparison and a clean one must not look the
+    same.
+    """
+    recs = [rec for rec in (index.get("assignments") or {}).values()
+            if str(rec.get("thread") or "") == thread]
+    unfinished = [rec["id"] for rec in recs
+                  if str(rec.get("status") or "") not in terminal]
+    if unfinished:
+        return {"ok": False, "reason": "assignments not completed",
+                "unfinished": sorted(unfinished)}
+    try:
+        events_path, sessions_path = resolve_paths()
+        report = reconcile_stream(events_path, sessions_path, None)
+        server_supplied = bool(report.get("server_supplied"))
+        log({"type": "thread.reconciled", "at": now(),
+             "thread": thread, "ok": bool(report.get("ok")),
+             "server_supplied": server_supplied,
+             "diff": report.get("diff_non_empty") or []})
+        return {"ok": bool(report.get("ok")), "server_supplied": server_supplied,
+                "diff": report.get("diff_non_empty") or []}
+    except Exception as exc:  # noqa: BLE001  a failed reconcile is reported
+        log({"type": "thread.reconciled", "at": now(), "thread": thread,
+             "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return {"ok": False, "server_supplied": False,
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
+def archive_pass(index: dict, *, failed, archive_thread, summary) -> int:
+    """Archive every thread with a delivery waiting; skip threads that failed.
+
+    ``failed`` is the round's failed-thread set. A thread whose read failed this
+    round is **skipped, not archived**: its state is partly read, so "nothing is
+    waiting" is not a fact about it - and an archive is not reversible.
+
+    ``summary`` collects the two outcome lists the round publishes. Returns the
+    number of threads attempted, so "the pass ran and found nothing" and "the
+    pass did not run" stay distinguishable in the round report.
+    """
+    threads = sorted({str(rec.get("thread") or "")
+                      for rec in (index.get("assignments") or {}).values()
+                      if str(rec.get("status") or "") in
+                      ("waiting_review", "waiting_release")})
+    attempted = 0
+    for thread in threads:
+        if not thread or thread in failed:
+            continue
+        attempted += 1
+        result = archive_thread(thread, index)
+        summary.setdefault("archived", []).extend(result["archived"])
+        summary.setdefault("archive_blocked", []).extend(result["blocked"])
+    return attempted

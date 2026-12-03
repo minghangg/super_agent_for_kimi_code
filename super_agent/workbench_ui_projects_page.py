@@ -59,7 +59,10 @@ def render_projects(view: dict) -> str:
         empty="allowlist 里没有项目"))
     body.append('<p class="hint">「在飞」按 assignment 计，含 worker 与 QA；'
                 '与引擎 health.json 的 active_assignments 同一口径。'
-                '「其他在飞」是 blocked／waiting_person／queued／waiting_release。</p>')
+                '「其他在飞」是 blocked／waiting_person／queued／waiting_release。'
+                '已关单的行即使状态没变也不再计入在飞：关单时写 '
+                '<code>archived_at</code>，那是「生命周期已结束」，与「会话已归档」'
+                '（会话服务里还能不能投递）是两回事——手工归档会话不会写这个字段。</p>')
     if ledger["ok"] and view["unattributed"]:
         body.append(warnings(
             [(f"{view['unattributed']} 条 assignment 的 thread "
