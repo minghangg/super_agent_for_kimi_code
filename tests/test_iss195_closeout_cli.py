@@ -66,7 +66,7 @@ class Base(unittest.TestCase):
     def assignments(self) -> dict:
         return self.store.load_index()["assignments"]
 
-    def run_cli(self, argv, *, archived=True, acquire=True):
+    def run_cli(self, argv, *, archived=True, acquire=True, closed=True):
         out = io.StringIO()
         fake = mock.Mock()
         fake.try_acquire.return_value = (acquire, {"pid": 4242})
@@ -79,6 +79,8 @@ class Base(unittest.TestCase):
 
         with mock.patch.object(cli_closeout_options, "PidLock", return_value=fake), \
              mock.patch.object(PidLock, "try_acquire", return_value=(acquire, {"pid": 4242})), \
+             mock.patch.object(cli_closeout_options, "_issue_state",
+                               return_value=lambda number: "closed" if closed else "open"), \
              mock.patch.dict("sys.modules"), \
              mock.patch("super_agent.direct.session_info",
                         staticmethod(lambda sid: {"archived": archived})), \
@@ -203,3 +205,57 @@ class Unbind(Base):
                 if "index.closeout" in line]
         self.assertEqual(len(rows), 1)
         self.assertIn('"unbound": 1', rows[0])
+
+    def test_an_open_thread_named_by_thread_is_left_alone(self):
+        """#196 P0-1: ``--thread`` names which thread, not that it is closed.
+
+        Treating it as proof unbound a live Issue on the real map, and the map
+        side has no undo: the worker's registration is gone and the engine stops
+        seeing it. The predicate is the same one ``due`` asks.
+        """
+        self.seed(row("asg_175_qa_1"))
+        self.seed_bindings({THREAD: {"qa": {"session": "session_q"},
+                                     "worker": {"session": "session_w"}}})
+        rc, text = self.run_cli(["--thread", THREAD], closed=False)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("未关", text)
+        self.assertEqual(sorted(self.bindings()[THREAD]), ["qa", "worker"],
+                         "未关单的绑定必须原样保留")
+        self.assertEqual(self.assignments()["asg_175_qa_1"]["archived_at"], "",
+                         "未关单也不许 stamp")
+
+    def test_the_dry_run_reports_what_it_would_unbind(self):
+        """#196 P1-2: a rehearsal that changes bindings must say so."""
+        self.seed(row("asg_175_qa_1"))
+        self.seed_bindings({THREAD: {"qa": {"session": "session_q"},
+                                     "worker": {"session": "session_w"},
+                                     "pm": {"session": "session_p"}}})
+        rc, text = self.run_cli(["--thread", THREAD, "--dry-run"])
+        self.assertEqual(rc, 0, text)
+        self.assertIn("would unbind", text)
+        self.assertIn("'qa'", text)
+        self.assertNotIn("'pm'", text, "演练也不许把 pm 说成会解绑")
+        self.assertEqual(len(self.bindings()[THREAD]), 3, "演练不改绑定")
+
+    def test_the_unbind_leaves_an_event_the_engine_can_replay(self):
+        """#196 P1-1: the map is not the only reader.
+
+        The engine rebuilds its participant list from the event stream every
+        round, so a map-only cleanup comes back as a fresh assignment the next
+        time the thread is scanned.
+        """
+        from super_agent import assignments as asg
+        from super_agent import session_events
+
+        self.seed(row("asg_175_qa_1"))
+        self.seed_bindings({THREAD: {"qa": {"session": "session_q"}}})
+        rc, _text = self.run_cli(["--thread", THREAD])
+        self.assertEqual(rc, 0)
+        rows = [line for line in
+                (self.state / "events.jsonl").read_text("utf-8").splitlines()
+                if "session.unbound" in line]
+        self.assertEqual(len(rows), 1, "每个被解绑的角色一条事件")
+        events = session_events.load_events(self.state / "events.jsonl")
+        self.assertEqual(
+            [b["sid"] for b in asg.live_bindings(
+                session_events.replay(events), THREAD, 175)], [])

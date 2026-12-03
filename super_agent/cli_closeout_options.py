@@ -46,8 +46,13 @@ def _wanted(raw: str) -> list[str]:
     return [part.strip() for part in str(raw or "").split(",") if part.strip()]
 
 
-def cmd_closeout(args) -> int:
-    """End closed threads' rows; ``--dry-run`` prints the plan and writes nothing."""
+def cmd_closeout(args, *, issue_state=None) -> int:
+    """End closed threads' rows; ``--dry-run`` prints the plan and writes nothing.
+
+    ``issue_state`` is the closed-state probe; a caller may inject one, which is
+    how the tests pin "this thread is closed" without a network. The default
+    reads the configured source.
+    """
     from .cli import _build
 
     _cfg, store = _build(args)
@@ -68,17 +73,19 @@ def cmd_closeout(args) -> int:
               "a round's rows get dropped", file=sys.stderr)
         return 4
     try:
-        return _run(args, store, _wanted(getattr(args, "thread", "")), cfg=_cfg)
+        return _run(args, store, _wanted(getattr(args, "thread", "")), cfg=_cfg,
+                    issue_state=issue_state)
     finally:
         lock.release()
 
 
-def _run(args, store, wanted: list[str], *, cfg=None) -> int:
+def _run(args, store, wanted: list[str], *, cfg=None, issue_state=None) -> int:
     from . import assignments as asg
     from . import direct
 
     index = store.load_index()
     dry = bool(getattr(args, "dry_run", False))
+    issue_state = issue_state or _issue_state(args, store)
     if wanted:
         numbers = [(thread, issuekey.issue_number(thread)) for thread in wanted]
         bad = [thread for thread, number in numbers if number is None]
@@ -86,10 +93,23 @@ def _run(args, store, wanted: list[str], *, cfg=None) -> int:
             print(f"closeout: cannot read an issue number from {bad}",
                   file=sys.stderr)
             return 2
-        candidates = [(thread, number) for thread, number in numbers]
+        # ``--thread`` names **which** thread to look at, not that it is closed.
+        # Treating it as proof is how a cleanup run unbound a live Issue: the
+        # unbind below is irreversible from the map's side, and a worker whose
+        # registration vanished is invisible to the engine from then on (#196
+        # P0-1). Same predicate as ``closeout_mod.due``, asked here because this
+        # branch never reaches it.
+        candidates, open_threads = [], []
+        for thread, number in numbers:
+            (candidates if str(issue_state(number) or "") == "closed"
+             else open_threads).append((thread, number))
+        for thread, _number in open_threads:
+            print(f"closeout: {thread} 未关，跳过（不 stamp、不解绑）")
+        if not candidates and not dry:
+            return 0
     else:
-        candidates = closeout_mod.due(
-            index, issue_state=_issue_state(args, store), limit=10_000)
+        candidates = closeout_mod.due(index, issue_state=issue_state,
+                                      limit=10_000)
     if not candidates:
         print("closeout: nothing to do - no closed thread still owes an ending")
         return 0
@@ -117,9 +137,15 @@ def _run(args, store, wanted: list[str], *, cfg=None) -> int:
                         if not closeout_mod.stampable(rec, snap)]
             completable = [rec.get("id") for rec in held
                            if closeout_mod.provable(rec, snap)]
+            # The rehearsal must say what the real run would change: the unbind
+            # is part of the effect, and reporting only complete/stamp let a
+            # dry run promise less than it does (#196 P1-2).
+            would_unbind = close_unbind.roles_to_unbind(
+                close_unbind.session_broker.read_issue_sessions(cfg).get(thread))
             print(f"[dry-run] {thread}: would complete {completable}, "
                   f"stamp {printable}"
                   + (f", unproved {unproved}" if unproved else "")
+                  + (f", would unbind {would_unbind}" if would_unbind else "")
                   + f", leave {[rec.get('id') for rec in held if rec.get('id') not in completable]}")
             continue
         result = closeout_mod.settle(index, thread, snap=snap, now=_now(),
@@ -131,7 +157,8 @@ def _run(args, store, wanted: list[str], *, cfg=None) -> int:
         skipped += len(result["skipped"])
     if dry:
         return 0
-    cleared = _unbind_closed(cfg, [thread for thread, _issue in candidates])
+    cleared = _unbind_closed(cfg, [thread for thread, _issue in candidates],
+                             log=store.log_event)
     if not stamped and not cleared:
         print(f"closeout: nothing stamped ({skipped} rows unproved or held)")
         return 0
@@ -145,7 +172,7 @@ def _run(args, store, wanted: list[str], *, cfg=None) -> int:
     return 0
 
 
-def _unbind_closed(cfg, threads: list[str]) -> list[str]:
+def _unbind_closed(cfg, threads: list[str], *, log=None) -> list[str]:
     """Clear the role bindings of threads whose Issue is proved closed.
 
     The one-time half of #196. ``issue_cli close`` unbinds as it closes now, but
@@ -154,10 +181,19 @@ def _unbind_closed(cfg, threads: list[str]) -> list[str]:
     ``close_reconcile.blocked``. Measured 2026-12-03: seven threads, ``#175``
     at 606 attempts, all failing on this condition alone.
 
+    The callers pass **proved-closed** threads only. ``--thread`` names which
+    thread to look at, not that it is closed; treating it as proof unbound a live
+    Issue once (#196 P0-1), and the map side has no undo for that.
+
     Runs under the caller's ``engine.pid`` lock, in the same process that will
     ``save_index``: the map has one writer (``session_map.lock``) and the ledger
     has another, and taking both here is what keeps them from disagreeing while
     the engine is stopped.
+
+    ``log`` receives one row per ended role. The event is not optional: the
+    engine rebuilds the participant list from the event stream, so a map-only
+    cleanup comes back as a fresh assignment the next time the thread is scanned
+    (#196 P1-1).
 
     A thread that cannot be unbound is reported and skipped - the stamp it would
     have unblocked simply waits for the next run.
@@ -173,6 +209,8 @@ def _unbind_closed(cfg, threads: list[str]) -> list[str]:
         if removed:
             cleared.append(f"{thread}:{','.join(removed)}")
             print(f"closeout: unbind {thread} {removed}")
+            close_unbind.record_unbound(thread, removed, cfg=cfg, log=log,
+                                        at=_now())
     return cleared
 
 
@@ -180,7 +218,7 @@ def _issue_state(args, store):
     """``issue_state(number)`` from the configured source, memoised when closed."""
     from . import config as config_mod
     from . import github_source
-    from . import issue_state as issue_state_mod
+    from .engine_parts import issue_state as issue_state_mod
 
     source = github_source.build(config_mod.load(getattr(args, "config", None),
                                                  None))

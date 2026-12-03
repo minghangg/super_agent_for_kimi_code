@@ -40,7 +40,6 @@ and no ledger row is written.
 """
 from __future__ import annotations
 
-import argparse
 import datetime as dt
 import json
 import os
@@ -52,10 +51,10 @@ from pathlib import Path
 from . import (
     agent_config,
     close_unbind,
+    issue_cli_parser,
     issue_prefix,
     issue_transport,
     issuekey,
-    markers,
 )
 from . import allowlist as allowlist_mod
 from . import config as config_mod
@@ -373,7 +372,8 @@ def _archive_session(sid: str, engine: dict) -> bool | None:
     # token-wise compare keeps the substitution from touching an argument that
     # merely contains the text ``{python}``. ``{python}`` is the interpreter
     # running the engine, so the recycle entry point is always importable.
-    argv = [part.replace("{sid}", sid) for part in _split_command(template)]
+    argv = [part.replace("{sid}", sid)
+            for part in close_unbind.split_command(template)]
     argv = [sys.executable if part == "{python}" else part for part in argv]
     if not argv:
         print("  archive 命令为空，登记保留")
@@ -401,15 +401,6 @@ def _archive_session(sid: str, engine: dict) -> bool | None:
     return proc.returncode == 0
 
 
-def _split_command(template: str) -> list[str]:
-    import shlex
-    try:
-        return shlex.split(template)
-    except ValueError:
-        return template.split()
-
-
-# ------------------------------------------------------------------ commands
 def cmd_verify(args, ctx) -> int:
     rows = _call("GET", "/user", **ctx.call)
     print("login =", (rows or {}).get("login"))
@@ -710,46 +701,19 @@ def cmd_close(args, ctx) -> int:
     found = [(key, db[key]) for key in keys
              if isinstance(db.get(key), dict) and db[key]]
     if found and not args.dry_run:
-        fixed = ledger_mod.fixed_session_ids(ctx.roles.fixed_session_key, cfg=ctx.cfg)
-        failed: list[tuple[str, str, str]] = []
-        skipped = 0
-        # Roles that must keep their registration: no session to archive (still
-        # a claim the reconciler reads), a long-lived key, a failed archive, or
-        # no archive command configured. Everything else leaves with the issue.
-        kept: dict[str, list[str]] = {}
-        for key, rec in found:
-            for bind_role, item in sorted((rec or {}).items()):
-                sid = str((item or {}).get("session") or "")
-                if not sid:
-                    continue
-                if sid in fixed:
-                    print(f"跳过在册固定会话 {fixed[sid]}（{bind_role} {sid[:12]}…，不归档）")
-                    kept.setdefault(key, []).append(bind_role)
-                    continue
-                print(f"归档本单 {bind_role}：{(item or {}).get('name') or sid[:12]}")
-                done = _archive_session(sid, ctx.engine)
-                if done is None:
-                    skipped += 1
-                    kept.setdefault(key, []).append(bind_role)
-                    continue
-                if not done:
-                    failed.append((bind_role, sid,
-                                   str((item or {}).get("name") or "")))
-                    kept.setdefault(key, []).append(bind_role)
-        if failed:
-            print("归档失败（登记**保留**，可重试）：", file=sys.stderr)
-            for bind_role, sid, name in failed:
-                print(f"  - {bind_role} {sid}（{name or '无名字'}）", file=sys.stderr)
-            if getattr(args, "strict", False):
-                raise SystemExit(f"close：{len(failed)} 个会话归档失败（--strict）")
+        # Archive each session, then end the ones that succeeded. One call,
+        # because "a closing Issue's sessions leave" is one responsibility and
+        # the three exit points must not drift (#196 P1-1).
+        outcome = close_unbind.archive_and_close(
+            found,
+            fixed=ledger_mod.fixed_session_ids(ctx.roles.fixed_session_key,
+                                               cfg=ctx.cfg),
+            archive=lambda sid: _archive_session(sid, ctx.engine),
+            cfg=ctx.cfg, strict=getattr(args, "strict", False))
+        if outcome["strict_abort"]:
+            raise SystemExit(f"close：{len(outcome['failed'])} 个会话归档失败（--strict）")
+        if outcome["failed"]:
             return 0
-        if skipped:
-            # No archive command configured: nothing was attempted, so the
-            # registration must stay. Clearing it would lose the only record
-            # that these sessions still hold the thread.
-            print(f"（{skipped} 个会话未归档：归档命令未配置，登记保留）")
-        else:
-            ctx.unbind_closed_roles(found, kept)
     elif found and args.dry_run:
         print(f"（dry-run：本单登记 {[key for key, _ in found]} 共 "
               f"{sum(len(rec) for _, rec in found)} 个会话，未归档、未删登记）")
@@ -921,32 +885,6 @@ class _Ctx:
         for warning in self.roles.warnings():
             print(f"[警告] {warning}", file=sys.stderr)
 
-    def unbind_closed_roles(self, found: list, kept: dict) -> None:
-        """End the role bindings a close retired, and record each one.
-
-        The ending lives in :mod:`super_agent.close_unbind`, shared with the
-        one-time ``cli closeout`` cleanup. What belongs here is the part only
-        this command has: the ``session.unbound`` row, written through the
-        session ledger because that is the stream the engine replays - clearing
-        the map alone would be re-read from the stream on the next round (#196).
-
-        A row that cannot be written is a warning, not a refusal: the map is the
-        fact the reconciler reads, and the archive already happened and cannot be
-        undone. Saying so keeps it from being the silent failure
-        ``fail_loud.md`` §2.3 forbids.
-        """
-        for thread, role, record in close_unbind.unbind_after_close(
-                found, kept, cfg=self.cfg):
-            print(f"解绑 {thread} {role}（归档后契约结束）")
-            try:
-                ledger_mod.emit("session.unbound", cfg=self.cfg,
-                                issue=int(thread.rsplit("#", 1)[-1]) if "#" in thread else None,
-                                role=role, sid=str((record or {}).get("session") or ""),
-                                **({"key": record["name"]} if (record or {}).get("name") else {}))
-            except (ledger_mod.SessionLedgerError, ValueError) as exc:
-                print(f"[警告] session.unbound 未落盘（{role}）：{exc}", file=sys.stderr)
-
-
 def _apply_state_dir(argv: list[str]) -> tuple[list[str], str | None]:
     """Take ``--state-dir`` off the command line and set the env var it maps to.
 
@@ -968,164 +906,22 @@ def _apply_state_dir(argv: list[str]) -> tuple[list[str], str | None]:
     return rest, state_dir
 
 
-def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
-        prog="issue_cli",
-        description="GitHub issue channel: policy, prefixes, ledger, HTTP.")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    def common(parser):
-        parser.add_argument("--role", help="角色名（默认取 AGENT_ROLE）")
-        parser.add_argument("--project", help="项目短名（见项目表）")
-        parser.add_argument("--dry-run", action="store_true", help="只打印请求，不发")
-        parser.add_argument("--projects-file", help="项目表路径")
-        parser.add_argument("--roles-file", help="角色覆盖表路径（未跟踪）")
-        parser.add_argument("--env-file", help="含 GITHUB_TOKEN 的文件")
-        parser.add_argument("--allowlist", help="项目策略表路径（create 入册用）")
-        parser.add_argument("--config", help="引擎配置路径（读归档命令）")
-
-    p = sub.add_parser("verify", help="核 token：身份与各仓可见性")
-    common(p)
-    p.set_defaults(func=cmd_verify)
-
-    p = sub.add_parser("create", help="建单（supervisor）；默认挂起 stage:on-hold")
-    common(p)
-    p.add_argument("--title", required=True)
-    p.add_argument("--body", default="")
-    p.add_argument("--body-file")
-    p.add_argument("--labels", default="")
-    p.add_argument("--flow", default="standard", choices=["standard", "at"],
-                   help="分支标签 flow:<值>，默认 standard；建单即打，避免漏选分支")
-    p.add_argument("--worker-name")
-    p.add_argument("--open", action="store_true",
-                   help="建单即开工（不挂 stage:on-hold）")
-    p.set_defaults(func=cmd_create)
-
-    p = sub.add_parser("open", help="开工：摘除 stage:on-hold（supervisor）")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.set_defaults(func=cmd_open)
-
-    p = sub.add_parser("hold", help="挂起：加回 stage:on-hold（supervisor）")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.set_defaults(func=cmd_hold)
-
-    p = sub.add_parser("comment", help="写评论（全部角色，自动加前缀）")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--body", default="")
-    p.add_argument("--body-file")
-    p.add_argument("--worker-name")
-    # ISS-99 five-part title. All four of --do/--notify/--project-key are
-    # required together: a title missing one of them says less than the legacy
-    # marker it replaces, and the engine would have to guess.
-    p.add_argument("--do", default="",
-                   help=f"动作（白名单 {len(markers.NOTIFY_ACTIONS)} 个）："
-                        f"{'、'.join(markers.NOTIFY_ACTIONS)}")
-    p.add_argument("--notify", default="",
-                   help="通知谁：'No Notify' / 'All Active' / 会话键名 / 逗号分隔")
-    p.add_argument("--project-key", dest="project_key", default="",
-                   help="gh_projects.json 的项目键（如 lwa、superagent）")
-    p.add_argument("--cid", default="",
-                   help="本条回应的评论 id（可选；裁决/已归档通常没有）")
-    p.add_argument("--session-key", dest="session_key", default="",
-                   help="本会话键名，写成正文末行 <!-- session: … -->")
-    p.set_defaults(func=cmd_comment)
-
-    p = sub.add_parser("edit", help="改 issue 标题／正文（supervisor）")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--title", default=None, help="新标题")
-    p.add_argument("--body", default=None, help="新正文（与 --body-file 二选一）")
-    p.add_argument("--body-file", default=None)
-    p.add_argument("--note", default="", help="审计行里「改了什么」，缺省「正文更新」")
-    p.set_defaults(func=cmd_edit)
-
-    p = sub.add_parser("label", help="改阶段 label（supervisor/pm）；缺失 label 自动建")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--add", default="")
-    p.add_argument("--remove", default="")
-    p.add_argument("--no-create", dest="no_create", action="store_true",
-                   help="不自动创建缺失的 label（GitHub 挂载时仍会代建）")
-    p.add_argument("--color", default="ededed", help="自动建 label 的颜色")
-    p.set_defaults(func=cmd_label)
-
-    p = sub.add_parser("flow", help="选择 Issue 的 AT/普通流程（supervisor）")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--flow", required=True, choices=["at", "standard"])
-    p.set_defaults(func=cmd_flow)
-
-    p = sub.add_parser("close", help="关单（supervisor，且必须有 [QA] 评论）")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--retro", action="store_true",
-                   help="追溯关闭（无 QA 结论时用，必须配 --reason）")
-    p.add_argument("--reason", default="", help="追溯理由（≥10 字）")
-    p.add_argument("--strict", action="store_true",
-                   help="归档失败时非零退出（缺省：打印警告并保留登记）")
-    p.set_defaults(func=cmd_close)
-
-    p = sub.add_parser("projects", help="列已登记项目；--discover 扫名下可开 issue 的仓")
-    common(p)
-    p.add_argument("--discover", action="store_true")
-    p.set_defaults(func=cmd_projects)
-
-    p = sub.add_parser("labels-init", help="建标准 label 集（幂等）")
-    common(p)
-    p.set_defaults(func=cmd_labels_init)
-
-    p = sub.add_parser("bind", help="登记本单的 QA/worker/AT/PM 会话")
-    common(p)
-    # #166: the same fact under the name every other subcommand uses. ``--project``
-    # alone meant each new PM hit "unrecognized arguments: --project-key" once
-    # before finding the right spelling; the engine keys threads by the project
-    # name either way, so the two spellings cannot disagree.
-    p.add_argument("--project-key", dest="project_key", default="",
-                   help="--project 的别名（与 comment 参数名一致）")
-    p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--bind-role", required=True, choices=["qa", "worker", "at", "pm"])
-    p.add_argument("--session", required=True)
-    p.add_argument("--name", default="")
-    p.add_argument("--allow-short-sid", action="store_true", dest="allow_short_sid",
-                   help="逃生门：明知是残号也照登记（会打 WARN）")
-    p.set_defaults(func=cmd_bind)
-
-    from . import (
-        issue_cli_query as _q,  # 懒导入：query 模块反向 import 本模块的 helpers
-    )
-    cmd_show, cmd_comments, cmd_list = _q.cmd_show, _q.cmd_comments, _q.cmd_list
-
-    p = sub.add_parser("comments", help="列评论：时间 cid 首行（找 cid 用这条，别翻全文）")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--grep", default="", help="只留正文含此串的评论")
-    p.add_argument("--last", type=int, default=0, help="只留最后 K 条")
-    p.add_argument("--full", action="store_true", help="打印正文（截 --chars）")
-    p.add_argument("--chars", type=int, default=2000)
-    p.set_defaults(func=cmd_comments)
-
-    p = sub.add_parser("show", help="看单（默认不截断；截断时打印总字节）")
-    common(p)
-    p.add_argument("--issue", type=int, required=True)
-    p.add_argument("--chars", type=int, default=_q.SHOW_CHARS_DEFAULT,
-                   help=f"正文最多打印多少字符（默认 {_q.SHOW_CHARS_DEFAULT}）")
-    p.set_defaults(func=cmd_show)
-
-    p = sub.add_parser("list", help="列单")
-    common(p)
-    p.add_argument("--state", default="open")
-    p.add_argument("--limit", type=int, default=30)
-    p.set_defaults(func=cmd_list)
-    return ap
+#: The subcommand table, passed to the parser module. Built here -- after every
+#: command is defined -- so the module that owns the flags cannot hold a second
+#: copy of the dispatch that drifts from these functions.
+_COMMANDS = {
+    "cmd_verify": cmd_verify, "cmd_create": cmd_create, "cmd_open": cmd_open,
+    "cmd_hold": cmd_hold, "cmd_comment": cmd_comment, "cmd_edit": cmd_edit,
+    "cmd_label": cmd_label, "cmd_flow": cmd_flow, "cmd_close": cmd_close,
+    "cmd_projects": cmd_projects, "cmd_labels_init": cmd_labels_init,
+    "cmd_bind": cmd_bind,
+}
 
 
 def main(argv=None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     argv, _state_dir = _apply_state_dir(raw)
-    ap = _parser()
+    ap = issue_cli_parser.build_parser(_COMMANDS)
     args = ap.parse_args(argv)
     # #166: ``bind --project-key X`` is ``bind --project X``. Resolved here, once,
     # for every subcommand that accepts the alias -- a per-command default would
