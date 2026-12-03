@@ -143,7 +143,7 @@ python tools/pm_dispatch.py start --project <项目键> --issue <n> --role worke
 | **目标单＋项目键** | Issue 号＋issue 所在项目键 | `#<n>`（项目 `<项目键>`） |
 | **原文位置** | 路径或 cid | `见 Issue 正文`／`见 cid 7238042871` |
 | **前置评论** | cid 列表＋**预填的取法命令** | `必读 cid 7238017744`，取法：`issue_cli comments --project <键> --issue <n> --grep … --full` |
-| **角色边界** | 一句 | `不改 legal/，不 push` |
+| **角色边界** | 一句 | 例：`不改 <只读归档目录>，不 push`；具体目录由项目层写，章程不写死路径 |
 
 **项目键必带**（对 worker 与 QA 的派单同样适用）：执行者的 cwd 是代码仓或会话创建目录，issue 在**另一个仓**——短令不给项目键，执行者拿着 cid 也不知道往哪查。三件套缺一不可：`#<n>`＋项目键＋预填的 `issue_cli comments --project <项目键> --issue <n>` 命令；并用一句说明 issue 仓与 cwd 的关系。
 

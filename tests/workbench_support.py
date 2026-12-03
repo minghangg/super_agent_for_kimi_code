@@ -26,10 +26,13 @@ HERE = Path(__file__).resolve()
 NAME = "".join(("Lai", "ke_work_with_", "agent"))  # noqa: FLY002
 
 #: ``tools/`` after the migration, live first. ``legal/`` is the archive the
-#: workbench still runs several commands from (``sess.py``, ``sessions.py``).
+#: workbench still runs several commands from (``sess.py``, ``sessions.py``),
+#: kept as a search path until that archive is gone.
 TOOL_SUBDIRS = (("new_workbench", "tools"), ("legal", "tools"))
 
-#: ``config/`` after the same migration. ``gh_projects.json`` moved wholesale.
+#: ``config/`` after the same migration. ``gh_projects.json`` moved wholesale
+#: (#193), so the live copy answers first and the archive is only a fallback
+#: for a checkout that has not migrated yet.
 CONFIG_SUBDIRS = (("new_workbench", "config"), ("legal", "config"))
 
 

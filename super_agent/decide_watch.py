@@ -30,7 +30,6 @@ from pathlib import Path
 
 from . import autostart as autostart
 from . import ledger_split
-from . import markers
 from .decide_watch_parts import delivery_action as _action
 from . import retired_sids as retired_sids
 from . import session_health as health_mod
@@ -242,9 +241,8 @@ def _send(sid: str, text: str, *, timeout: float = 60.0, channel: str = "send"):
     为什么不回落到 `direct.steer`：那条路径不经过 `sess.py` 的退役／归档闸，也没过
     bus 门面的三态 journal —— 「没装配」就等价于「直连生产」。
 
-    为什么不阻断启动：工作台薄壳（`legal/tools/decide_watch.py`）只注入
-    `send_transport`，把它列进必需项会让生产腿 `main()` 返 9、整条腿不启动。
-    宁可让这一路投递显式失败并留痕，也不能让收单与拍板一起停摆。
+    为什么不阻断启动：`steer_transport` 不在 `missing_injections` 的必需项里——装配方
+    漏装它时，只有这一路投递该失败并留痕，收单与拍板不该跟着一起停摆。
     """
     cfg = _cfg()
     if channel == "steer":
@@ -316,9 +314,8 @@ def supervisor_sid(explicit: str = "") -> str:
     解析链（按序命中即停，每轮现算、不缓存）：
       ① 显式入参（`--supervisor`，测试与救场用）；
       ② `engine.supervisor_sid`（`new_workbench/engine.json` 的现网值）；
-      ③ **配置面** `DecideWatchConfig.supervisor_key`——lwa 薄壳已把
-         `config/decide_watch_iss25_7.json["supervisor_key"]` 注入到这里，
-         这是本仓**现成**的收件人配置面，不该再另起一个；
+      ③ **配置面** `DecideWatchConfig.supervisor_key`——部署方在组装配置时把收件人
+         键名注入到这里，这是本仓**现成**的收件人配置面，不该再另起一个；
       ④ `sessions.json["supervisor"]`（公开角色名，新工作台的常规写法）；
       ⑤ 兜底 `supervisor_keys` 依次查（缺省只有公开角色名）。
 
@@ -839,6 +836,10 @@ from . import envelope_unknown
 from .decide_watch_parts import breaker_ledger as _breaker_ledger
 from .decide_watch_parts import gates as _gates
 from .decide_watch_parts import state as _state_part
+from .decide_watch_parts import self_fixture as _fixture
+from .decide_watch_parts import self_rows as _rows
+from .decide_watch_parts import calendar as _calendar
+from .decide_watch_parts import titles as _titles
 
 DELIVERY_FAKE_PREFIX = _gates.DELIVERY_FAKE_PREFIX
 gate_fixture = _gates.fixture
@@ -865,22 +866,17 @@ def delivery_log(msg: str) -> None:
 
 
 def _norm_dt(value) -> "datetime | None":
-    """台账时间戳归一为 **naive 本地时间**。
+    """台账时间戳归一为 **naive 本地时间**（实现见 `decide_watch_parts.calendar`）。
 
     台账里有约 5% 的行带 `+08:00`（实测 80 行）；naive 与 aware 直接比较会 `TypeError`，
     而 `pm_watch.parse_iso()` 只认 4 种无时区格式、遇 `+08:00` 返回 `None` ⇒ **静默漏判**
     （比崩更糟）。所以这里统一走 `fromisoformat` 再去掉 tzinfo。
     """
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return datetime.fromisoformat(value.strip()).replace(tzinfo=None)
-    except ValueError:
-        return None
+    return _calendar.norm_dt(value)
 
 
 def _date_of(ts: float) -> str:
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+    return _calendar.date_of(ts)
 
 
 def _default_state() -> dict:
@@ -1274,60 +1270,13 @@ def _append_undelivered(st: dict, rec: dict, now: float) -> None:
 
 
 def _title_of(note: str) -> str | None:
-    """The comment's first line, carried in the ledger note (ISS-99).
-
-    ``None`` means the row predates the title field. That is **not** the same as
-    an empty title: a row with no title cannot be judged, and judging it anyway
-    is how a probe spends quota. The caller skips it and counts ``no_title``.
-
-    Format written by ``issue_cli.cmd_comment``::
-
-        cid:7012345678;title:[wk-…]-[完工]-[pm]-[lwa]-[701234]
-    """
-    if not note.startswith("cid:"):
-        return None
-    _, sep, rest = note.partition(";title:")
-    if not sep:
-        return None
-    return rest.strip()
+    """台账 note 里的首行标题（实现见 `decide_watch_parts.titles`）。"""
+    return _titles.title_of(note)
 
 
 def _is_real_delivery(title: str) -> bool:
-    """Does this first line claim a delivery that should spend quota?
-
-    Four conditions, all structural (ISS-99):
-
-    * the line parses as a five-part title -- a bare ``[WK:x]`` legacy line has
-      no action, so it cannot say "I delivered" on purpose;
-    * ``who`` names a **session key**, not a bare role prefix -- ``[SC]-[完工]-…``
-      carries no name, so the delivery it claims can match no assignment. The
-      engine already refuses such a line (``_five_leaf``); counting it here
-      would spend quota on a reminder nobody can act on, and the two parsers
-      would disagree about the same comment;
-    * the action is in the whitelist -- a typo means "no notification", which is
-      the safe direction;
-    * the action is not ``调试`` -- that one exists precisely so a probe does not
-      have to pretend to be a delivery.
-
-    ``No Notify`` does **not** disqualify a delivery: a worker may deliver
-    without asking anyone to be paged, and the quota is about the reminder the
-    watcher would send, not about the comment.
-
-    ``接单`` is the exception, by the user's 2026-11-20 ruling: acknowledging a
-    job notifies nobody but must leave a state the dispatcher can look up. It
-    therefore records and stays greppable, and spends no quota -- the same
-    treatment ``调试`` gets, for the same reason (nothing for a person to act
-    on). Spending quota on it would let routine acknowledgements push real
-    deliveries past the daily cap.
-    """
-    five = markers.parse_five(title)
-    if five is None:
-        return False
-    if not five.get("action_ok"):
-        return False
-    if not markers.is_session_key_name(five["who"]):
-        return False
-    return five["do"] not in markers.QUIET_ACTIONS
+    """这一行是否声称了一次要占配额的交付（实现见 `decide_watch_parts.titles`）。"""
+    return _titles.is_real_delivery(title)
 
 
 def _ledger_rows() -> list[dict]:
@@ -2136,154 +2085,48 @@ DELIVERY_SELFTEST_SRC = r'''
 
 
 def _self_fixture(root: Path) -> dict:
-    """造一个干净靶场：ledger 副本 + sessions + issue_sessions。
-
-    `wanted` 保留 `pm-<project>` 与 supervisor；S 段必须证明只选本项目 PM，
-    且夹具会把它的 sid 换成假值，不会改投 supervisor。
-    """
-    import shutil
-    root.mkdir(parents=True, exist_ok=True)
+    """造一个干净靶场（实现见 `decide_watch_parts.self_fixture.build`）。"""
     cfg = _cfg()
-    for name, source in (("sessions.json", cfg.fixture_sessions_path),
-                         ("issue_sessions.json", cfg.fixture_bind_path)):
-        if source is None:
-            raise RuntimeError(f"未注入自检夹具 {name}，拒绝读生产状态")
-        shutil.copyfile(source, root / name)
-    # 假 sid：绝不指向真会话（自检全程 dry，但宁可多一道）
-    db = json.loads((root / "sessions.json").read_text(encoding="utf-8"))
-    fake = {}
-    wanted = ("pm-" + _project_of_repo("owner/neutral_project"),
-              _cfg().supervisor_key, "steward")
-    for i, (k, v) in enumerate(sorted(db.items()), start=1):
-        if k not in wanted:
-            continue
-        rec = dict(v) if isinstance(v, dict) else {"id": v}
-        rec["id"] = "session_5e55a000-0000-4000-8000-%012d" % i
-        fake[k] = rec
     pm_key = "pm-" + _project_of_repo("owner/neutral_project")
-    fake.setdefault(pm_key, {
-        "id": "session_5e55a000-0000-4000-8000-000000000999"})
-    (root / "sessions.json").write_text(json.dumps(fake, ensure_ascii=False, indent=1),
-                                        encoding="utf-8")
-    return fake
+    return _fixture.build(
+        root,
+        sessions_source=cfg.fixture_sessions_path,
+        bind_source=cfg.fixture_bind_path,
+        wanted=(pm_key, cfg.supervisor_key, "steward"))
 
 
 def _cid_head_count(ledger: Path) -> int:
-    """一轮之内会**立即发**的条数：每个 (repo, issue) 的第一条带 cid 证据的行。
-
-    第 2 条起在窗内并入汇总（`_window_open`），所以一轮发送数等于「有 cid 证据的
-    不同单号个数」，不是「带 cid 的行数」。
-    """
-    seen: set = set()
-    try:
-        with ledger.open("r", encoding="utf-8", errors="replace") as fh:
-            for ln in fh:
-                ln = ln.strip()
-                if not ln:
-                    continue
-                try:
-                    r = json.loads(ln)
-                except ValueError:
-                    continue
-                if not isinstance(r, dict):
-                    continue
-                if (str(r.get("role")).lower() != "worker"
-                        or str(r.get("act")).lower() != "comment"
-                        or r.get("ok") is not True
-                        or not r.get("repo") or r.get("issue") is None
-                        or not str(r.get("note") or "").startswith("cid:")):
-                    continue
-                # ISS-99: a row only counts when its title claims a delivery. A
-                # legacy row with no title is skipped by the scanner for the
-                # same reason, so this helper must agree -- otherwise the
-                # self-test's expectation and the code under test disagree and
-                # the test proves nothing.
-                _t = _title_of(str(r.get("note") or ""))
-                if _t is None or not _is_real_delivery(_t):
-                    continue
-                seen.add((r.get("repo"), r.get("issue")))
-    except OSError:
-        pass
-    return len(seen)
+    """一轮之内会**立即发**的条数（实现见 `decide_watch_parts.self_rows`）。"""
+    return _rows.cid_head_count(ledger, title_of=_title_of,
+                                is_real_delivery=_is_real_delivery)
 
 
 def _fresh(root: Path, ledger_lines: list[dict] | None = None,
            copy_full_ledger: bool = False, baseline: bool = True) -> dict:
-    """重置靶场状态，返回 env 快照（调用方负责设/恢复）。
-
-    `baseline=True`（默认）先写一份「已建基线」的状态（offset=当前文件末尾）——
-    否则每轮首跑都会走「五路重建 ⇒ 推 EOF ⇒ 消费 0 条」，
-    反例 A–O 会**全部哑火却显示"通过"**（这正是 S1 那类洞的变体）。
-    """
-    import shutil
-    for name in ("delivery_watch_state.json", "delivery_watch.log",
-                 "delivery_undelivered.log", "delivery_watch_stats.jsonl"):
-        try:
-            (root / name).unlink()
-        except OSError:
-            pass
-    target = root / "ledger.jsonl"
+    """重置靶场状态，返回 env 快照（实现见 `decide_watch_parts.self_rows`）。"""
+    copy_from = None
     if copy_full_ledger:
-        source = _cfg().fixture_ledger_path
-        if source is None:
+        copy_from = _cfg().fixture_ledger_path
+        if copy_from is None:
             raise RuntimeError("未注入自检夹具 ledger，拒绝读生产状态")
-        shutil.copyfile(source, target)
-    else:
-        with target.open("w", encoding="utf-8") as fh:
-            for row in (ledger_lines or []):
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    configure(delivery_state_path=root / "delivery_watch_state.json",
-              delivery_stats_path=root / "delivery_watch_stats.jsonl",
-              delivery_log_path=root / "delivery_watch.log",
-              undelivered_path=root / "delivery_undelivered.log",
-              sessions_path=root / "sessions.json",
-              bind_path=root / "issue_sessions.json",
-              ledger_path=target,
-              health_state_path=root / "supervisor_health_state.json",
-              cursor_path=root / "decide_watch_cursor.json",
-              log_path=root / "decision_watch.log",
-              lock_path=root / "decide_watch.lock")
-    os.environ["DELIVERY_NO_INJECT"] = "1"
-    if baseline:
-        st = _default_state()
-        st["baseline_established"] = True
-        # 空台账（size==0）是**正常状态**：U2 退修后 offset==0 不再触发重建，
-        # 所以这里**不垫任何 seed 行**，反例 P 直接测这条路径。
-        st["offset"] = target.stat().st_size
-        st["last_heartbeat"] = time.time()      # 心跳压住，免得干扰 H 的日志计数
-        st["last_pending_check"] = time.time()
-        save_delivery_state(st)
-    return {"root": str(root), "ledger": str(target)}
+    return _rows.reset_playground(
+        root, ledger_lines=ledger_lines, copy_from=copy_from, baseline=baseline,
+        configure=configure, default_state=_default_state,
+        save_state=save_delivery_state)
 
 
 def _worker_row(issue=999, ok=True, **kw):
-    """自检台账行。
-
-    默认带 `cid:` 证据与 `title:` 首行——E-2b 之后没有 cid 的行不投递，
-    ISS-99 之后没有 title 的行**不计数**。所以 A–T 里凡是期望「发得出去」的行
-    都必须两样都有；只想验「无证据」的用例自己覆盖 `note`。
-    """
-    row = {"t": datetime.now().isoformat(timespec="seconds"), "role": "worker",
-           "act": "comment", "repo": "owner/neutral_project",
-           "issue": issue, "ok": ok,
-           "note": f"cid:s{issue};title:[wk-selftest]-[完工]-[No Notify]-[lwa]"}
-    row.update(kw)
-    return row
+    """自检台账行（实现见 `decide_watch_parts.self_rows.worker_row`）。"""
+    return _rows.worker_row(issue=issue, ok=ok, **kw)
 
 
 def _selftest_rec(issue, evidence, now, repo="owner/neutral_project"):
-    """自检用的完整交付 rec（形态与 `scan_deliveries` 造的一致）。"""
-    proj = _project_of_repo(repo)
-    return {"v": 1, "project": proj, "repo": repo, "issue": issue,
-            "worker_name": "wk-selftest", "worker_session": "",
-            "pm_key": f"pm-{proj}" if proj else "", "pm_sid": "",
-            "kind": "comment", "evidence": evidence, "ledger_line": 1,
-            "detected_ts": now, "dl_id": f"dl-selftest-{evidence}"}
+    """自检用的完整交付 rec（实现见 `decide_watch_parts.self_rows`）。"""
+    return _rows.selftest_rec(issue, evidence, now, repo=repo)
 
 
 def _append(ledger: Path, row: dict) -> None:
-    with ledger.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    _rows.append_row(ledger, row)
 
 
 def _run_tick(dry=True, now=None, **kw) -> dict:

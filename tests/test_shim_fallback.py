@@ -54,26 +54,21 @@ class ShimFallback(Fixture):
     def test_whole_package_missing_falls_back_to_legacy_exports(self):
         """The shim's fallback, run against where the shim actually lives now.
 
-        Two facts, checked separately because the first was once used to argue
-        the second and they are not the same:
+        ``workbench_support.tool`` is the one place that knows the current
+        locations, and it only ever answers with a file that exists. So this
+        case states its own premise: when the workbench checkout has no shim
+        left (``#193`` retired ``legal/tools/decide_watch.py`` together with its
+        legacy copy), there is no code under test here and the case reports that
+        as a skip -- never as a pass.
 
-        * the **files** are alive -- ``legal/tools/decide_watch.py`` and its
-          ``_legacy`` copy exist and import, which is what this case runs;
-        * the **launch path** is not -- ``$root/tools/`` does not exist any
-          more, so ``start_bus_watch.ps1:39`` and
-          ``decide_watch_iss25_7.json``'s ``startup_script`` both point at a
-          dead directory (QA cid 7336266887 P2-2).
-
-        So the shim must not be deleted for "the premise is gone": the code is
-        live, and the rule it encodes (a missing ``super_agent`` falls back,
-        an inner import error does not) is still the rule a repair would have
-        to obey. Whether the rollback script gets repointed is the workbench
-        repository's decision, not this case's. ``workbench_support.tool`` is
-        the one place that knows the current locations.
+        The rule it encodes (a missing ``super_agent`` falls back, an inner
+        import error does not) still belongs to whatever shim a deployment
+        keeps; the sibling case above holds the second half against this
+        checkout.
         """
         shim = workbench_support.tool("decide_watch")
         if shim is None:
-            self.skipTest("the decide_watch shim is not in this checkout")
+            self.skipTest("this checkout keeps no decide_watch shim")
         legacy = shim.parent / "decide_watch_legacy.py"
         if not legacy.is_file():
             self.skipTest("the shim has no legacy copy beside it")
