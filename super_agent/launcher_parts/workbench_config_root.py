@@ -131,4 +131,67 @@ def same_bytes(left, right) -> bool:
         return False
 
 
-__all__ = ["FILE_REL", "adopt", "resolve", "same_bytes"]
+__all__ = ["FILE_REL", "adopt", "declared_for", "resolve", "same_bytes",
+           "send_transport"]
+
+
+def send_transport(store, config_root=None):
+    """What this deployment says about sending an answer, or ``None``.
+
+    ``config_root`` when the caller named one (the resident leg does), otherwise
+    the root this runtime belongs to — the page service is also reached directly
+    by a test or a third entry point, and there "the deployment" is still the one
+    ``store.root`` sits in.
+
+    The login gate keeps its own rule and uses **only** the caller's
+    ``config_root``: a page must not start reading another directory's password
+    on the strength of an inference. This answers an unrelated question (may an
+    answer leave the machine) and must not widen that one.
+    """
+    if config_root:
+        return declared_for(config_root)
+    # No caller-named root: read the document the **runtime** root sits in, not
+    # ``resolve``'s answer. ``resolve`` asks ``agent_config.root()`` first, which
+    # reads ``$SAFKC_WORKBENCH`` and the process-wide ``named`` key — and a
+    # machine can have those pointing at another deployment entirely, which would
+    # answer this question about the wrong directory.
+    #
+    # Both layouts are real: ``store.root`` is ``<workbench>/data`` in a
+    # deployment, and the directory itself when a caller points the state root at
+    # the top level. Whichever carries ``config/agent.json`` is the answer.
+    from pathlib import Path
+
+    for candidate in (Path(store.root), Path(store.root).parent):
+        if (candidate / "config" / "agent.json").is_file():
+            return declared_for(candidate)
+    return None
+
+
+def declared_for(config_root):
+    """``engine.at_send`` read from one deployment's own document, or ``None``.
+
+    Read with :func:`super_agent.agent_config.peek`, which does not touch the
+    process-wide cache: this runs while a server binds, and leaving the cache
+    pointing at another deployment is the "two answers about one root" failure
+    :mod:`super_agent.workbench_config_root` exists to avoid.
+
+    Lives here, beside :func:`send_transport`, because it is the same question —
+    「这套部署让大家回传吗」 — asked of a directory instead of a dict. A leg that
+    answers it itself is how the two services drifted apart in the first place.
+    """
+    from pathlib import Path
+
+    if not config_root:
+        return None
+    from .. import agent_config
+
+    try:
+        doc = agent_config.peek(Path(config_root) / "config" / "agent.json")
+    except (OSError, ValueError):
+        return None
+    from .at_service import send_transport as decide
+
+    engine_cfg = doc.get("engine") if isinstance(doc, dict) else None
+    return decide(engine_cfg if isinstance(engine_cfg, dict) else {})
+
+

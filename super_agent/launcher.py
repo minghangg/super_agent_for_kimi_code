@@ -166,7 +166,7 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
                                 get_health=rn.health, keep=keep)
     workbench_leg.register_workbench_ui(cfg, store, rn, runner_mod=runner_mod,
                                         budget=budget, enable=enable_workbench_ui,
-                                        keep=keep)
+                                        keep=keep, transport=at_transport)
     return rn
 
 

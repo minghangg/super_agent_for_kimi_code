@@ -98,6 +98,18 @@ DEFAULTS: dict = {
         # in config/allowlist.json (see super_agent.allowlist).
         "allowlist": ["issue_comment.created"],
         "at_question_port": 58731,
+        # Where a questionnaire link points (#181, #157 D-into-E). ``workbench``
+        # is the workbench page; ``at_serve`` keeps the legacy loopback link. The
+        # standalone port above stays meaningful in both modes: it is what the
+        # legacy page binds and what a redirect target is derived from.
+        "at_question_page": "workbench",
+        # Whether an answered question is **sent** to the AT session: "on"
+        # wires the repo's console client, anything else leaves it unwired and
+        # the page says 「答案文档已保存，但没有回传」. Declared here because two
+        # services honour it (#181 QA P0: the workbench page read the key but
+        # never received the transport).
+        "at_send": "",
+        "at_service": "on",
         "cooldown_s": 900,
         "assignments": {},         # reserved; M0 must leave this empty
         "session_events_path": "",  # workbench lifecycle stream (read-only); "" = resolve

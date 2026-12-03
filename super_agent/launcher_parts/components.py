@@ -28,6 +28,6 @@ def decide_watch_tick(cfg: dict, store, *, bus=None, port: int = 0,
 # The AT service and the Reporter refresh live in their own modules; the names
 # are re-exported here because ``host`` and the tests address ``components.at``.
 from .at_service import (AtService, build_at_service,  # noqa: E402,F401
-                         _deployment_resolver)
+                         _deployment_resolver, send_transport)
 from .reporter_leg import (REPORTER_PAGE_NAME, render_reporter_page,  # noqa: E402,F401
                            reporter_refresh)

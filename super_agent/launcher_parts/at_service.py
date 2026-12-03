@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-
 # --------------------------------------------------------------------------- AT
 @dataclass
 class AtService:
@@ -94,13 +93,36 @@ def build_at_service(cfg: dict, store, *, transport=None):
         port = at_serve.DEFAULT_PORT
     if str(engine_cfg.get("at_service") or "on").lower() in ("off", "none", "0", "false"):
         return None, "at_service=off"
-    if transport is None and str(engine_cfg.get("at_send") or "").lower() in (
-            "1", "true", "yes", "on"):
-        transport = at_serve._real_transport
+    transport = send_transport(engine_cfg, transport)
     service = AtService(root=Path(store.root), port=port, transport=transport,
                         requirement_resolver=_deployment_resolver(store, "requirement"),
                         binding_resolver=_deployment_resolver(store, "binding"))
     return service, ""
+
+
+def send_transport(engine_cfg: dict, transport=None):
+    """The send callable an **answer** service may use, or ``None``.
+
+    One rule for both services that can accept an answer: the workbench page
+    (#181) and the standalone questionnaire (:class:`AtService`). ``engine.at_send``
+    is the opt-in — ``on``/``true``/``yes``/``1`` wires the repo's real console
+    client, anything else leaves the transport ``None``, and a transport the
+    caller passes wins over the config.
+
+    **Why it is a function and not two copies of the condition**: the defect this
+    fixes (#181 QA P0) was one service honouring ``at_send`` while the other never
+    received a transport at all. Two branches would have let that happen again —
+    the page stayed wired to ``None`` while the code "looked" configured, which is
+    the failure mode :mod:`super_agent.fail_loud` is about.
+    """
+    if transport is not None:
+        return transport
+    if str((engine_cfg or {}).get("at_send") or "").lower() in (
+            "1", "true", "yes", "on"):
+        from .. import at_serve
+
+        return at_serve._real_transport
+    return None
 
 
 def _deployment_resolver(store, which: str):

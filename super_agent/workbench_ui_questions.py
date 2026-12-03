@@ -108,6 +108,12 @@ def counts(root, listed: dict, current=None) -> dict:
     ``listed`` is the allowlist answer (``{"ok", "rows": [{"name", "repo"}]}``).
     A project with no question is ``0`` — a real zero; only an unreadable file
     count is 「—」, and the page prints that apart.
+
+    **Only a question somebody can answer counts as 待答.** ``submitted`` was
+    always skipped; ``stale`` must be too — the page for it answers 410 and shows
+    no form, so a badge counting it sends the reader to a door that will not
+    open (#181 QA P1). The state each question is in stays visible in
+    :func:`rows` and on the list page; it just does not inflate this number.
     """
     found = rows(root, current)
     by_repo: dict[str, int] = {}
@@ -118,7 +124,7 @@ def counts(root, listed: dict, current=None) -> dict:
                 by_repo[key] = 0
     unattributed = 0
     for row in found["rows"]:
-        if row["state"] == SUBMITTED:
+        if row["state"] != PENDING:
             continue
         repo = repo_of(row["thread"])
         if repo and repo in by_repo:

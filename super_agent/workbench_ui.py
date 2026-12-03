@@ -82,11 +82,27 @@ def main(argv=None) -> int:
     try:
         server, token = serve_mod.make_server(
             host=args.host, port=args.port, config=(probe["evidence"]["root"], ""),
-            inspect=lambda: view_mod.inspect(root))
+            inspect=lambda: view_mod.inspect(root),
+            transport=_transport())
     except OSError as exc:
         print(f"workbench_ui: 无法绑定 {args.host}:{args.port} - {exc}", file=sys.stderr)
         return 1
     return serve_mod.serve(server, token)
+
+
+def _transport():
+    """The send callable this deployment allows, or ``None`` (#181).
+
+    The manual entry is the **second** path to the same server, so it follows the
+    same rule as the launcher leg: ``engine.at_send`` decides, and the decision is
+    :func:`super_agent.launcher_parts.at_service.send_transport`. Wiring it only
+    on the resident path is what the QA return measured.
+    """
+    from . import config as config_mod
+    from .launcher_parts.at_service import send_transport
+
+    cfg = config_mod.load(None, {})
+    return send_transport(cfg.get("engine") or {})
 
 
 if __name__ == "__main__":

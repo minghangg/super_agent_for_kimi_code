@@ -138,7 +138,7 @@ def _serve_guarded(server, report) -> None:
 
 
 async def serve(host: str, port: int, store, *, token: str | None = None,
-                config_root=None, config_problem=""):
+                config_root=None, config_problem="", transport=None):
     """Bind, publish the URL, and serve on a daemon thread. Returns the server.
 
     Binding goes through ``asyncio.to_thread`` because ``make_server`` blocks;
@@ -153,17 +153,21 @@ async def serve(host: str, port: int, store, *, token: str | None = None,
     ``config_problem`` is non-empty when that root could not be resolved. The
     page still binds — an operator needs a page to see *why* — but every request
     answers 503 instead of falling through to the setup form (#194 QA P0-2).
+    ``transport`` is what a submitted answer goes through (#181); ``None`` is
+    resolved from ``engine.at_send`` rather than read as "cannot send".
     """
     from .. import workbench_ui_serve as serve_mod
     from .. import workbench_ui_view as view_mod
 
     report = _error_logger(store, "error")
+    if transport is None:
+        transport = config_root_mod.send_transport(store, config_root)
     try:
         server, chosen = await asyncio.to_thread(
             serve_mod.make_server, host=host, port=port, token=token,
             inspect=lambda: view_mod.inspect(inferred=store.root),
-            allow_fixed_port=True, log_error=report, config=(config_root,
-                                                             config_problem))
+            allow_fixed_port=True, log_error=report,
+            config=(config_root, config_problem), transport=transport)
     except OSError as exc:
         raise WorkbenchLegError(
             f"端口 {host}:{port} 被占用，工作台页面未启动：{exc}") from None
@@ -196,8 +200,13 @@ async def _shutdown(server) -> None:
 
 
 def register_workbench_ui(cfg, store, rn, *, runner_mod, budget, enable,
-                          keep) -> None:
-    """Register the page leg, or a disabled row that says why it is off."""
+                          keep, transport=None) -> None:
+    """Register the page leg, or a disabled row that says why it is off.
+
+    ``transport`` reaches the bound server (#181): without it every answer stops
+    at ``no_transport`` — the QA P0.
+    """
+    from .at_service import send_transport
     from .host import _null_service
 
     if enable is False:
@@ -224,12 +233,13 @@ def register_workbench_ui(cfg, store, rn, *, runner_mod, budget, enable,
         row.health.last_error = str(exc)
         return
 
+    chosen = send_transport(cfg.get("engine") or {}, transport)
     rn.register(SECTION, lambda stop_event: _body(
-        stop_event, host=host, port=port, store=store, keep=keep, rn=rn),
-        kind=runner_mod.SERVICE, budget=budget)
+        stop_event, host=host, port=port, store=store, keep=keep, rn=rn,
+        transport=chosen), kind=runner_mod.SERVICE, budget=budget)
 
 
-async def _body(stop_event, *, host, port, store, keep, rn) -> None:
+async def _body(stop_event, *, host, port, store, keep, rn, transport=None) -> None:
     """The service body: serve until stop, then release the port.
 
     The bind failure is written onto the row **before** it is re-raised, because
@@ -254,7 +264,7 @@ async def _body(stop_event, *, host, port, store, keep, rn) -> None:
                      "建议在 agent.json 写 engine.workbench_root")
     try:
         server = await serve(host, port, store, config_root=workbench,
-                             config_problem=problem)
+                             config_problem=problem, transport=transport)
     except WorkbenchLegError as exc:
         health.last_error = str(exc)
         health.enabled = False
