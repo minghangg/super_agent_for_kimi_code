@@ -22,15 +22,13 @@ failures are cross-file. The rule-layer operations live in
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from .workbench_config_plan import (  # re-exported: one import for callers
     IMMEDIATE,
     NEEDS_RESTART,
-    NEXT_DISPATCH,
+    NEXT_DISPATCH,  # noqa: F401  re-exported: callers name the class through here
     plan,
     rel,
-    rooted,
 )
 from .workbench_config_projects import allowlist_path, read_project_table
 
@@ -174,56 +172,11 @@ def _project_cwds(root, doc: dict) -> list[str]:
 
 
 # ------------------------------------------------------------------- M 组
-def model_update(root, doc: dict, body: dict) -> dict:
-    """M3: one role's ``model``/``effort``/``thinking`` in the profiles table.
-
-    No project dimension (ruling C): the table is per role, globally, and the
-    operation refuses a ``project`` key rather than accepting one and ignoring it.
-    """
-    declared = str((doc.get("engine") or {}).get("model_profiles_path")
-                   or (doc.get("models") or {}).get("profiles_file") or "").strip()
-    path = Path(declared) if declared else rooted(root, "config/model_profiles.json")
-    if not path.is_absolute():
-        path = rooted(root, path)
-    target = rel(root, path)
-    if "project" in body:
-        return plan(target=target, document={}, restart=NEXT_DISPATCH,
-                    code="project_dimension_unsupported",
-                    errors=[("模型分配没有项目维度（裁定 C）：请按角色改，"
-                             "项目级分配见 #162")])
-    try:
-        current = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        # An absent table is not a refusal: the operation's job is to assign a
-        # model to a role, and the first write to a deployment that never had a
-        # table is a legitimate way to create one. The rotation stays empty, so
-        # the dispatcher keeps its built-in default until someone adds it.
-        current = {"schema_version": 1, "rotation": [], "profiles": {}}
-    except (OSError, ValueError) as exc:
-        return plan(target=target, document={}, restart=NEXT_DISPATCH,
-                    code="profiles_unreadable",
-                    errors=[f"{target} 读不出：{type(exc).__name__}: {exc}"])
-    if not isinstance(current, dict):
-        return plan(target=target, document={}, restart=NEXT_DISPATCH,
-                    code="profiles_shape", errors=[f"{target} 顶层不是对象"])
-    role = str(body.get("role") or "").strip().lower()
-    if not role:
-        return plan(target=target, document=current, restart=NEXT_DISPATCH,
-                    code="role_required", errors=["需要 role（要改哪个角色）"])
-    profiles = current.setdefault("profiles", {})
-    spec = dict(profiles.get(role) or {})
-    for key in ("model", "effort", "thinking"):
-        if key in body and body[key] not in (None, ""):
-            spec[key] = str(body[key]).strip()
-    if not spec.get("model") or not spec.get("effort"):
-        return plan(target=target, document=current, restart=NEXT_DISPATCH,
-                    code="profile_incomplete",
-                    errors=[f"{role} 的画像必须同时有 model 与 effort（现有 {spec}）"])
-    profiles[role] = spec
-    return plan(target=target, document=current, restart=NEXT_DISPATCH,
-                warnings=["新派单起生效；在飞会话不改（模型在会话创建时确定）"],
-                extra={"role": role, "profile": spec})
+# ``model_update`` moved to :mod:`super_agent.workbench_config_models` in #180: the
+# operation gained a ``project`` dimension, and this file is "one field on one
+# document, no project layer". The move is a replacement, not a second copy --
+# :data:`super_agent.workbench_config_service.OPERATIONS` names the new one.
 
 
-__all__ = ["allowlist_path", "display_tz_update", "model_update", "role_update",
+__all__ = ["allowlist_path", "display_tz_update", "role_update",
            "trash_root_update"]

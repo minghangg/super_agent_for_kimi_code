@@ -45,17 +45,40 @@ def marker(restart: str) -> str:
     return f'<span class="state {cls}">{html.escape(text)}</span>'
 
 
+def field(ident: str, name: str, label: str, restart: str,
+          options=()) -> str:
+    """One labelled control: a ``<select>`` when ``options`` are known, else text.
+
+    The dropdown is not a convenience (#180 判据 3): a model typed by hand is a
+    model the dispatcher refuses at the next dispatch, and the refusal arrives as
+    a dead turn rather than as "this word is not a model". ``options`` empty means
+    the catalog could not be read — the page says why in its own section and the
+    field degrades to free text rather than to an empty list that reads as "you
+    have no models" (#148).
+    """
+    input_id = f"{html.escape(ident)}-{html.escape(name)}"
+    head = (f'<label for="{input_id}">{html.escape(label)} {marker(restart)}</label>')
+    if not options:
+        return (f'{head}<input id="{input_id}" '
+                f'name="{html.escape(name)}" autocomplete="off">')
+    cells = "".join(f'<option value="{html.escape(str(option))}">'
+                    f'{html.escape(str(option))}</option>' for option in options)
+    return (f'{head}<select id="{input_id}" name="{html.escape(name)}">'
+            f'<option value="">（不改）</option>{cells}</select>')
+
+
 def form(operation: str, title: str, tag: str, fields: dict, csrf: str,
-         restart: str = "") -> str:
-    """One operation's section: labelled inputs, one badge each, the confirm line."""
+         restart: str = "", choosable=None) -> str:
+    """One operation's section: labelled inputs, one badge each, the confirm line.
+
+    ``choosable`` maps a field name to its options; a name absent from it renders
+    a text input, which is how the rule-path fields and every zone name stay plain
+    while ``model``/``effort``/``role`` become selections.
+    """
     ident = f"{operation}-{tag}"
-    inputs = []
-    for name, label in fields.items():
-        inputs.append(
-            f'<label for="{html.escape(ident)}-{html.escape(name)}">'
-            f'{html.escape(label)} {marker(restart)}</label>'
-            f'<input id="{html.escape(ident)}-{html.escape(name)}" '
-            f'name="{html.escape(name)}" autocomplete="off">')
+    choosable = choosable or {}
+    inputs = [field(ident, name, label, restart, choosable.get(name, ()))
+              for name, label in fields.items()]
     command = (f"curl -X POST 'http://127.0.0.1:58733/api/config/"
                f"{operation}/preview.json?t=&lt;token&gt;' "
                f"-H 'Content-Type: application/json' -H '{csrf}: 1' "
@@ -80,9 +103,10 @@ def render(data: dict) -> str:
     body = ["<h2>写操作（#151）</h2>"]
     body.append('<p class="hint">每个操作先 <code>preview</code> 看 diff；'
                 '确认后带 <code>"confirm": true</code> 调 <code>apply</code>。</p>')
+    choosable = data.get("choosable") or {}
     for operation, (title, tag, fields) in data["writable"].items():
         body.append(form(operation, title, tag, fields, data["csrf"],
-                         data["restart"].get(operation, "")))
+                         data["restart"].get(operation, ""), choosable))
     for operation, (title, tag, hint) in data["imports"].items():
         body.append(form(operation, title, tag,
                          {"file": hint, "repo": "项目 owner/repo（台账必填）"},
@@ -90,4 +114,4 @@ def render(data: dict) -> str:
     return "".join(body)
 
 
-__all__ = ["RESTART_WORDS", "form", "marker", "render"]
+__all__ = ["RESTART_WORDS", "field", "form", "marker", "render"]

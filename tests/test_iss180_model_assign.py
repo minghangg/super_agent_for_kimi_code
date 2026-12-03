@@ -1,0 +1,339 @@
+"""L1 tests for #180: the model-assignment page and its two write operations.
+
+The issue's four hard criteria, one test class each, plus the two rules the
+dependency (#162) forces:
+
+1. a global role edit lands in ``model_profiles.json`` and goes through
+   preview -> confirm -> rollback (the whole transaction, not a planner test);
+2. a project override is what the dispatcher resolves -- ``--project A`` answers
+   the override, ``--project B`` still answers the global row. Measured through
+   ``pick_worker_model.main``, i.e. the command a PM actually runs, because a
+   planner test would not show that the written shape is readable;
+3. the dropdowns come from the catalog the dispatcher validates against, and an
+   unreadable catalog degrades to text with a reason instead of an empty list;
+4. each row says when the change takes effect (next dispatch, not now).
+
+The two forced rules:
+
+* ``worker`` has no project dimension (user ruling 2026-10-31, kept by #162). The
+   page prints the rotation read-only and both writers refuse a worker profile
+   with a sentence, rather than writing a key no reader opens;
+* 「继承全局」 is a layer, not a copied value — a cell that inherits and a cell
+   that overrides the same value must still read differently.
+
+Run: ``python -m pytest tests/test_iss180_model_assign.py -q``
+"""
+from __future__ import annotations
+
+import json
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+from super_agent import workbench_config_models as models
+from super_agent import workbench_ui_config_models as section
+from super_agent import workbench_ui_config_page as page_mod
+from super_agent import workbench_ui_serve as serve
+from super_agent import workbench_ui_view as view
+from tests import iss180_support as support
+
+TOKEN = "tok-180-model"
+
+
+class _Base(unittest.TestCase):
+    def setUp(self):
+        self.root, self._tmp = support.root_with_table()
+        self.profiles = self.root / "config" / "model_profiles.json"
+        self.server, _token = serve.make_server(
+            token=TOKEN, inspect=lambda: view.inspect(self.root))
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self._tmp.cleanup)
+
+    # ------------------------------------------------------------------ helpers
+    def doc(self) -> dict:
+        return json.loads((self.root / "config" / "agent.json").read_text("utf-8"))
+
+    def table(self) -> dict:
+        return json.loads(self.profiles.read_text("utf-8"))
+
+    def tree(self) -> dict:
+        out = {}
+        for path in sorted(self.root.rglob("*")):
+            stat = path.lstat()
+            out[path.relative_to(self.root).as_posix()] = (stat.st_mtime_ns,
+                                                           stat.st_size)
+        return out
+
+    def post(self, path: str, body) -> tuple[int, dict]:
+        url = f"http://127.0.0.1:{self.server.server_address[1]}{path}?t={TOKEN}"
+        request = urllib.request.Request(
+            url, data=json.dumps(body).encode(), method="POST")
+        request.add_header("Content-Type", "application/json")
+        request.add_header("X-SAFKC-WRITE", "1")
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def preview(self, operation: str, body: dict):
+        return self.post(f"/api/config/{operation}/preview.json", body)
+
+    def apply(self, operation: str, body: dict):
+        return self.post(f"/api/config/{operation}/apply.json", body)
+
+
+class GlobalEdit(_Base):
+    """判据 1: a global role edit, through the whole three-gate transaction."""
+
+    def test_the_global_edit_lands_in_the_table(self):
+        status, out = self.apply("model_update",
+                                 {"role": "qa", "model": "new-qa",
+                                  "effort": "medium", "confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["evidence"]["target"], "config/model_profiles.json")
+        self.assertEqual(self.table()["profiles"]["qa"],
+                         {"model": "new-qa", "effort": "medium"})
+
+    def test_a_preview_writes_nothing(self):
+        before = self.tree()
+        status, out = self.preview("model_update",
+                                   {"role": "qa", "model": "new-qa",
+                                    "effort": "medium"})
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(before, self.tree(), "preview 写了工作台目录")
+
+    def test_a_missing_confirm_changes_no_byte(self):
+        before = self.profiles.read_bytes()
+        status, out = self.apply("model_update",
+                                 {"role": "qa", "model": "new-qa",
+                                  "effort": "medium"})
+        self.assertEqual(status, 400, out)
+        self.assertEqual(out["code"], "confirm_required")
+        self.assertEqual(before, self.profiles.read_bytes())
+
+    def test_the_diff_names_the_changed_field(self):
+        _status, out = self.preview("model_update",
+                                    {"role": "qa", "model": "new-qa",
+                                     "effort": "medium"})
+        paths = {row["path"] for row in out["evidence"]["rows"]}
+        self.assertIn("profiles.qa.model", paths)
+
+
+class ProjectOverride(_Base):
+    """判据 2: the override is what the dispatcher resolves, per project."""
+
+    def _pick(self, *flags: str) -> tuple[int, str, str]:
+        from iss162_support import cmd
+
+        return cmd(*flags)
+
+    def test_the_override_reaches_the_dispatcher(self):
+        status, out = self.apply("model_update",
+                                 {"role": "qa", "project": "alpha",
+                                  "model": "alpha-qa", "effort": "low",
+                                  "confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.table()["projects"]["alpha"]["profiles"]["qa"],
+                         {"model": "alpha-qa", "effort": "low"})
+
+        # The command a PM runs. ``--project alpha`` answers the override; with
+        # no project the global row answers; ``beta`` inherits that same row.
+        from iss162_support import isolated_table
+
+        with isolated_table(self.table()):
+            rc, raw, _err = self._pick("--profile", "qa", "--project", "alpha",
+                                       "--json")
+            self.assertEqual(rc, 0, raw)
+            got = json.loads(raw)
+            self.assertEqual((got["model"], got["source"]), ("alpha-qa", "project"))
+            rc, raw, _err = self._pick("--profile", "qa", "--project", "beta",
+                                       "--json")
+            self.assertEqual(rc, 0, raw)
+            got = json.loads(raw)
+            self.assertEqual((got["model"], got["source"]), ("global-qa", "role"))
+            rc, raw, _err = self._pick("--profile", "qa", "--json")
+            self.assertEqual((json.loads(raw)["model"], json.loads(raw)["source"]),
+                             ("global-qa", "config"))
+
+    def test_a_first_project_write_promotes_the_schema(self):
+        self.profiles.write_text(json.dumps({**support.TABLE, "schema_version": 1}),
+                                 encoding="utf-8")
+        self.apply("model_update",
+                   {"role": "qa", "project": "alpha", "model": "alpha-qa",
+                    "effort": "low", "confirm": True})
+        self.assertEqual(self.table()["schema_version"], 2,
+                         "写了 projects 层却仍自称 schema 1")
+
+    def test_clearing_the_override_returns_to_the_global_row(self):
+        self.apply("model_update",
+                   {"role": "qa", "project": "alpha", "model": "alpha-qa",
+                    "effort": "low", "confirm": True})
+        status, out = self.apply("model_project_clear",
+                                 {"project": "alpha", "role": "qa",
+                                  "confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["ok"], out)
+        # The project stays declared (an undeclared key makes ``--project alpha``
+        # raise), but it carries no profile any more.
+        self.assertEqual(self.table()["projects"]["alpha"], {})
+        self.assertEqual(out["evidence"]["restart"], "next_dispatch")
+
+    def test_clearing_a_cell_that_is_not_overridden_is_refused(self):
+        before = self.profiles.read_bytes()
+        status, out = self.apply("model_project_clear",
+                                 {"project": "beta", "role": "qa",
+                                  "confirm": True})
+        self.assertEqual(status, 400, out)
+        self.assertEqual(out["code"], "not_overridden")
+        self.assertEqual(before, self.profiles.read_bytes())
+
+    def test_a_missing_table_is_created_not_refused(self):
+        self.profiles.unlink()
+        status, out = self.apply("model_update",
+                                 {"role": "qa", "model": "new-qa",
+                                  "effort": "high", "confirm": True})
+        self.assertEqual(status, 200, out)
+        written = self.table()
+        self.assertEqual(written["profiles"]["qa"]["model"], "new-qa")
+        self.assertTrue(written["rotation"], "新表必须带非空 rotation，否则整表判坏")
+
+
+class WorkerIsNotAProfile(_Base):
+    """The ruling #162 keeps: workers run the rotation, and it is not per project."""
+
+    def test_a_worker_profile_is_refused_with_the_reason(self):
+        for body in ({"role": "worker", "model": "m", "effort": "high"},
+                     {"role": "worker", "project": "alpha", "model": "m",
+                      "effort": "high"}):
+            status, out = self.apply("model_update", {**body, "confirm": True})
+            self.assertEqual(status, 400, out)
+            self.assertEqual(out["code"], "worker_not_a_profile")
+            self.assertIn("rotation", " ".join(out["errors"]))
+        self.assertEqual(self.table(), support.TABLE, "被拒绝的写入改了文件")
+
+    def test_the_rotation_is_shown_read_only(self):
+        data = page_mod.view(view.inspect(self.root))["model_matrix"]
+        self.assertEqual([r["model"] for r in data["rotation"]],
+                         ["cb-deepseek-v4.1-flash"])
+        page = page_mod.render(page_mod.view(view.inspect(self.root)))
+        self.assertIn("轮换不分项目", page.replace("&lt;", "<"))
+
+
+class InheritanceIsALayer(_Base):
+    """判据: 「继承全局」 must not be a copied value."""
+
+    def test_an_inherited_cell_and_an_override_read_differently(self):
+        self.apply("model_update",
+                   {"role": "qa", "project": "alpha", "model": "global-qa",
+                    "effort": "high", "confirm": True})
+        data = models.matrix(self.root, self.doc(), ["alpha", "beta"])
+        cells = {(row["project"], row["role"]): row for row in data["project_rows"]}
+        self.assertEqual(cells[("alpha", "qa")]["layer"], "override")
+        self.assertEqual(cells[("beta", "qa")]["layer"], "global")
+        # Same model, different layer: the page must say so.
+        self.assertEqual(cells[("alpha", "qa")]["model"],
+                         cells[("beta", "qa")]["model"])
+        page = section.render(data)
+        self.assertIn("（继承全局）", page)
+        self.assertIn("项目覆盖", page)
+
+    def test_an_undeclared_role_reads_as_builtin(self):
+        data = models.matrix(self.root, self.doc(), ["alpha"])
+        cells = {(row["project"], row["role"]): row for row in data["project_rows"]}
+        self.assertEqual(cells[("alpha", "steward")]["layer"], "builtin")
+        self.assertTrue(cells[("alpha", "steward")]["model"])
+
+    def test_a_project_only_in_the_table_is_still_shown(self):
+        self.profiles.write_text(json.dumps({
+            **support.TABLE,
+            "projects": {"gamma": {"profiles": {"qa": {"model": "g",
+                                                       "effort": "low"}}}}},
+        ), encoding="utf-8")
+        data = models.matrix(self.root, self.doc(), ["alpha"])
+        self.assertIn("gamma", data["project_names"])
+
+
+class CatalogChoices(unittest.TestCase):
+    """判据 3: the dropdowns are the dispatcher's own catalog."""
+
+    def setUp(self):
+        self.root, self._tmp = support.root_with_table()
+        self.addCleanup(self._tmp.cleanup)
+
+    def page_data(self) -> dict:
+        return page_mod.view(view.inspect(self.root))
+
+    def test_the_choices_are_the_catalog(self):
+        from super_agent import dispatch_cli
+
+        catalog = dispatch_cli.load_catalog()
+        got = section.choices(catalog)
+        self.assertEqual(got["model"], list(catalog.aliases))
+        expected = []
+        for alias in catalog.aliases:
+            for effort in catalog.efforts_of(alias):
+                if effort not in expected:
+                    expected.append(effort)
+        self.assertEqual(got["effort"], expected)
+
+    def test_an_unreadable_catalog_answers_empty_not_a_guess(self):
+        self.assertEqual(section.choices(object()), {})
+
+    def test_the_page_renders_a_select_for_the_model_field(self):
+        page = page_mod.render(self.page_data())
+        section = page.split('name="model"', 1)[0].rsplit("<section", 1)[-1]
+        self.assertIn('<select id="model_update-M3-model"', section,
+                      "model 字段仍是文本框")
+        self.assertNotIn("<select", page.split('name="trash_root"', 1)[0]
+                         .rsplit("<section", 1)[-1])
+
+    def test_an_unreadable_catalog_degrades_to_text_with_a_reason(self):
+        """The whole page path, with the catalog read failing for real.
+
+        Patching ``load_catalog`` rather than editing the view dict: ``choosable``
+        and the section's sentence are both derived at view time, so a case that
+        edited only one of them would prove the renderer works on a state the
+        page cannot actually be in.
+        """
+        from unittest import mock
+
+        from super_agent import dispatch_cli
+
+        with mock.patch.object(dispatch_cli, "load_catalog",
+                               side_effect=OSError("config.toml 不在")):
+            data = page_mod.view(view.inspect(self.root))
+        page = page_mod.render(data)
+        self.assertIn("config.toml 不在", page)
+        prefix = page.split('name="model"', 1)[0].rsplit("<section", 1)[-1]
+        self.assertNotIn('<select id="model_update-M3-model"', prefix,
+                         "清单读不出时 model 仍渲染成下拉（等于空列表）")
+
+
+class RestartClass(_Base):
+    """判据 4: every model row says when the change takes effect."""
+
+    def test_both_operations_declare_next_dispatch(self):
+        for operation in ("model_update", "model_project_clear"):
+            _status, out = self.preview(operation, {"role": "qa", "project": "beta"})
+            self.assertEqual(out["evidence"]["restart"], "next_dispatch", operation)
+
+    def test_the_badge_is_printed_beside_the_field(self):
+        page = page_mod.render(page_mod.view(view.inspect(self.root)))
+        for chunk in page.split("<input ")[1:] + page.split("<select ")[1:]:
+            ident = chunk.split('id="', 1)[1].split('"', 1)[0]
+            label = page.split(f'for="{ident}"', 1)[1].split("</label>", 1)[0]
+            # The three classes print 「立即生效」/「需重启引擎」/「下次派单起生效」;
+            # any of the three satisfies 裁定 B, which asks for a class, not a word.
+            self.assertTrue(any(word in label for word in ("生效", "重启")),
+                            f"{ident} 的标签没有生效标记")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,6 +23,10 @@ BODIES = {
     "role_update": {"role": "worker", "aliases": ["wk2"]},
     "display_tz_update": {"display_tz": "UTC"},
     "model_update": {"role": "qa", "model": "m", "effort": "high"},
+    # #180: the two model operations now have a project dimension. The clear one
+    # names a project that has no override — a refused plan still carries its
+    # restart class, which is all this table is asked for.
+    "model_project_clear": {"project": "demo", "role": "qa"},
     "trash_root_update": {"trash_root": "recycle"},
     "config_import": {"files": {"config/agent.json": {"paths": {"state_dir": "data"}}}},
     "ledger_import": {"repo": "owner/demo", "text": ""},

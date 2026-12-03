@@ -33,7 +33,7 @@ ITEMS = (
     ("auth 目录与角色权限", ("role_update",)),
     ("项目配置", ("project_add", "project_update", "project_remove")),
     ("模型权限", ("model_update",)),
-    ("项目×角色模型", ("model_update",)),
+    ("项目×角色模型", ("model_update", "model_project_clear")),
     ("垃圾箱地址", ("trash_root_update",)),
     ("迁移检查单（导出/导入的可用性）", ("config_import", "config_export",
                                         "rules_import")),
@@ -49,7 +49,11 @@ READ_ONLY = {
 #: Known limits, each with where it is tracked. A table that only says "covered"
 #: hides the one thing an operator will hit; these are the rows QA can check.
 LIMITS = (
-    ("项目×角色模型", "模型表按角色全局分配，无项目维度（裁定 C）；项目级见 #162"),
+    # #180: the project layer exists now (#162 landed), so this row's old limit
+    # 「模型表按角色全局分配，无项目维度」 stopped being true. What is still a
+    # limit is the part the ruling keeps: workers run the rotation, and the
+    # rotation is not project-scoped.
+    ("项目×角色模型", "每个项目可覆盖任意角色；worker 走轮换，轮换不分项目（只读）"),
     ("auth 目录与角色权限", "auth/ 只显示清点，不回显内容；权限矩阵只读"),
 )
 

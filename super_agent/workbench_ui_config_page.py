@@ -34,6 +34,7 @@ from pathlib import Path
 
 from . import workbench_ui_config_forms as forms
 from . import workbench_ui_config_layers as layer_section
+from . import workbench_ui_config_models as model_section
 from . import workbench_ui_credentials as credential_view
 from .workbench_ui_page import kv, page, table, warnings
 from .workbench_ui_write import CSRF_HEADER
@@ -50,8 +51,13 @@ OPERATION_LABELS = {
     "role_update": ("改角色前缀／别名", "R1",
                     {"role": "角色名", "aliases": "别名（逗号分隔）"}),
     "display_tz_update": ("改显示时区", "T1", {"display_tz": "时区名"}),
+    # #180: 全局角色模型与项目×角色覆盖是同一张表的两个落点，所以是两个操作：
+    # 给 project 就写到该项目，不给就写全局；清覆盖是第三种意图，单独一条。
     "model_update": ("改角色模型", "M3",
-                     {"role": "角色名", "model": "模型", "effort": "effort"}),
+                     {"role": "角色名", "project": "项目短名（留空＝全局）",
+                      "model": "模型", "effort": "effort"}),
+    "model_project_clear": ("清除项目覆盖（回到继承全局）", "M5",
+                            {"project": "项目短名", "role": "角色名"}),
     "trash_root_update": ("改回收站地址", "P3", {"trash_root": "绝对路径"}),
     # #179's two root writes are in this table rather than beside it: both are
     # 「set one declared path」, which is the subject this table is a list of.
@@ -88,6 +94,7 @@ def view(insp: dict) -> dict:
     from . import workbench_ui_config
 
     doc, problem = workbench_ui_config.document(cfg)
+    matrix = model_section.view(doc, root)
     return {
         "ok": True,
         "warnings": list(insp.get("warnings") or []),
@@ -97,6 +104,9 @@ def view(insp: dict) -> dict:
         "paths": cv.paths(doc, root),
         "trash": cv.trash(doc, root),
         "models": cv.models(doc, root=root),
+        # #180: the three-layer view. One section, one computation
+        # (``workbench_config_models.matrix``); this page only escapes it.
+        "model_matrix": matrix,
         "thresholds": cv.thresholds(doc),
         "charters": cv.charters(doc),
         "auth": cv.auth(root),
@@ -113,7 +123,34 @@ def view(insp: dict) -> dict:
         # what an apply actually reports.
         "restart": restart_classes(doc),
         "csrf": CSRF_HEADER,
+        # Only the two families with a closed value set get a dropdown; every
+        # other field is a free string (a path, a zone, an alias list). The
+        # catalog is read **once** (in ``model_section.view``) and shared, so the
+        # dropdown and the section's own 「清单读不出」 sentence cannot disagree.
+        "choosable": choosable_fields(matrix.get("choices") or {}),
     }
+
+
+#: Fields whose value must come from a closed set, and which set. Keyed by field
+#: name rather than by operation: ``role`` is the same list in both M operations.
+CHOOSABLE_FIELDS = {"model": "model", "effort": "effort", "role": "role"}
+
+
+def choosable_fields(choices: dict) -> dict:
+    """``field -> options`` for the form inputs that must be selections (判据 3).
+
+    ``choices`` is the catalog's own answer
+    (:func:`super_agent.workbench_ui_config_models.choices`); an empty one leaves
+    every field a text input, because a dropdown built from nothing offers no
+    model and reads as "you have none".
+    """
+    from . import role_config
+
+    out = {"role": [r for r in role_config.BUILTIN_ROLES if r != "worker"]}
+    for field_name, source in CHOOSABLE_FIELDS.items():
+        if source in choices:
+            out[field_name] = list(choices[source])
+    return out
 
 
 def restart_classes(doc: dict) -> dict:
@@ -152,6 +189,7 @@ def render(data: dict) -> str:
                 '写前自动备份，失败按字节回滚。GET 仍然零写入。</p>')
     body.append(_ports(data["ports"]))
     body.append(_paths(data["paths"], data["trash"]))
+    body.append(model_section.render(data["model_matrix"] or {}))
     body.append(_models(data["models"]))
     body.append(_thresholds(data["thresholds"]))
     body.append(layer_section.render(data))

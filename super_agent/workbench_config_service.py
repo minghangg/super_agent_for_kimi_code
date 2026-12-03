@@ -29,6 +29,7 @@ from . import workbench_config_charter as charters_ops
 from . import workbench_config_credential as credential_op
 from . import workbench_config_diff as diff
 from . import workbench_config_imports as imports_ops
+from . import workbench_config_models as models
 from . import workbench_config_multiwrite as multiwrite
 from . import workbench_config_ops as ops
 from . import workbench_config_password as password_op
@@ -51,7 +52,10 @@ OPERATIONS = {
     "project_update": projects.project_update,
     "role_update": ops.role_update,
     "display_tz_update": ops.display_tz_update,
-    "model_update": ops.model_update,
+    # #180: the model table gained a project layer, so its two operations live
+    # beside the reader that shows all three layers.
+    "model_update": models.model_update,
+    "model_project_clear": models.model_project_clear,
     "trash_root_update": ops.trash_root_update,
     "config_import": imports_ops.config_import,
     "ledger_import": imports_ops.ledger_import,

@@ -120,7 +120,7 @@ def check_project(table: dict, project: str) -> None:
 
 
 def pick(table: dict, role: str, project: str = "", *,
-         lenient: bool = False) -> tuple[dict, str]:
+         lenient: bool = False, quiet: bool = False) -> tuple[dict, str]:
     """``(profile, source)`` for a role, optionally for one project.
 
     Order: ``projects.<project>.profiles.<role>`` -> ``profiles.<role>`` ->
@@ -133,6 +133,12 @@ def pick(table: dict, role: str, project: str = "", *,
     key is not a typo, so it degrades to the global profile instead of raising.
     An explicit key must be declared -- "the project name is wrong" and "this
     project has no model of its own" are different events.
+
+    ``quiet`` suppresses the fallback WARN. The caller that needs it is the
+    page's matrix (#180): it renders every (project, role) cell, so the ordinary
+    case -- a role nobody declared -- would print one WARN per cell. A caller
+    that asks for silence owes the reader the same fact on the page, which is
+    what the matrix's 「内置默认」 column is.
     """
     table = table if isinstance(table, dict) else {}
     key = str(project or "").strip()
@@ -146,6 +152,8 @@ def pick(table: dict, role: str, project: str = "", *,
     entry = (table.get("profiles") or {}).get(role)
     if entry_ok(entry):
         return dict(entry), "role" if key else "config"
+    if quiet:
+        return dict(FALLBACK_PROFILE), "fallback"
     if key:
         warn(f"角色 `{role}` 在项目 `{key}` 与全局都缺画像（或字段不全），回退内置默认")
     elif role:
