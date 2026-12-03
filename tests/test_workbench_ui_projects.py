@@ -22,7 +22,6 @@ Run: ``python -m pytest tests/test_workbench_ui_projects.py -q``
 from __future__ import annotations
 
 import json
-import os
 import threading
 import unittest
 import urllib.error
@@ -30,11 +29,14 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from page_support import assert_m3_guards, assert_page_invariants
+from page_support import (
+    assert_m3_guards,
+    assert_page_invariants,
+    bind_workbench_env,
+)
 
 from super_agent import (
     agent_config,
-    workbench_root,
     workbench_ui_projects,
     workbench_ui_projects_page,
     workbench_ui_serve,
@@ -111,20 +113,8 @@ class _Workbench(unittest.TestCase):
         (self.root / "allowlist.json").write_text(
             json.dumps(ALLOWLIST), encoding="utf-8")
         self.write_ledger(LEDGER)
-        self._saved = {key: os.environ.get(key) for key in (
-            workbench_root.WORKBENCH_ENV, agent_config.ENV_FILE)}
-        for key in self._saved:
-            os.environ.pop(key, None)
-        agent_config._reset_cache()
-
-    def tearDown(self):
-        for key, value in self._saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-        agent_config._reset_cache()
-        self._tmp.cleanup()
+        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(bind_workbench_env())
 
     # ------------------------------------------------------------------ helpers
     def write_ledger(self, payload, name: str = "index.json") -> None:

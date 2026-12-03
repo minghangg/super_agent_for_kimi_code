@@ -11,6 +11,7 @@ be a bet that the thing is already done, and its cost multiplies by case count.
 """
 from __future__ import annotations
 
+import os
 import socket
 import threading
 import time
@@ -109,6 +110,44 @@ def tree(root) -> dict:
         stat = path.stat()
         out[path.relative_to(root).as_posix()] = (stat.st_mtime_ns, stat.st_size)
     return out
+
+
+def bind_workbench_env():
+    """Point the product at a scratch workbench, and hand back the undo.
+
+    Four files used to spell this out line for line (#189 QA P1-2): a case builds
+    a temporary tree, sets ``WORKBENCH_ENV``/``ENV_FILE`` to it, and must clear
+    the module cache before and after — ``agent_config`` caches its answer, so a
+    stale cache reads the previous tree and the case fails for a reason that has
+    nothing to do with the code under test. One copy means the next file cannot
+    forget the reset.
+
+    **Call it before building the tree is read**; ``restore()`` goes in
+    ``addCleanup`` so a failing case does not leave the environment pointing at a
+    directory that is about to be deleted.
+
+    Returns the restore callable. Usage::
+
+        restore = bind_workbench_env()
+        self.addCleanup(restore)
+    """
+    from super_agent import agent_config, workbench_root
+
+    keys = (workbench_root.WORKBENCH_ENV, agent_config.ENV_FILE)
+    saved = {key: os.environ.get(key) for key in keys}
+    for key in keys:
+        os.environ.pop(key, None)
+    agent_config._reset_cache()
+
+    def restore() -> None:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        agent_config._reset_cache()
+
+    return restore
 
 
 def third_party_imports(path, tempting) -> list[str]:
@@ -266,7 +305,8 @@ def form_value(page: str, name: str) -> str:
     return page[start:page.index('"', start)]
 
 
-__all__ = ["TEMPTING", "assert_m3_guards", "assert_page_invariants", "block",
+__all__ = ["TEMPTING", "assert_m3_guards", "assert_page_invariants",
+           "bind_workbench_env", "block",
            "form_value", "free_port", "get", "get_quiet", "get_text", "hammer",
            "page_modules", "post_form", "third_party_imports", "token_url",
            "tree", "wait_file", "wait_until"]

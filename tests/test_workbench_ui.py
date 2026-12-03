@@ -34,13 +34,12 @@ from tempfile import TemporaryDirectory
 from page_support import (
     TEMPTING,
     assert_page_invariants,
+    bind_workbench_env,
     page_modules,
     third_party_imports,
 )
 
 from super_agent import (
-    agent_config,
-    workbench_root,
     workbench_ui_lists,
     workbench_ui_page,
     workbench_ui_serve,
@@ -89,20 +88,8 @@ class _Workbench(unittest.TestCase):
         # something to leak: the check is "the page never echoes it".
         (self.root / "auth" / "github.env").write_text(
             f"GITHUB_TOKEN={SECRET}\n", encoding="utf-8")
-        self._saved = {key: os.environ.get(key) for key in (
-            workbench_root.WORKBENCH_ENV, agent_config.ENV_FILE)}
-        for key in self._saved:
-            os.environ.pop(key, None)
-        agent_config._reset_cache()
-
-    def tearDown(self):
-        for key, value in self._saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-        agent_config._reset_cache()
-        self._tmp.cleanup()
+        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(bind_workbench_env())
 
     # ------------------------------------------------------------------ helpers
     def inspection(self) -> dict:

@@ -146,8 +146,6 @@ class TheClassVocabularyIsClosed(unittest.TestCase):
         self.assertIn("grid", used)
 
 
-
-
 class NoPageLocalCss(unittest.TestCase):
     """Criterion 1: the styling lives in the base, not in a page."""
 

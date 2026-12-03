@@ -26,7 +26,17 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from super_agent import agent_config, workbench_root
+from page_support import bind_workbench_env
+
+from super_agent import (
+    workbench_ui_project_extra as project_extra,
+)
+from super_agent import (
+    workbench_ui_projects_page as projects_page,
+)
+from super_agent import (
+    workbench_ui_question_page as question_page,
+)
 
 #: The document every deployment has. ``state_dir`` and the credential pointer are
 #: what the configuration page reads; nothing here is a value that would be wrong
@@ -151,30 +161,39 @@ def _populate(root: Path) -> None:
     _json(root / "atserve" / "questions" / f"{QUESTION['id']}.json", QUESTION)
 
 
+def detail_pages(insp: dict) -> dict[str, str]:
+    """The two **detail** pages, rendered — one per pattern route.
+
+    ``registry.ENTRIES`` holds exact routes only, so the two pages that live under
+    a pattern (``/projects/<项目短名>``, ``/questions/<问卷 id>``) are not rows and
+    a matrix built from the table alone skips them. QA 7394862082 built the
+    counter-example: an undefined token in ``render_project``'s title reached the
+    rendered page while every case stayed green.
+
+    The registry hands those two rows to the *list* renderers, so the detail
+    renderers are named here. It lives in the fixture module rather than in the
+    case file because it is a rendering helper, not an assertion — and the case
+    file is at the 300-logic-line target.
+    """
+    return {
+        "project-detail": projects_page.render_project(
+            project_extra.page_view(insp, "demo"), "demo"),
+        "question-detail": question_page.render_one(
+            question_page.one_view(insp, QUESTION["id"])),
+    }
+
+
 def use(root: Path):
     """Point the product at ``root`` and restore the environment afterwards.
 
-    ``agent_config`` caches its answer, so a case that changed the environment
-    without resetting the cache would read the previous tree. The restore is the
-    same three lines every workbench case writes, kept here so the matrix file
-    holds assertions rather than environment plumbing.
+    A one-line delegation to :func:`page_support.bind_workbench_env`: the reset
+    sequence (save, clear, ``_reset_cache``, restore, reset again) is the same in
+    every scratch-workbench case, and this file is not the place to keep a fourth
+    copy of it (#189 QA P1-2). Kept as a name because the walkthrough reads
+    「点产品到 root」 rather than the mechanism.
     """
-    keys = (workbench_root.WORKBENCH_ENV, agent_config.ENV_FILE)
-    saved = {key: os.environ.get(key) for key in keys}
-    for key in keys:
-        os.environ.pop(key, None)
-    agent_config._reset_cache()
-
-    def restore() -> None:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-        agent_config._reset_cache()
-
-    return restore
+    return bind_workbench_env()
 
 
 __all__ = ["AGENT", "ALLOWLIST", "HEALTH", "LAYER_FILES", "LEDGER", "QUESTION",
-           "RUNTIME_DIRS", "build", "use"]
+           "RUNTIME_DIRS", "build", "detail_pages", "use"]

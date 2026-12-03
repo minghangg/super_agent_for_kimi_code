@@ -35,7 +35,7 @@ from __future__ import annotations
 import re
 import unittest
 
-from iss189_support import build, use
+from iss189_support import QUESTION, build, detail_pages, use
 from page_support import assert_page_invariants
 
 from super_agent import (
@@ -61,6 +61,10 @@ HREF = re.compile(r'href="([^"]+)"')
 #: both are pinned below by their placeholder form rather than by a literal name.
 PATTERN_ROUTES = frozenset(workbench_ui_paths.PATTERNS.values())
 
+#: Names of the two pages the registry answers through a pattern route.
+#: A constant so 渲染 and 期望集合 cannot drift apart.
+DETAIL_PAGES = ("project-detail", "question-detail")
+
 
 def pages() -> dict[str, str]:
     """``name -> path`` for every registry row that is a page, in table order."""
@@ -71,8 +75,8 @@ def walkthrough() -> dict[str, dict[str, str]]:
     """``state -> name -> rendered page`` for the whole matrix, rendered once.
 
     Rendered once and shared by the cases below: each rendering inspects a fresh
-    scratch workbench, and thirteen pages × two states × one case per property
-    would build six trees to read the same thirteen strings six times.
+    scratch workbench, and sixteen pages × two states × one case per property
+    would build six trees to read the same strings six times.
     """
     rendered: dict[str, dict[str, str]] = {}
     for state, populated in STATES.items():
@@ -81,8 +85,9 @@ def walkthrough() -> dict[str, dict[str, str]]:
         try:
             insp = workbench_ui_view.inspect(root)
             assert insp.get("ok"), f"{state} 工作台 inspect 失败：{insp.get('errors')}"
-            rendered[state] = {name: registry.render_page(name, insp)
-                               for name in pages()}
+            found = {name: registry.render_page(name, insp) for name in pages()}
+            found.update(detail_pages(insp))
+            rendered[state] = found
         finally:
             restore()
             tmp.cleanup()
@@ -98,7 +103,7 @@ class TheMatrixRenders(unittest.TestCase):
 
     def test_every_page_renders_in_every_state(self):
         """A page that needs data to render is a page that fails on a new machine."""
-        expected = set(pages())
+        expected = set(pages()) | set(DETAIL_PAGES)
         for state, rendered in self.pages.items():
             self.assertEqual(set(rendered), expected, state)
 
@@ -127,8 +132,13 @@ class TheMatrixRenders(unittest.TestCase):
         #: backup listing is empty in both states (a package is a directory with a
         #: manifest, which this walkthrough does not fabricate) and the search page
         #: has no query in either.
+        #:
+        #: The two detail pages are deliberately **not** here: they render a
+        #: refusal box when ``index.json`` is absent and a real table when it is
+        #: present, so their two states differ — that difference is the evidence
+        #: this case exists to check.
         independent = {"backups", "search"}
-        same = {name for name in pages()
+        same = {name for name in set(pages()) | set(DETAIL_PAGES)
                 if self.pages["empty"][name] == self.pages["populated"][name]}
         self.assertEqual(same, independent,
                          "这些页面在两种状态下完全相同，说明填数据的夹具没生效")
@@ -225,6 +235,57 @@ class TheStylesheetTravelsWithThePage(unittest.TestCase):
                 self.assertIn(workbench_ui_tokens.LAYERS.strip(), page,
                               f"[{state}] {name} 没有五层声明")
                 self.assertIn("color-scheme: light dark", page, f"[{state}] {name}")
+
+
+class TheDetailPagesAreInTheMatrix(unittest.TestCase):
+    """P0 regression (QA 7394862082): the pattern-route pages used to be excluded.
+
+    ``ENTRIES`` holds exact routes, so a matrix built from it walked the two list
+    pages and never the two **detail** pages — the pages W3 and W7 exist for. The
+    failure mode is the one this file is about: a green suite over a smaller set
+    than it claims. These cases pin the set itself, so a later refactor cannot
+    quietly shrink the walkthrough back to thirteen.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pages = walkthrough()
+
+    def test_both_pattern_routes_have_a_detail_page_in_the_matrix(self):
+        for name in DETAIL_PAGES:
+            for state in STATES:
+                self.assertIn(name, self.pages[state], f"[{state}] 少了 {name}")
+
+    def test_the_matrix_is_larger_than_the_exact_route_list(self):
+        """The count is the claim: 「全站」 must mean more than ``ENTRIES``."""
+        exact = set(pages())
+        for state in STATES:
+            self.assertGreaterEqual(len(self.pages[state]), len(exact) + 2, state)
+
+    def test_a_detail_page_carries_its_own_rows_not_the_list_page(self):
+        """Rendering the detail renderer, not re-rendering the list page.
+
+        ``/projects`` points its ``render`` column at ``render_projects``. A
+        matrix that called ``registry.render_page("projects")`` twice would satisfy
+        「a page exists for that name」 while never reading the detail page at all —
+        exactly the hole QA found.
+        """
+        detail = self.pages["populated"]["project-detail"]
+        listing = self.pages["populated"]["projects"]
+        self.assertNotEqual(detail, listing)
+        self.assertIn("项目 demo", detail)
+        self.assertNotIn("项目 demo", listing)
+
+    def test_the_detail_pages_use_the_same_shape_rule_the_handler_does(self):
+        """The names this file hard-codes must still be routes the handler serves.
+
+        ``detail_pages`` spells ``demo`` and a question id because the registry
+        carries no row for them. Pinned here so renaming the pattern route leaves a
+        red case instead of a matrix that renders a name nobody can reach.
+        """
+        self.assertIsNotNone(workbench_ui_paths.project_name("/projects/demo"))
+        self.assertIsNotNone(
+            workbench_ui_paths.question_id(f"/questions/{QUESTION['id']}"))
 
 
 class TheRuleLayerOperationsHaveAPage(unittest.TestCase):
