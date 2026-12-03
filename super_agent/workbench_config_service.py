@@ -23,10 +23,10 @@ rollback that puts the file back exactly (判据 3, 4).
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from . import workbench_config_charter as charters_ops
+from . import workbench_config_credential as credential_op
 from . import workbench_config_diff as diff
 from . import workbench_config_imports as imports_ops
 from . import workbench_config_multiwrite as multiwrite
@@ -34,6 +34,7 @@ from . import workbench_config_ops as ops
 from . import workbench_config_password as password_op
 from . import workbench_config_plan as plan_base
 from . import workbench_config_projects as projects
+from . import workbench_config_response as response
 from . import workbench_config_write as writer
 from .workbench_result import result
 
@@ -74,6 +75,11 @@ READ_ONLY_OPERATIONS = ("ledger_export", "config_export", "charter_layers_view")
 #: preview/confirm/rollback transaction.
 GUARDED_OPERATIONS = {
     "password_set": password_op.password_set,
+    # #182: a project credential is a value, so it takes the same off-page route
+    # as the password. The page lists no field for it; the route, the CSRF gate
+    # and the snapshot transaction are the same ones every write uses.
+    "project_credential_set": credential_op.project_credential_set,
+    "project_credential_clear": credential_op.project_credential_clear,
 }
 
 #: Every operation a planner can build a plan for, listed or guarded |
@@ -112,6 +118,12 @@ def plan(root, doc: dict, operation: str, body: dict) -> dict:
                       evidence={"target": made.get("target"),
                                 "restart": made.get("restart")},
                       errors=list(made.get("errors") or []))
+    if _is_credential_plan(made):
+        # A credential is not a JSON document, so there is no per-field diff to
+        # render: reading ``auth/projects/x.env`` as JSON fails outright. Its "what
+        # changes" is the masked tail the planner computed (#182 判据 2) plus the
+        # project it belongs to — never a before/after of the value.
+        return credential_op.plan_body(root, made)
     if made.get("rules_files") and not made.get("extra_files"):
         # A **rule-only** plan writes a directory, not one document: there is no
         # before/after document to diff, so its "what changes" is the file list
@@ -156,23 +168,9 @@ def preview(root, doc: dict, operation: str, body: dict) -> dict:
     made["operation"] = "config_preview"
     if made.get("ok"):
         made = _redact_preview(made)
+    if _is_credential_plan(made):
+        made = _strip_credential_bytes(made)
     return made
-
-
-def _redact_preview(made: dict) -> dict:
-    """Hide a masked field's value in the **response**, keeping it in the plan.
-
-    ``apply`` writes the document this plan carries, so the value must stay in
-    it; what must not leave the process is the response body a browser or a
-    screenshot sees. A copy of ``evidence`` is made rather than edited in place
-    so the object the caller already holds keeps its own answer.
-    """
-    evidence = dict(made.get("evidence") or {})
-    if "document" in evidence:
-        evidence["document"] = _mask(evidence["document"])
-    if evidence.get("rows"):
-        evidence["rows"] = _mask_rows(evidence["rows"])
-    return {**made, "evidence": evidence}
 
 
 def apply(root, doc: dict, operation: str, body: dict) -> dict:
@@ -191,6 +189,10 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
                          evidence=made.get("evidence") or {}, errors=made["errors"])
         return refusal
     body_plan = made["evidence"]
+    if _is_credential_plan(made):
+        return credential_op.apply_plan(root, body_plan,
+                                        restart=body_plan["restart"],
+                                        warnings=list(made.get("warnings") or []))
     if body_plan.get("rules_files") and not body_plan.get("extra_files"):
         # A layer is a directory, so the transaction is the multiwriter's: per-file
         # rollback would leave half a layer new.
@@ -292,70 +294,17 @@ def _label(operation: str) -> str:
                    for ch in str(operation))[:40] or "config"
 
 
-#: Fields whose value must never appear in a **response** (#176). A hash is not
-#: the password, but a preview body that printed it would hand anyone who sees a
-#: screenshot a value to attack offline. ``apply`` writes ``document``, which is
-#: why the mask is applied by :func:`preview` to the response only and never in
-#: :func:`_public`: masking the document there would write the mask.
-MASKED_PATHS = ("workbench_ui.password_hash",)
+#: The response shaping moved to :mod:`super_agent.workbench_config_response`
+#: (#182): masking and flattening are one subject — "what a browser may see" — and
+#: they were the largest of the three subjects this module had grown.
+MASK = response.MASK
+MASKED_PATHS = response.MASKED_PATHS
 
-#: What a masked value reads as.
-MASK = "（已脱敏：只写哈希，不回显）"
-
-
-def _mask(value):
-    """``value`` with every masked dotted path replaced. A copy, never in place."""
-    if not isinstance(value, dict):
-        return value
-    out = json.loads(json.dumps(value))
-    for dotted in MASKED_PATHS:
-        section, _, leaf = dotted.partition(".")
-        node = out.get(section)
-        if isinstance(node, dict) and leaf in node:
-            node[leaf] = MASK
-    return out
-
-
-def _public(made: dict) -> dict:
-    """The plan as one response body: the plan's fields plus the planner's own.
-
-    The planner's evidence (``appended``, ``conflicts``, ``in_flight`` …) is
-    **flattened beside** the plan's fields, never nested under a second
-    ``evidence`` key: an apply reads the same object a preview printed, and a
-    reader of the JSON should not have to know which half a fact came from.
-    """
-    body = {
-        "target": made["target"],
-        "path": made["path"],
-        "restart": made["restart"],
-        "rows": _mask_rows(made["rows"]),
-        "summary": made["summary"],
-        "revision_before": made["revision_before"],
-        "revision_after": made["revision_after"],
-        "document": made["document"],
-        "append": bool(made.get("append")),
-        "append_text": made.get("append_text") or "",
-        "warnings": list(made.get("warnings") or []),
-    }
-    for key, value in (made.get("evidence") or {}).items():
-        body.setdefault(key, value)
-    return body
-
-
-def _mask_rows(rows: list) -> list:
-    """The diff rows with a masked field's before/after replaced.
-
-    A row's ``after`` is the new hash and its ``before`` the old one; both are
-    replaced, because 「改过密码」 is the fact an operator needs and the values are
-    an offline attack surface.
-    """
-    out = []
-    for row in rows or []:
-        if isinstance(row, dict) and row.get("path") in MASKED_PATHS:
-            out.append({**row, "before": MASK, "after": MASK})
-        else:
-            out.append(row)
-    return out
+_public = response.public
+_mask_rows = response.mask_rows
+_redact_preview = response.redact_preview
+_strip_credential_bytes = response.strip_credential_bytes
+_is_credential_plan = response.is_credential_plan
 
 
 def export(root, doc: dict, operation: str, body: dict) -> dict:

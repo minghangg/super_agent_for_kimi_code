@@ -25,8 +25,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import agent_config, agent_config_view, allowlist
-from . import workbench_ui_restart
+from . import agent_config, agent_config_view, allowlist, workbench_ui_restart
 
 #: Files read to describe one deployment's projects. The overlay narrows the
 #: tracked table; it is not a second project list (:data:`allowlist.OVERLAY_FIELDS`).
@@ -227,6 +226,10 @@ def projects(root, doc: dict | None = None, cfg=None) -> dict:
             "at_mode": bool(entry.get("at_mode")),
             "issues": len(entry.get("issues") or []),
             "actions": list(entry.get("actions") or []),
+            # #182: the git **reference** a project declares. Carried through the
+            # reader (not re-read from the file) so the credential section and the
+            # project table cannot disagree about what was saved.
+            "credentials": dict(entry.get("credentials") or {}),
         })
     return {"ok": True, "problem": "", "path": rel, "rows": rows}
 

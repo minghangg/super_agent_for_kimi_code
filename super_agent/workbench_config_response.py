@@ -1,0 +1,134 @@
+"""Turning a plan into a response body, with this page's secrets masked (#151, #182).
+
+Why this module exists
+----------------------
+The configuration page has two audiences for one object: ``apply`` needs the plan
+as the transaction's input, and a browser needs the plan as a body. The only
+difference between them is what must not be printed, and that difference is a rule
+of its own — a rule this module holds in one place so a new write cannot pick the
+wrong exit.
+
+Three facts decide what is removed, and each came from a measured failure:
+
+* **the password hash** (#176) is masked in a preview, not in the plan: masking the
+  plan would write the mask.
+* **project credential bytes** (#182) reach ``apply`` and are stripped from the
+  preview only. The first version stripped them in the plan as well, and the apply
+  then wrote ``{}`` over the credential file.
+* **a plan's own fields and its evidence** are flattened into one body, because a
+  reader should not have to know which half a fact came from.
+
+Nothing here writes, reads a file, or knows an operation name.
+"""
+from __future__ import annotations
+
+import json
+
+#: Fields whose value must never appear in a **response** (#176). A hash is not
+#: the password, but a preview body that printed it would hand anyone who sees a
+#: screenshot a value to attack offline.
+MASKED_PATHS = ("workbench_ui.password_hash",)
+
+#: What a masked value reads as, and what a page prints instead of one.
+MASK = "（已脱敏：只写哈希，不回显）"
+
+#: Evidence keys that carry bytes to be written rather than facts about a plan.
+CREDENTIAL_BYTES_KEY = "credential_files"
+
+
+def is_credential_plan(made: dict) -> bool:
+    """Whether this plan writes a credential instead of a JSON document.
+
+    The planner's own fields live in ``made["evidence"]`` — ``plan()`` keeps the
+    two layers apart. The first version of #182 checked ``made`` itself, so the
+    branch never fired and a plan fell through to reading a ``.env`` file as JSON.
+    """
+    extra = made.get("evidence") or {}
+    return bool(extra.get(CREDENTIAL_BYTES_KEY) or extra.get("delete_path"))
+
+
+def public(made: dict) -> dict:
+    """The plan as one response body: its fields plus the planner's own.
+
+    The planner's evidence (``appended``, ``conflicts``, ``in_flight`` …) is
+    **flattened beside** the plan's fields, never nested under a second
+    ``evidence`` key: an apply reads the same object a preview printed.
+    """
+    body = {
+        "target": made["target"],
+        "path": made["path"],
+        "restart": made["restart"],
+        "rows": mask_rows(made["rows"]),
+        "summary": made["summary"],
+        "revision_before": made["revision_before"],
+        "revision_after": made["revision_after"],
+        "document": made["document"],
+        "append": bool(made.get("append")),
+        "append_text": made.get("append_text") or "",
+        "warnings": list(made.get("warnings") or []),
+    }
+    for key, value in (made.get("evidence") or {}).items():
+        body.setdefault(key, value)
+    return body
+
+
+def redact_preview(made: dict) -> dict:
+    """Hide a masked field's value in the **response**, keeping it in the plan.
+
+    ``apply`` writes the document this plan carries, so the value must stay in
+    it; what must not leave the process is the body a browser or a screenshot
+    sees. A copy of ``evidence`` is made rather than edited in place so the object
+    the caller already holds keeps its own answer.
+    """
+    evidence = dict(made.get("evidence") or {})
+    if "document" in evidence:
+        evidence["document"] = _mask(evidence["document"])
+    if evidence.get("rows"):
+        evidence["rows"] = mask_rows(evidence["rows"])
+    return {**made, "evidence": evidence}
+
+
+def strip_credential_bytes(made: dict) -> dict:
+    """The plan minus the bytes it will write (#182 判据 2).
+
+    ``credential_files`` carries ``GITHUB_TOKEN=<value>``: it has to reach
+    ``apply`` — that is what gets written — but a preview is a response a browser
+    renders. Removing it here, on the response copy only, keeps 「值永不进响应」
+    true without breaking the write.
+    """
+    evidence = dict(made.get("evidence") or {})
+    evidence.pop(CREDENTIAL_BYTES_KEY, None)
+    return {**made, "evidence": evidence}
+
+
+def mask_rows(rows: list) -> list:
+    """The diff rows with a masked field's before/after replaced.
+
+    A row's ``after`` is the new hash and its ``before`` the old one; both are
+    replaced, because 「改过密码」 is the fact an operator needs and the values are
+    an offline attack surface.
+    """
+    out = []
+    for row in rows or []:
+        if isinstance(row, dict) and row.get("path") in MASKED_PATHS:
+            out.append({**row, "before": MASK, "after": MASK})
+        else:
+            out.append(row)
+    return out
+
+
+def _mask(value):
+    """``value`` with every masked dotted path replaced. A copy, never in place."""
+    if not isinstance(value, dict):
+        return value
+    out = json.loads(json.dumps(value))
+    for dotted in MASKED_PATHS:
+        section, _, leaf = dotted.partition(".")
+        node = out.get(section)
+        if isinstance(node, dict) and leaf in node:
+            node[leaf] = MASK
+    return out
+
+
+__all__ = ["CREDENTIAL_BYTES_KEY", "MASK", "MASKED_PATHS", "is_credential_plan",
+           "mask_rows", "public", "redact_preview", "strip_credential_bytes"]

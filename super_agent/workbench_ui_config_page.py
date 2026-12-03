@@ -34,6 +34,7 @@ from pathlib import Path
 
 from . import workbench_ui_config_forms as forms
 from . import workbench_ui_config_layers as layer_section
+from . import workbench_ui_credentials as credential_view
 from .workbench_ui_page import kv, page, table, warnings
 from .workbench_ui_write import CSRF_HEADER
 
@@ -99,6 +100,7 @@ def view(insp: dict) -> dict:
         "thresholds": cv.thresholds(doc),
         "charters": cv.charters(doc),
         "auth": cv.auth(root),
+        "project_credentials": credential_view.section(root),
         "permissions": cv.permissions(),
         "ledger": cv.ledger(root, doc, config_path=cfg),
         "operations": cv.operations(root),
@@ -155,6 +157,8 @@ def render(data: dict) -> str:
     body.append(layer_section.render(data))
     body.append(_charters(data["charters"]))
     body.append(_auth(data["auth"]))
+    body.append(credential_view.render(data.get("project_credentials") or {},
+                                       table=table, warnings=warnings))
     body.append(_permissions(data["permissions"]))
     body.append(_ledger(data["ledger"], data["operations"]))
     body.append(forms.render(data))

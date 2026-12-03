@@ -228,7 +228,7 @@ def _repo(project: str, projects: dict, *, allowlist=None) -> str:
                  f"{'/'.join(sorted(projects))}）")
 
 
-def _token(env_file: str | None = None) -> str:
+def _token(env_file: str | None = None, project: str | None = None) -> str:
     """The token, with this CLI's refusal type.
 
     The reader moved to :mod:`super_agent.issue_transport` (#166), but its
@@ -238,7 +238,7 @@ def _token(env_file: str | None = None) -> str:
     place that owns the mapping.
     """
     try:
-        return issue_transport.token(env_file)
+        return issue_transport.token(env_file, project=project)
     except issue_transport.TokenMissing as exc:
         raise Denied(str(exc)) from None
 
@@ -878,10 +878,14 @@ class _Ctx:
         self.allowlist = _allowlist_path(getattr(args, "allowlist", None))
         self.projects = _load_projects(getattr(args, "projects_file", None))
         env_file = getattr(args, "env_file", None)
-        self.call = {"env_file": env_file, "table": self.roles,
-                     "default_roles": DEFAULT_ROLES}
-        self.fetch = {"env_file": env_file, "table": self.roles,
-                      "default_roles": DEFAULT_ROLES}
+        # #182: the project name decides which credential this command uses, so it
+        # rides in the same dict every request is built from. Resolved to the
+        # canonical key here -- one spelling of "which project" for the whole run.
+        self.project = str(getattr(args, "project", None) or "").strip().lower()
+        self.call = {"env_file": env_file, "project": self.project,
+                     "table": self.roles, "default_roles": DEFAULT_ROLES}
+        self.fetch = {"env_file": env_file, "project": self.project,
+                      "table": self.roles, "default_roles": DEFAULT_ROLES}
         for warning in self.roles.warnings():
             print(f"[警告] {warning}", file=sys.stderr)
 

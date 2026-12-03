@@ -35,37 +35,36 @@ malformed. Deleting the overlay restores single-file behaviour exactly.
 """
 from __future__ import annotations
 
-from . import allowlist_overlay as overlay_mod
-
 import copy
 import hashlib
 import json
 import os
-import time
 from pathlib import Path
 
-SCHEMA_VERSION = 1
-MODES = ("observe", "assist")
-CREATION_MODES = ("pm_created",)
-ACTIONS = frozenset({
-    "collect", "reconcile", "send", "comment", "bind", "assign", "fetch",
-    "archive", "reconcile_close", "close", "dispatch", "bus_inject",
-    "create_worker", "create_qa",
-})
-CREATION_ACTIONS = frozenset({"create_worker", "create_qa"})
-DEFAULT_ACTIONS = ("collect", "reconcile")
+from . import allowlist_overlay as overlay_mod
+from . import allowlist_validate as schema
 
-# Fields a local overlay may override. Everything else is inherited from the
-# tracked file: the overlay adds a deployment fact (the real repository name),
-# it is not a second place to define project policy.
-OVERLAY_FIELDS = ("repo", "issues", "actions", "mode", "roles", "at_mode")
+#: The schema and its constants now live in :mod:`super_agent.allowlist_validate`
+#: (#182): the body that checks an entry is pure, and keeping it here was why this
+#: file could not stop growing. Re-exported so every existing importer keeps
+#: working -- ``from allowlist import MODES`` is the spelling in the tests.
+SCHEMA_VERSION = schema.SCHEMA_VERSION
+MODES = schema.MODES
+CREATION_MODES = schema.CREATION_MODES
+ACTIONS = schema.ACTIONS
+CREATION_ACTIONS = schema.CREATION_ACTIONS
+DEFAULT_ACTIONS = schema.DEFAULT_ACTIONS
+OVERLAY_FIELDS = schema.OVERLAY_FIELDS
+AllowlistError = schema.AllowlistError
+validate = schema.validate
+
 OVERLAY_SUFFIX = ".local.json"
 
 
 def overlay_path(path: str | Path) -> Path:
     """``config/allowlist.json`` -> ``config/allowlist.local.json``."""
     tracked = Path(path)
-    stem = tracked.name[:-len(".json")] if tracked.name.endswith(".json") else tracked.name
+    stem = tracked.name.removesuffix(".json")
     return tracked.with_name(stem + OVERLAY_SUFFIX)
 
 
@@ -91,101 +90,6 @@ def merge_overlay(tracked: dict, overlay: dict) -> dict:
     if isinstance(defaults, dict) and "mode" in defaults:
         out.setdefault("defaults", {})["mode"] = defaults["mode"]
     return out
-
-
-class AllowlistError(ValueError):
-    pass
-
-
-def _require(cond: bool, message: str) -> None:
-    if not cond:
-        raise AllowlistError(message)
-
-
-def _string_list(value, key: str) -> list[str]:
-    _require(isinstance(value, list), f"{key} must be a list of strings")
-    out = []
-    for item in value:
-        _require(isinstance(item, str) and item.strip(),
-                 f"{key} must contain non-empty strings")
-        out.append(item.strip())
-    return out
-
-
-def validate(data) -> dict:
-    """Return a normalized copy of ``data`` or raise :class:`AllowlistError`."""
-    _require(isinstance(data, dict), "allowlist root must be a JSON object")
-    _require(data.get("schema_version") == SCHEMA_VERSION,
-             f"schema_version must be {SCHEMA_VERSION}")
-
-    defaults = data.get("defaults") or {}
-    _require(isinstance(defaults, dict), "defaults must be an object")
-    default_mode = defaults.get("mode", "observe")
-    _require(default_mode in MODES, f"defaults.mode must be one of {MODES}")
-    default_creation = defaults.get("creation_mode", "pm_created")
-    if default_creation not in CREATION_MODES:
-        raise AllowlistError(
-            f"defaults.creation_mode {default_creation!r} is forbidden: only "
-            "'pm_created' is accepted (session creation needs an explicit "
-            "approval that M0 does not grant)")
-
-    projects = data.get("projects")
-    _require(isinstance(projects, dict), "projects must be an object")
-    normalized = {"schema_version": SCHEMA_VERSION,
-                  "defaults": {"mode": default_mode,
-                               "creation_mode": default_creation},
-                  "projects": {}}
-
-    for name, raw in projects.items():
-        _require(isinstance(name, str) and name.strip(),
-                 "each project key must be a non-empty string")
-        _require(isinstance(raw, dict), f"project {name!r} must be an object")
-        repo = raw.get("repo")
-        _require(isinstance(repo, str) and repo.count("/") == 1
-                 and all(part.strip() for part in repo.split("/")),
-                 f"project {name!r}: repo must be 'owner/name'")
-        cwd = raw.get("cwd")
-        _require(isinstance(cwd, str) and cwd.strip(),
-                 f"project {name!r}: cwd must be a non-empty path string")
-        mode = raw.get("mode", default_mode)
-        _require(mode in MODES,
-                 f"project {name!r}: mode must be one of {MODES}")
-        creation = raw.get("creation_mode", default_creation)
-        if creation not in CREATION_MODES:
-            raise AllowlistError(
-                f"project {name!r}: creation_mode {creation!r} is forbidden: "
-                "only 'pm_created' is accepted")
-        issues = raw.get("issues", [])
-        _require(isinstance(issues, list),
-                 f"project {name!r}: issues must be a list of integers")
-        clean_issues = []
-        for issue in issues:
-            _require(isinstance(issue, int) and not isinstance(issue, bool)
-                     and issue >= 1,
-                     f"project {name!r}: issues must contain positive integers")
-            clean_issues.append(int(issue))
-        actions = raw.get("actions", list(DEFAULT_ACTIONS))
-        clean_actions = _string_list(actions, f"project {name!r}: actions")
-        for action in clean_actions:
-            _require(action in ACTIONS,
-                     f"project {name!r}: unknown action {action!r} "
-                     f"(known: {sorted(ACTIONS)})")
-        roles = raw.get("roles", ["worker", "qa"])
-        clean_roles = _string_list(roles, f"project {name!r}: roles")
-        at_mode = raw.get("at_mode", False)
-        _require(isinstance(at_mode, bool),
-                 f"project {name!r}: at_mode must be a boolean")
-        normalized["projects"][name.strip()] = {
-            "repo": repo.strip(),
-            "cwd": cwd.strip(),
-            "mode": mode,
-            "creation_mode": creation,
-            "issues": sorted(set(clean_issues)),
-            "actions": sorted(set(clean_actions)),
-            "roles": clean_roles,
-            "at_mode": raw.get("at_mode", False),
-        }
-    return normalized
 
 
 class ProjectAllowlist:

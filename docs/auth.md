@@ -4,11 +4,14 @@
 
 ## 三条硬规则
 
-1. **凭据值放环境变量。** 本目录只记录变量名、以及取值的来源位置。
+1. **凭据值只落在 `auth/` 或环境变量里，两者都不入 git。** `auth/github.env` 与
+   `auth/projects/<项目键>.env` 里 `GITHUB_TOKEN=<值>` 那一行就是值本身（读侧只认这一行）；
+   本目录整目录被忽略，所以它进不了仓库。迁移包里要不要带它是 #179 的裁决范围，不是本文件。
 2. **本目录整个被 `.gitignore` 忽略，且 `tools/privacy_gate.py` 把它列为运行期前缀。**
    目录下任何文件被跟踪，门禁就判 `runtime path tracked (prefix auth/)` 并 rc=1。
    连说明文档也不行——所以说明放在本文件。
-3. **不读取、不复制、不打印任何真实值。** 排查问题只引用变量名与指针路径。
+3. **不读取、不复制、不打印任何真实值。** 排查问题只引用变量名与指针路径；
+   页面与 API 只给掩码（#182）。
 
 ## 允许出现的三种内容
 
@@ -47,11 +50,44 @@ mkdir -p auth && printf 'GITHUB_TOKEN=\n' > auth/github.env
 
 判据：token 权限不足时，`once --source live` 以 rc=1 结束并打出 `warning: issues: SourceError: …`，不会静默返回零条。
 
+## 每个项目一把凭据（#182）
+
+一个部署可以让**不同 GitHub 项目用不同账户的 token**。顺序固定为三级，逐级回落：
+
+1. `auth/projects/<项目键>.env` —— 项目专属；
+2. `--env-file`，或配置声明的 `github.token_file`（默认 `auth/github.env`）；
+3. 环境变量 `GITHUB_TOKEN`（名字来自 `github.token_env`）。
+
+全缺时报错**点名项目与三条路径**，不猜。项目键只允许小写字母、数字与 `. _ -`，
+拒绝而不是清洗：清洗会让 `a/b` 与 `a_b` 写进同一个文件，而操作者以为配了两个项目。
+
+两级顺序各自的先后（引擎文件优先、CLI 环境优先）**没有改**，项目级只是插到最前面；
+所以没有项目级凭据的部署，行为一字不变。
+
+**写入走配置中心的 `project_credential_set`**（路由可见，配置页不列字段），
+与密码同一套 preview → confirm → 快照回滚。页面只给「已配置／未配置 ＋ 尾 4 位掩码」，
+**不回显全文**。
+
+## git 引用只登记，不代管（#182）
+
+`allowlist.json` 的项目条目可写 `credentials.git`，只有两个字段：
+
+| 字段 | 是什么 | 不是什么 |
+|---|---|---|
+| `helper` | credential helper 名（如 `manager-core`） | 不含凭据值 |
+| `ssh_key_path` | **指向**私钥文件的路径 | 不是私钥内容 |
+
+贴进私钥块头（`-----BEGIN … PRIVATE KEY-----`）、换行或未知字段都会被 schema 拒绝——
+一份进了 `allowlist.json` 的私钥就进了 git 历史。
+
 ## 与门禁的关系
 
 `tools/privacy_gate.py` 的 `PATTERNS` 里有 `credential value` 一条，拦的是
 「键名 ＋ 赋值 ＋ 长字面量」这个形状。它拦不住「值被贴进 `.md` 正文」这种形态，
 所以本目录的第三与不出现清单靠人守，不靠机器。两道门都要。
+
+`auth/` 整个在 `RUNTIME_PREFIXES` 里，所以 `auth/projects/*.env` 天然不入库，
+不需要第二条规则。
 
 ## 与 `data/` 的区别
 

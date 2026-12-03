@@ -27,7 +27,6 @@ different snapshot.
 """
 from __future__ import annotations
 
-import os
 import urllib.parse
 from pathlib import Path
 
@@ -55,36 +54,31 @@ class TokenMissing(RuntimeError):
     """
 
 
-def token(env_file: str | None = None) -> str:
-    """The token value, from the environment or the configured file.
+def token(env_file: str | None = None, *, project: str | None = None) -> str:
+    """The token value, for ``project`` when it names one.
 
-    Order: the variable ``agent_config`` names, then an explicit ``--env-file``,
-    then the declared ``github.token_file``. Nothing here prints a value -- only
-    the source name.
+    Order (#182): the project's own file, then the variable ``agent_config``
+    names, then an explicit ``--env-file``, then the declared
+    ``github.token_file``. The project level is new and comes first because it is
+    the more specific answer; the rest is the order this CLI has always had, so a
+    deployment without a project credential reads exactly what it read before.
+    Nothing here prints a value -- only the source name.
     """
-    env_name, default_file = agent_config.token_source()
-    tok = (os.environ.get(env_name) or "").strip()
-    if tok:
-        return tok
-    raw = env_file or default_file
-    if not raw:
-        raise TokenMissing(
-            f"找不到 token：未配置 github.token_file，且 ${env_name} 为空"
-            f"（在 {agent_config.config_path()} 里给 github.token_file）")
-    path = Path(os.path.expanduser(raw)).resolve()
+    from .github import credential as credential_mod
+
+    env_name, _default_file = agent_config.token_source()
     try:
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith(f"{env_name}="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
-    except OSError:
-        pass
-    raise TokenMissing(f"找不到 {env_name}（环境变量、--env-file 或 {path}）")
+        value, _origin = credential_mod.resolve(
+            project, env_file=env_file, env_name=env_name, env_first=True)
+    except credential_mod.CredentialMissing as exc:
+        raise TokenMissing(str(exc)) from None
+    return value
 
 
-def headers(env_file: str | None, table: roles_mod.RoleConfig) -> dict:
+def headers(env_file: str | None, table: roles_mod.RoleConfig, *,
+            project: str | None = None) -> dict:
     return {
-        "Authorization": f"Bearer {token(env_file)}",
+        "Authorization": f"Bearer {token(env_file, project=project)}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": table.user_agent,
@@ -93,6 +87,7 @@ def headers(env_file: str | None, table: roles_mod.RoleConfig) -> dict:
 
 def call(method: str, path: str, payload: dict | None = None, *,
          dry_run: bool = False, env_file: str | None = None,
+         project: str | None = None,
          table: roles_mod.RoleConfig | None = None,
          default_roles: Path | None = None) -> dict:
     """One API call. ``--dry-run`` prints it and sends nothing.
@@ -112,7 +107,8 @@ def call(method: str, path: str, payload: dict | None = None, *,
             if len(lines) > 1:
                 print(f"  body[-1]: {lines[-1]}")
         return {"dry_run": True}
-    head = headers(env_file, table or _fallback_roles(default_roles))
+    head = headers(env_file, table or _fallback_roles(default_roles),
+                   project=project)
     if payload is not None:
         head["Content-Type"] = "application/json"
     from .github import write_client
@@ -122,6 +118,7 @@ def call(method: str, path: str, payload: dict | None = None, *,
 
 def call_raw(method: str, path: str, payload: dict | None = None, *,
              dry_run: bool = False, env_file: str | None = None,
+             project: str | None = None,
              table: roles_mod.RoleConfig | None = None,
              default_roles: Path | None = None) -> dict:
     """Like :func:`call`, but an HTTP error is returned instead of raised."""
@@ -129,7 +126,8 @@ def call_raw(method: str, path: str, payload: dict | None = None, *,
     if dry_run:
         print(f"[dry-run] {method} {url}  body_keys={list(payload or {})}")
         return {"dry_run": True}
-    head = headers(env_file, table or _fallback_roles(default_roles))
+    head = headers(env_file, table or _fallback_roles(default_roles),
+                   project=project)
     if payload is not None:
         head["Content-Type"] = "application/json"
     from .github import write_client
@@ -141,14 +139,15 @@ def call_raw(method: str, path: str, payload: dict | None = None, *,
     return out
 
 
-def file_get(url: str, *, env_file: str | None = None,
+def file_get(url: str, *, env_file: str | None = None, project: str | None = None,
              table: roles_mod.RoleConfig | None = None,
              default_roles: Path | None = None) -> dict:
     full = url if str(url).startswith("http") else f"{API}{url}"
     from .github import write_client
     return write_client.request_or_exit(
         full, method="GET", path=url,
-        headers=headers(env_file, table or _fallback_roles(default_roles)))
+        headers=headers(env_file, table or _fallback_roles(default_roles),
+                        project=project))
 
 
 def _fallback_roles(default_roles: Path | None) -> roles_mod.RoleConfig:
