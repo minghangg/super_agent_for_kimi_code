@@ -75,15 +75,37 @@ def issue_closeouts(index: dict, *, cfg: dict, issue_state, conditions,
             _clear_failure(index, thread)
         except Exception as exc:  # noqa: BLE001  one bad thread is isolated
             streak = _failure_streak(index, thread)
-            log({"type": ("issue.closeout_escalated" if streak >= FAILURE_ROUNDS
+            escalated = streak >= FAILURE_ROUNDS
+            log({"type": ("issue.closeout_escalated" if escalated
                           else "issue.closeout_failed"),
                  "at": now(), "thread": thread, "issue": issue,
                  "rounds": streak,
                  "reason": f"{type(exc).__name__}: {exc}",
-                 "level": "fault" if streak >= FAILURE_ROUNDS else "info"})
+                 "level": "fault" if escalated else "info"})
             out.append({"thread": thread, "archived": [], "skipped": [],
-                        "error": str(exc), "rounds": streak})
+                        "error": str(exc), "rounds": streak,
+                        "escalated": escalated})
     return out
+
+
+def escalated_failures(results) -> list[str]:
+    """One line per thread whose close-out has failed ``FAILURE_ROUNDS`` times.
+
+    A ``level: fault`` event with no consumer is exactly the shape
+    ``fail_loud.md`` §2.3 forbids: "logged and otherwise unchanged" reads as
+    healthy to every reader. The consumer is the round's health line - the
+    engine appends these to ``health_errors`` and marks itself degraded, so a
+    fault that survives stays visible in ``health.json`` and disappears the
+    first round it works (``degraded`` is round-scoped).
+
+    Chosen over ending the process (SR 7365233141 took ①): a close-out fault
+    cannot corrupt state - the pass simply does not run - so degrading is the
+    proportionate response, and it is the consumer that already exists.
+    """
+    return [f"issue close-out failing {item.get('rounds')} rounds on "
+            f"{item.get('thread')}: {item.get('error')}"
+            for item in (results or [])
+            if item.get("escalated")]
 
 
 #: Consecutive failing rounds before the fault is named as a fault.

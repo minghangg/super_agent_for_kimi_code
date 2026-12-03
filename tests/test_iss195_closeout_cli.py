@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -129,15 +128,19 @@ class Stamp(Base):
         self.assertEqual(self.assignments()["asg_175_worker_1"]["status"],
                          "completed")
 
-    def test_a_held_row_without_a_qa_pass_is_stamped_not_completed(self):
-        """The gate still decides: no pass on record means no ``completed``."""
+    def test_a_held_row_without_a_qa_pass_is_left_alone(self):
+        """The gate still decides: no pass means the row is neither ended nor moved.
+
+        Ending it would hide a refused thread from the reconciliation scan, which
+        ``Counterfact6`` pins from the other side.
+        """
         self.seed(row("asg_175_worker_1", role="worker",
                       status="close_reconcile"))
         rc, text = self.run_cli(["--thread", THREAD])
         self.assertEqual(rc, 0, text)
         rec = self.assignments()["asg_175_worker_1"]
         self.assertEqual(rec["status"], "close_reconcile")
-        self.assertTrue(rec["archived_at"])
+        self.assertEqual(rec["archived_at"], "")
 
     def test_dry_run_writes_nothing(self):
         self.seed(row("asg_175_qa_1"))

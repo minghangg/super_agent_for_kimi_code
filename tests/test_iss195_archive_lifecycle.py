@@ -22,18 +22,12 @@ Run: ``python -m pytest tests/test_iss195_archive_lifecycle.py -q``
 """
 from __future__ import annotations
 
-import json
-import tempfile
 import unittest
-from pathlib import Path
 
 from super_agent import assignments as asg
-from super_agent import config, issuekey
+from super_agent import issuekey
 from super_agent import workbench_ui_projects as projects
-from super_agent.allowlist import ProjectAllowlist
-from super_agent.engine import Engine
 from super_agent.engine_parts import closeout
-from super_agent.store import Store
 
 THREAD = "owner/demo#175"
 SHORT = "demo#175"
@@ -152,14 +146,20 @@ class Settle(unittest.TestCase):
         self.assertEqual(index["assignments"]["asg_175_worker_1"]["status"],
                          "completed")
 
-    def test_a_held_row_without_a_pass_is_stamped_and_keeps_its_status(self):
+    def test_a_held_row_without_a_pass_stays_visible(self):
+        """A gate refusal is not an ending: the row keeps its held status.
+
+        ``Counterfact6`` in ``test_close_reconcile`` pins the same rule from the
+        other side - a refused thread must stay in the reconciliation scan. An
+        earlier version of this test asserted the opposite and was wrong.
+        """
         out, index = self.settle(row("asg_175_worker_1", role="worker",
                                      status="close_reconcile"))
-        self.assertEqual(out["archived"], ["asg_175_worker_1"])
+        self.assertEqual(out["archived"], [])
+        self.assertEqual(out["skipped"], ["asg_175_worker_1"])
         rec = index["assignments"]["asg_175_worker_1"]
-        self.assertEqual(rec["status"], "close_reconcile",
-                         "the gate still decides; the stamp only records the ending")
-        self.assertTrue(rec["archived_at"])
+        self.assertEqual(rec["status"], "close_reconcile")
+        self.assertEqual(rec["archived_at"], "")
 
     def test_a_live_session_blocks_the_stamp(self):
         out, index = self.settle(row("asg_175_qa_1"),

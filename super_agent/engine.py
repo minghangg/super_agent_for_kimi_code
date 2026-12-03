@@ -3405,6 +3405,13 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         # rows that never reached a hold state. What survives them is genuinely
         # open, so the held-thread scan below no longer re-checks ended work.
         summary["closed_out"] = self._round_issue_closeouts(index)
+        # A close-out that keeps failing is a fault with a consumer, not a log
+        # line: ``fail_loud`` §2.3. Adding it to this round's health errors is
+        # what makes ``degraded``/``last_error`` say so (SR 7365233141 ①).
+        escalated = close_loop_mod.escalated_failures(summary["closed_out"])
+        if escalated:
+            summary["errors"].extend(escalated)
+            self.degraded = True
         self._round_closed_threads(index)
         self._remind_release_timeouts(index)
         self._check_pm_stall(index)

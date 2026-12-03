@@ -23,6 +23,8 @@ it owns, exactly like :mod:`super_agent.engine_parts.pause`.
 """
 from __future__ import annotations
 
+from . import closeout
+
 
 def conditions(recs, *, issue_state, binding_roles, archived_of,
                running_of) -> dict:
@@ -122,10 +124,17 @@ def held_threads(index: dict, states=("waiting_release", "close_reconcile")) -> 
     One definition: the round scan (:mod:`engine_parts.close_loop`) and the
     operator command both ask this question, and a second inline copy is how the
     two start disagreeing about which states count as held.
+
+    A thread a close-out already ended is **not** holding anything: it keeps its
+    status on purpose (the evidence of how far it got), so a status-only filter
+    never drops it and it holds a scan slot forever - ten of those starved the
+    one genuinely open (QA 7365193989: ``o/r#200`` never got a turn). Skipping
+    them also stops the per-round ``close_reconcile.blocked`` row.
     """
     found = {str(rec.get("thread") or "")
              for rec in (index.get("assignments") or {}).values()
-             if str(rec.get("status") or "") in states}
+             if str(rec.get("status") or "") in states
+             and not closeout.ended_by_closeout(rec)}
     return sorted(found - {""})
 
 

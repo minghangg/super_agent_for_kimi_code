@@ -14,11 +14,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from super_agent import assignments as asg
 from super_agent import config
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine
-from super_agent.engine_parts import closeout
 from super_agent.store import Store
 
 THREAD = "owner/demo#175"
@@ -161,3 +159,106 @@ class _NoSource:
 
     def issue_state(self, issue):
         return "closed"
+
+
+class ScanSlots(unittest.TestCase):
+    """QA 7365193989: a stamped thread must not hold a scan slot.
+
+    A close-out keeps the status (it is the evidence of how far the thread got)
+    and records the ending separately, so a scan that filters on status alone
+    keeps every finished thread in the queue forever. The queue is cut at
+    ``max_closed_thread_checks``, so the genuinely open one never gets a turn.
+    """
+
+    def index(self, stamped: int, *, live_open: bool = True) -> dict:
+        index = {"meta": {"run_count": 1}, "assignments": {}}
+        for n in range(1, stamped + 1):
+            index["assignments"][f"a{n}"] = {
+                "id": f"a{n}", "thread": f"owner/demo#{100 + n}",
+                "issue": 100 + n, "role": "qa", "status": "close_reconcile",
+                "sid": "s", "closed_out_at": NOW}
+        if live_open:
+            index["assignments"]["live"] = {
+                "id": "live", "thread": "owner/demo#200", "issue": 200,
+                "role": "qa", "status": "close_reconcile", "sid": "s",
+                "closed_out_at": ""}
+        return index
+
+    def scan(self, index, limit=10):
+        from super_agent.engine_parts import close_loop
+        seen = []
+        close_loop.held_threads(
+            index, cfg={"engine": {"max_closed_thread_checks": limit}},
+            reconcile=lambda idx, thread: seen.append(thread) or {"thread": thread},
+            log=lambda event: None, now=lambda: NOW)
+        return seen
+
+    def test_ten_ended_threads_do_not_hide_the_open_one(self):
+        """The reported reproduction: one open thread behind ten ended ones."""
+        seen = self.scan(self.index(10))
+        self.assertTrue(any("#200" in thread for thread in seen),
+                        f"the open thread was starved: {seen}")
+
+    def test_an_ended_thread_is_not_scanned_at_all(self):
+        self.assertEqual(self.scan(self.index(3, live_open=False)), [],
+                         "nothing is left to reconcile")
+
+    def test_a_held_thread_without_a_marker_is_still_scanned(self):
+        self.assertEqual(self.scan(self.index(0)), ["owner/demo#200"])
+
+
+class EscalationReachesHealth(unittest.TestCase):
+    """``fail_loud`` §2.3: the third failing round must change published state.
+
+    SR 7365233141 chose ① - fold the error into the round's health line and mark
+    the engine degraded. A ``level: fault`` event nobody consumes is the shape
+    the rule forbids: every reader still sees a healthy engine.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.allow = self.root / "allowlist.json"
+        self.allow.write_text(json.dumps(GOOD), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def engine(self):
+        return Engine(config.load(None, {
+            "mode": "assist",
+            "github": {"source": "none", "repo": "owner/demo"},
+            "engine": {"allowlist": ["issue_comment.created"]},
+        }), Store(self.root / "state"), _NoSource(), _NoBus(),
+            project_allowlist=ProjectAllowlist(self.allow),
+            session_api=_NoSessions())
+
+    def test_three_failing_rounds_reach_health(self):
+        from super_agent import health
+        from super_agent.engine_parts import close_loop
+
+        engine = self.engine()
+        object.__setattr__(engine, "_issue_state", lambda issue: "closed")
+
+        def boom(thread, idx):
+            raise RuntimeError("session table unreadable")
+
+        object.__setattr__(engine, "close_conditions", boom)
+        index = engine.store.load_index()
+        index["assignments"]["asg_175_qa_1"] = row(
+            "asg_175_qa_1", issue=175, thread="owner/demo#175")
+        index["assignments"]["asg_175_qa_1"]["closed_out_at"] = ""
+        lines = []
+        for round_no in range(1, 4):
+            index.setdefault("meta", {})["run_count"] = round_no
+            lines.append(close_loop.escalated_failures(
+                engine._round_issue_closeouts(index)))
+        self.assertEqual([len(item) for item in lines], [0, 0, 1],
+                         "the third round is the first escalated one")
+
+        # The consumer half of the wiring: what the round does with that answer.
+        engine.degraded = True
+        engine.write_health(error="; ".join(lines[-1]), degraded=engine.degraded)
+        snapshot = health.read(engine.store.health_path)
+        self.assertTrue(snapshot.get("degraded"), snapshot)
+        self.assertIn("close-out failing", str(snapshot.get("last_error")), snapshot)

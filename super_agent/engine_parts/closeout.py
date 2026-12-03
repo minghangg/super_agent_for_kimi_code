@@ -151,9 +151,25 @@ def stamp(assignment: dict, *, now: str, reason: str = "") -> dict:
     if is_archived(assignment):
         return {"changed": False, "reason": "already archived"}
     assignment["archived_at"] = now
+    # A private marker beside it. ``archived_at`` alone cannot answer "did a
+    # close-out end this row": the archive pass writes the same field when a
+    # *session* is archived, on rows that still owe the two-round
+    # reconciliation. A scan filter built on it skipped live work
+    # (QA 7365193989), so the two facts get two fields.
+    assignment["closed_out_at"] = now
     assignment["archived_reason"] = str(reason or "issue closed")
     assignment["updated_at"] = now
     return {"changed": True, "reason": assignment["archived_reason"]}
+
+
+def ended_by_closeout(assignment: dict) -> bool:
+    """Did a close-out end this row's lifecycle? A private marker, not ``status``.
+
+    Used by the held-thread scan: a row ended this way keeps its status on
+    purpose (it is the evidence of how far the thread got), so a status filter
+    never drops it and it holds a scan slot forever.
+    """
+    return bool(str((assignment or {}).get("closed_out_at") or "").strip())
 
 
 def settle(index: dict, thread: str, *, snap: dict, now: str, complete, stamp,
@@ -204,11 +220,13 @@ def settle(index: dict, thread: str, *, snap: dict, now: str, complete, stamp,
                      "assignment": aid, "reason": moved.get("reason") or "",
                      "by": "issue_closed"})
                 continue
-            # A gate that refuses a held row on a proved-closed Issue would leave
-            # it held forever, which is the defect this function exists to end.
-            # Stamping is the honest fallback: the lifecycle ended, the status
-            # records how far it got.
-            reason = str(moved.get("reason") or "no qa pass recorded")
+            # A gate refusal is *not* the end: the row keeps ``waiting_release``
+            # and its thread stays in the scan, which is the contract the
+            # existing suite pins (``Counterfact6``: a refused thread is not
+            # done). Ending it here made the thread vanish from the
+            # reconciliation and its record disappear.
+            box["skipped"].append(aid)
+            continue
         else:
             reason = "issue closed"
         ended = stamp(rec, now=now, reason=reason)
