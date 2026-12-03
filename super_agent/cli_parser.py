@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 
-from . import cli, cli_closeout_options, cli_options
+from . import cli_closeout_options, cli_options
 from . import needs as needs_mod
 from .runloop import DEFAULT_MAX_FAILURES
 
