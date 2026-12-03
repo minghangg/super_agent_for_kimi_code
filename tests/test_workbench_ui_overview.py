@@ -28,10 +28,20 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from overview_support import (
+    AGENT_DOC,
+    ALLOWLIST,
+    EVENTS,
+    LEDGER,
+    NOW,
+    assignment,
+    event,
+    labels_cache,
+    main_body,
+)
 from page_support import assert_page_invariants
 
 from super_agent import (
@@ -44,108 +54,6 @@ from super_agent import (
     workbench_ui_serve,
     workbench_ui_view,
 )
-
-AGENT_DOC = {
-    "schema_version": 1,
-    "paths": {"state_dir": "data"},
-    "github": {"token_env": "GITHUB_TOKEN", "token_file": "auth/github.env"},
-    "engine": {"model_profile_file": ""},
-}
-
-ALLOWLIST = {
-    "schema_version": 1,
-    "defaults": {"mode": "observe", "creation_mode": "pm_created"},
-    "projects": {
-        "alpha": {"repo": "owner/alpha", "cwd": ".", "mode": "assist",
-                  "creation_mode": "pm_created", "issues": [1, 2],
-                  "actions": ["collect"], "roles": ["worker", "qa"]},
-        "beta": {"repo": "owner/beta", "cwd": ".", "mode": "observe",
-                 "creation_mode": "pm_created", "issues": [],
-                 "actions": ["collect"], "roles": ["worker"]},
-    },
-}
-
-NOW = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
-
-
-def _main(page: str) -> str:
-    """The rendered body only — the stylesheet's comments mention markup too."""
-    return page.split("<main", 1)[-1].split("</main>", 1)[0]
-
-
-def assignment(aid: str, *, repo="owner/alpha", issue=1, role="worker",
-               status="working", key="", updated="2026-12-03T11:00:00+00:00",
-               archived=""):
-    return {
-        "id": aid, "thread": f"{repo}#{issue}", "issue": issue, "role": role,
-        "sid": "session_00000000-0000-0000-0000-000000000000",
-        "session_key": key, "status": status, "input_comment_id": None,
-        "delivery_comment_id": None, "delivery_cids": [], "delivery_marker": "",
-        "matched_by": "", "created_at": updated, "updated_at": updated,
-        "archived_at": archived, "tombstone": {},
-    }
-
-
-LEDGER = {
-    "version": 1,
-    "assignments": {
-        "asg_1_worker_1": assignment("asg_1_worker_1", key="wk-alpha-1"),
-        "asg_2_qa_1": assignment("asg_2_qa_1", issue=2, role="qa",
-                                 status="waiting_review", key="qa-alpha-2",
-                                 updated="2026-12-03T09:00:00+00:00"),
-        "asg_3_worker_1": assignment("asg_3_worker_1", issue=3, status="blocked",
-                                     key="", updated="2026-12-01T12:00:00+00:00"),
-        # Archived rows must not count as in flight, whatever their status says
-        # (ISS-195) — this is the reason the page calls ``closeout.open_now``
-        # rather than testing ``status``.
-        "asg_4_worker_1": assignment("asg_4_worker_1", issue=4,
-                                     archived="2026-12-02T00:00:00+00:00"),
-        "asg_5_worker_1": assignment("asg_5_worker_1", repo="owner/beta", issue=5,
-                                     status="completed"),
-    },
-    "issues": {
-        "owner/alpha#6": {"state": "idle"},
-        "owner/beta#7": {"state": "idle"},
-    },
-    "pm_frames": {
-        "qa_arbitration:asg_1_worker_1:900": {
-            "at": "2026-12-03T06:00:00+00:00", "thread": "owner/alpha#1",
-            "issue": 1, "exception": True, "comment_id": 900,
-        },
-        "pm:owner/alpha#1:901": {
-            "at": "2026-12-03T07:00:00+00:00", "thread": "owner/alpha#1",
-            "issue": 1, "exception": True, "comment_id": 901,
-        },
-    },
-}
-
-
-def event(kind: str, at: str, **extra) -> dict:
-    row = {"type": kind, "at": at, "thread": "owner/alpha#1"}
-    row.update(extra)
-    return row
-
-
-#: Events inside and outside the two windows, written oldest-last because that
-#: is the order ``read_tail`` returns.
-EVENTS = [
-    event("thread.completed", "2026-12-03T11:30:00+00:00"),
-    event("assignment.qa_review", "2026-12-03T11:00:00+00:00", verdict="reject"),
-    event("session.rotated", "2026-12-03T10:00:00+00:00", key="qa-alpha-2"),
-    event("assignment.qa_review", "2026-12-03T09:00:00+00:00", verdict="pass"),
-    event("close_reconcile.blocked", "2026-12-03T08:00:00+00:00"),
-    event("assignment.completed", "2026-12-01T12:00:00+00:00"),
-    event("assignment.qa_review", "2026-11-28T12:00:00+00:00", verdict="reject"),
-]
-
-
-def labels_cache() -> dict:
-    return {
-        "1": [{"name": "stage:on-hold"}],
-        "6": [{"name": "stage:on-hold"}],
-        "99": [{"name": "stage:on-hold"}],
-        "2": [{"name": "flow:standard"}],
-    }
 
 
 class _Workbench(unittest.TestCase):
@@ -410,8 +318,8 @@ class TestEmptyDeployment(_Workbench):
         page = workbench_ui_overview_page.render_overview(view)
         # ``role="alert"`` also appears inside the stylesheet's own comments, so
         # the refusal is matched by its element and only inside ``<main>``.
-        self.assertNotIn('<section class="error"', _main(page))
-        self.assertIn("无记录", _main(page))
+        self.assertNotIn('<section class="error"', main_body(page))
+        self.assertIn("无记录", main_body(page))
 
     def test_the_page_invariants_hold_on_an_empty_deployment(self):
         self.write_index({"assignments": {}, "pm_frames": {}})
