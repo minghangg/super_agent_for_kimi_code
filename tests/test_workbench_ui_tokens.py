@@ -22,8 +22,13 @@ import unittest
 
 from super_agent import at_style, workbench_ui_style, workbench_ui_tokens
 
-#: The layers, in the order ``reporter_style`` established and #175 adopted.
-LAYERS = ("reset", "base", "theme", "components", "utilities")
+#: The layers, in the order ``reporter_style`` established and #175 adopted. Read
+#: from the token module rather than typed a second time: this tuple and the one
+#: in ``test_workbench_ui_base`` were the same fact written twice (#189 判据 3).
+#: The declaration is ``@layer a, b, …;``; the at-rule and terminator are stripped.
+LAYERS = tuple(name.strip() for name in
+               workbench_ui_tokens.LAYERS.split(";", 1)[0]
+               .split(None, 1)[1].split(","))
 
 
 class OneTokenSource(unittest.TestCase):

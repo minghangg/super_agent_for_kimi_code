@@ -35,12 +35,16 @@ from support_ui_scan import (
     used_elements,
 )
 
-from super_agent import workbench_ui_style
+from super_agent import workbench_ui_style, workbench_ui_tokens
 
-#: The layers, in the order ``reporter_style`` established and #175 adopted.
-#: Kept here rather than in the scan helper: it is a fact about this repository's
-#: stylesheets, not about scanning markup.
-LAYERS = ("reset", "base", "theme", "components", "utilities")
+#: The layers, in the order ``reporter_style`` established and #175 adopted. Read
+#: from the token module rather than typed twice: both stylesheet case files used
+#: to carry their own copy of this tuple, which is one palette decision written in
+#: three places (#189 判据 3). The declaration is ``@layer a, b, …;`` — the names
+#: are what is compared, so the at-rule and its terminator are stripped here.
+LAYERS = tuple(name.strip() for name in
+               workbench_ui_tokens.LAYERS.split(";", 1)[0]
+               .split(None, 1)[1].split(","))
 
 
 class TheClassVocabularyIsClosed(unittest.TestCase):
