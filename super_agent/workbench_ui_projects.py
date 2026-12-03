@@ -213,9 +213,7 @@ def _open(rec: dict) -> bool:
     Issues as ``working`` for a day. A row with neither an ``archived_at`` nor a
     known status is not counted as open: it lands in ``unknown_state`` instead.
     """
-    if closeout_mod.is_archived(rec):
-        return False
-    return str(rec.get("status") or "") in NON_TERMINAL
+    return closeout_mod.open_now(rec, NON_TERMINAL)
 
 
 def _repo_of(rec: dict) -> str:

@@ -933,6 +933,7 @@ def active_assignments(index: dict) -> list[str]:
     gate declines to move must not keep it in the in-flight count forever (see
     :func:`engine_parts.closeout.is_archived`, which owns that question).
     """
+    from .engine_parts import closeout
+
     return sorted(aid for aid, rec in (index.get("assignments") or {}).items()
-                  if str(rec.get("status") or "") in ACTIVE_STATES
-                  and not (rec or {}).get("archived_at"))
+                  if closeout.open_now(rec, ACTIVE_STATES))

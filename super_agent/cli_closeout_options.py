@@ -33,7 +33,6 @@ import datetime as dt
 import sys
 
 from . import issuekey
-from .engine_parts import close as close_mod
 from .engine_parts import closeout as closeout_mod
 from .pidlock import LockError, PidLock
 
@@ -74,6 +73,7 @@ def cmd_closeout(args) -> int:
 
 
 def _run(args, store, wanted: list[str]) -> int:
+    from . import assignments as asg
     from . import direct
 
     index = store.load_index()
@@ -109,19 +109,24 @@ def _run(args, store, wanted: list[str]) -> int:
     for thread, _issue in candidates:
         snap = _snapshot(index, thread, sid_archived)
         if dry:
-            held, behind = close_mod.settled_rows(index, thread)
+            held, behind = closeout_mod.split_rows(index, thread)
             printable = [rec.get("id") for rec in behind
                          if closeout_mod.stampable(rec, snap)]
             unproved = [rec.get("id") for rec in behind
                         if not closeout_mod.stampable(rec, snap)]
-            print(f"[dry-run] {thread}: would stamp {printable}"
+            completable = [rec.get("id") for rec in held
+                           if closeout_mod.provable(rec, snap)]
+            print(f"[dry-run] {thread}: would complete {completable}, "
+                  f"stamp {printable}"
                   + (f", unproved {unproved}" if unproved else "")
-                  + f", leave held {[rec.get('id') for rec in held]}")
+                  + f", leave {[rec.get('id') for rec in held if rec.get('id') not in completable]}")
             continue
         result = closeout_mod.settle(index, thread, snap=snap, now=_now(),
+                                     complete=asg.complete,
                                      stamp=closeout_mod.stamp,
                                      log=store.log_event)
         stamped.extend(result["archived"])
+        stamped.extend(result["completed"])
         skipped += len(result["skipped"])
     if dry:
         return 0

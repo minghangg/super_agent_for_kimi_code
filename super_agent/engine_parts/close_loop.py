@@ -28,6 +28,7 @@ split, it is the same coupling moved to another file.
 """
 from __future__ import annotations
 
+from . import close as close_mod
 from . import closeout as closeout_mod
 
 
@@ -41,7 +42,7 @@ def _limit(cfg: dict) -> int:
 
 
 def issue_closeouts(index: dict, *, cfg: dict, issue_state, conditions,
-                    stamp, log, now) -> list[dict]:
+                    complete, stamp, log, now) -> list[dict]:
     """End the rows of every thread whose Issue is proved closed.
 
     ``conditions`` takes ``(thread, index)`` and returns one observed snapshot -
@@ -53,6 +54,12 @@ def issue_closeouts(index: dict, *, cfg: dict, issue_state, conditions,
     measured ledger had 58 Issues with rows still open, so probing all of them
     every round to end a handful would be a steady cost with no ceiling.
 
+    Both endings happen here, not only the stamp: a ``close_reconcile`` row on a
+    proved-closed Issue goes through ``complete`` (see
+    :func:`engine_parts.closeout.settle`). Leaving those to the two-round
+    reconciliation was a dead end - its ``binding_cleared`` condition needs a
+    registration cleanup no engine round performs (QA 7364390140).
+
     One bad thread is isolated. A settle that raises is logged as
     ``issue.closeout_failed`` and skipped, so one unreadable session cannot stop
     the rest of the round - the same rule :func:`held_threads` follows.
@@ -63,14 +70,54 @@ def issue_closeouts(index: dict, *, cfg: dict, issue_state, conditions,
         try:
             snap = conditions(thread, index)
             out.append(closeout_mod.settle(index, thread, snap=snap, now=now(),
-                                           stamp=stamp, log=log))
+                                           complete=complete, stamp=stamp,
+                                           log=log))
+            _clear_failure(index, thread)
         except Exception as exc:  # noqa: BLE001  one bad thread is isolated
-            log({"type": "issue.closeout_failed", "at": now(), "thread": thread,
-                 "issue": issue,
-                 "reason": f"{type(exc).__name__}: {exc}"})
+            streak = _failure_streak(index, thread)
+            log({"type": ("issue.closeout_escalated" if streak >= FAILURE_ROUNDS
+                          else "issue.closeout_failed"),
+                 "at": now(), "thread": thread, "issue": issue,
+                 "rounds": streak,
+                 "reason": f"{type(exc).__name__}: {exc}",
+                 "level": "fault" if streak >= FAILURE_ROUNDS else "info"})
             out.append({"thread": thread, "archived": [], "skipped": [],
-                        "error": str(exc)})
+                        "error": str(exc), "rounds": streak})
     return out
+
+
+#: Consecutive failing rounds before the fault is named as a fault.
+#: ``fail_loud.md`` §2.3: the same error three rounds running must escalate, and
+#: a per-round log line nobody reads is exactly the "looks fine, always broken"
+#: shape that rule forbids. Three is the rule's number, not a guess.
+FAILURE_ROUNDS = 3
+
+
+def _clear_failure(index: dict, thread: str) -> None:
+    """Forget this thread's failure streak: a round that worked is proof."""
+    table = index.get("closeout_failures")
+    if isinstance(table, dict):
+        table.pop(thread, None)
+
+
+def _failure_streak(index: dict, thread: str) -> int:
+    """How many consecutive rounds this thread's close-out has failed.
+
+    Kept in the index beside the schedule it describes, so a restart does not
+    reset the count to zero and hide a permanent fault.
+    """
+    table = index.setdefault("closeout_failures", {})
+    if not isinstance(table, dict):
+        table = index["closeout_failures"] = {}
+    entry = table.get(thread) if isinstance(table.get(thread), dict) else {}
+    round_no = int((index.get("meta") or {}).get("run_count") or 0)
+    rounds = int(entry.get("rounds") or 0)
+    # Count once per round: two failures inside one round are one round of
+    # evidence, the same rule the two-round streak follows.
+    if entry.get("last_round") != round_no:
+        rounds += 1
+    table[thread] = {"rounds": rounds, "last_round": round_no}
+    return rounds
 
 
 def held_threads(index: dict, *, cfg: dict, reconcile, log, now) -> list[dict]:
@@ -80,12 +127,8 @@ def held_threads(index: dict, *, cfg: dict, reconcile, log, now) -> list[dict]:
     thread whose reconcile raises is logged and reported as pending rather than
     dropped: a stopped scan and a clean scan must not look the same.
     """
-    threads = sorted({str(rec.get("thread") or "")
-                      for rec in (index.get("assignments") or {}).values()
-                      if str(rec.get("status") or "") in
-                      ("waiting_release", "close_reconcile")})
     out = []
-    for thread in [t for t in threads if t][:_limit(cfg)]:
+    for thread in close_mod.held_threads(index)[:_limit(cfg)]:
         try:
             out.append(reconcile(index, thread))
         except Exception as exc:  # noqa: BLE001  one bad thread is isolated

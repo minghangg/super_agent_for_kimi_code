@@ -30,6 +30,7 @@ from pathlib import Path
 
 from . import assignments, issuekey, timefmt, workbench_ui_config
 from . import workbench_index as index_mod
+from .engine_parts import closeout
 
 #: A non-terminal assignment quiet for longer than this is reported as stalled.
 #: One day, for the same reason ``reporter.ITEM_STALE_S`` is one day: the engine
@@ -81,7 +82,7 @@ def backlog(insp: dict, *, now: datetime | None = None) -> dict:
     witnesses = witnesses_of(ctx["index"]["raw"])
     groups: dict[str, list[dict]] = {}
     for rec in index_mod.records(table):
-        if str(rec.get("status") or "") not in assignments.ACTIVE_STATES:
+        if not closeout.open_now(rec, assignments.ACTIVE_STATES):
             continue
         repo = issuekey.split_key(rec.get("thread"))[0]
         groups.setdefault(repo, []).append(row(rec, witnesses, moment))

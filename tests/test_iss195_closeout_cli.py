@@ -35,12 +35,15 @@ NOW = "2026-12-03T01:00:00+00:00"
 
 
 def row(aid: str, *, role="qa", status="working", archived="", issue=175,
-        sid=None) -> dict:
-    return {"id": aid, "thread": THREAD, "issue": issue, "role": role,
+        sid=None, verdict=None) -> dict:
+    rec = {"id": aid, "thread": THREAD, "issue": issue, "role": role,
             "sid": sid if sid is not None else f"session_{aid}",
             "status": status, "delivery_comment_id": None, "delivery_cids": [],
             "session_key": f"key-{aid}", "created_at": NOW, "updated_at": NOW,
             "archived_at": archived, "tombstone": {}}
+    if verdict:
+        rec["qa_verdict"] = verdict
+    return rec
 
 
 class Base(unittest.TestCase):
@@ -111,12 +114,30 @@ class Stamp(Base):
         self.assertEqual(self.assignments()["asg_175_qa_1"]["archived_at"], "")
         self.assertIn("nothing stamped", text)
 
-    def test_a_held_row_is_left_to_the_two_round_reconciliation(self):
+    def test_a_held_row_with_a_qa_pass_is_completed(self):
+        """QA 7364390140: ``close_reconcile`` on a proved-closed Issue must end.
+
+        The two-round reconciliation cannot finish it - ``binding_cleared``
+        needs a registration cleanup no engine round performs - so leaving held
+        rows to it was a dead end. A QA pass on record means ``complete`` is the
+        honest ending.
+        """
+        self.seed(row("asg_175_worker_1", role="worker",
+                      status="close_reconcile", verdict="pass"))
+        rc, text = self.run_cli(["--thread", THREAD])
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(self.assignments()["asg_175_worker_1"]["status"],
+                         "completed")
+
+    def test_a_held_row_without_a_qa_pass_is_stamped_not_completed(self):
+        """The gate still decides: no pass on record means no ``completed``."""
         self.seed(row("asg_175_worker_1", role="worker",
                       status="close_reconcile"))
         rc, text = self.run_cli(["--thread", THREAD])
         self.assertEqual(rc, 0, text)
-        self.assertEqual(self.assignments()["asg_175_worker_1"]["archived_at"], "")
+        rec = self.assignments()["asg_175_worker_1"]
+        self.assertEqual(rec["status"], "close_reconcile")
+        self.assertTrue(rec["archived_at"])
 
     def test_dry_run_writes_nothing(self):
         self.seed(row("asg_175_qa_1"))

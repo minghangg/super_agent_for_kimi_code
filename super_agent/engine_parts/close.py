@@ -117,7 +117,12 @@ def record_for(rec: dict, snap: dict, *, round_no: int, now: str) -> dict:
 
 
 def held_threads(index: dict, states=("waiting_release", "close_reconcile")) -> list[str]:
-    """Threads with at least one assignment in a held state."""
+    """Threads with at least one assignment in a held state, sorted, no blanks.
+
+    One definition: the round scan (:mod:`engine_parts.close_loop`) and the
+    operator command both ask this question, and a second inline copy is how the
+    two start disagreeing about which states count as held.
+    """
     found = {str(rec.get("thread") or "")
              for rec in (index.get("assignments") or {}).values()
              if str(rec.get("status") or "") in states}
@@ -213,61 +218,6 @@ def reconcile(index: dict, thread: str, *, conditions, enter_reconcile,
     return {"thread": thread, "status": "pending", "completed": completed,
             "reason": record["blocked_reason"],
             "conditions": snap["conditions"], "consecutive_ok": streak}
-
-
-def settled_rows(index: dict, thread: str) -> tuple[list[dict], list[dict]]:
-    """``(held, behind)`` rows of one thread: the gate's, and the gate's blind spot.
-
-    ``held`` are the rows the close-out may move through :func:`complete` -
-    ``waiting_release`` / ``close_reconcile``, both of which carry a QA pass.
-    ``behind`` are rows that a closed issue leaves behind and the gate will
-    never end: a QA assignment records the verdict *about* work, so it has no
-    ``qa_verdict`` of its own, and a rejected QA row is refused by design.
-    They are stamped ``archived_at`` instead (ISS-195); inventing a verdict to
-    move them would be the fake completion this module exists to prevent.
-    """
-    held, behind = [], []
-    for rec in (index.get("assignments") or {}).values():
-        if str(rec.get("thread") or "") != thread:
-            continue
-        status = str(rec.get("status") or "")
-        if status in ("cancelled", "completed"):
-            continue
-        if status in ("waiting_release", "close_reconcile"):
-            held.append(rec)
-        else:
-            behind.append(rec)
-    return held, behind
-
-
-def closeout(index: dict, thread: str, *, now: str, complete, stamp) -> dict:
-    """End a closed thread's remaining rows, and say what ended them.
-
-    Called once the Issue is **proved closed**. The rows the gate can move go
-    through ``complete``; the rest get ``archived_at`` from ``stamp`` so that
-    :func:`assignments.active_assignments` stops counting them. Neither path
-    invents a QA verdict, and ``cancelled`` rows are left untouched.
-
-    Both writers are injected for the same reason :func:`reconcile` injects
-    its own: this module decides *which row ends how*, not who writes the
-    state machine's transitions.
-
-    Returns ``{"completed": [...], "archived": [...], "refused": [...]}`` -
-    three lists so a caller can log each row by the reason it ended.
-    """
-    held, behind = settled_rows(index, thread)
-    completed, refused, archived = [], [], []
-    for rec in held:
-        outcome = complete(rec)
-        if outcome.get("changed"):
-            completed.append(str(rec.get("id") or ""))
-        else:
-            refused.append(str(rec.get("id") or ""))
-    for rec in behind:
-        outcome = stamp(rec, now=now)
-        if outcome.get("changed"):
-            archived.append(str(rec.get("id") or ""))
-    return {"completed": completed, "archived": archived, "refused": refused}
 
 
 def binding_roles(ledger) -> list[str]:

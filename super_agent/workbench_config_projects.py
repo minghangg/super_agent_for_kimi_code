@@ -269,7 +269,10 @@ def _impact(ledger: dict, repo: str) -> tuple[int, int]:
     repo = issuekey.repo_full(repo)
     rows = [rec for rec in ledger.get("records") or []
             if issuekey.split_key(rec.get("thread"))[0] == repo]
-    active = [rec for rec in rows if rec.get("status") in assignments.ACTIVE_STATES]
+    from .engine_parts import closeout
+
+    active = [rec for rec in rows
+              if closeout.open_now(rec, assignments.ACTIVE_STATES)]
     issues = {rec.get("issue") for rec in active if rec.get("issue") is not None}
     return len(active), len(issues)
 

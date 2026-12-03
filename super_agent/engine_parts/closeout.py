@@ -92,25 +92,46 @@ def due(index: dict, *, issue_state, limit: int) -> list[tuple[str, int]]:
     return found
 
 
+def is_archived(assignment: dict) -> bool:
+    """Has this row's lifecycle ended, whatever its ``status`` still says?
+
+    ``archived_at`` is the close-out stamp, and it is the *only* field that
+    answers "is this row finished" for a row whose status a gate will not move:
+    a QA assignment carries no ``qa_verdict`` (it *is* the reviewer), so
+    ``assignments.qa_gate`` refuses every write that would end it. Stamping the
+    lifecycle without inventing a verdict is what lets a closed Issue stop
+    looking like work in flight (ISS-195).
+    """
+    return bool(str((assignment or {}).get("archived_at") or "").strip())
+
+
+def open_now(rec: dict, active_states) -> bool:
+    """Does this row still need work? ``archived_at`` wins over ``status``.
+
+    The one definition behind every in-flight count (page, backlog, reporter,
+    config table, ``assignments.active_assignments``): a row whose lifecycle
+    ended must not keep counting as work, whatever status a gate left on it.
+    Counting the status alone showed five closed Issues as ``working`` for a day
+    (ISS-195), and four separate copies of that rule is how they drifted apart.
+
+    ``active_states`` is the caller's state table, passed in so this module does
+    not import the state machine.
+    """
+    if is_archived(rec):
+        return False
+    return str((rec or {}).get("status") or "") in active_states
+
+
 def stampable(rec: dict, snap: dict) -> bool:
     """May this row's lifecycle be stamped ended, given one observed snapshot?
 
-    Three of the four close conditions, and the registration one is dropped on
-    purpose: an archived session cannot be delivered to, and its leftover entry
-    in ``issue_sessions.json`` is history - letting it hold a closed thread is
-    the loop ISS-195 found. A **live** session or a **running** task still
-    blocks, because those are work that could still produce a delivery.
-
-    Held rows are never stamped here: they have a completion path, and taking
-    it away would hide the real state.
+    True when the row cannot be completed (so a stamp is the only honest
+    ending) and the three provable conditions hold. A held row answers
+    ``False``: it has a completion path, which :func:`settle` takes.
     """
     if str(rec.get("status") or "") in HELD:
         return False
-    if not snap["conditions"]["issue_closed"]:
-        return False
-    if not snap["conditions"]["sid_archived"]:
-        return False
-    return bool(snap["conditions"]["no_running_task"])
+    return provable(rec, snap)
 
 
 def stamp(assignment: dict, *, now: str, reason: str = "") -> dict:
@@ -135,17 +156,35 @@ def stamp(assignment: dict, *, now: str, reason: str = "") -> dict:
     return {"changed": True, "reason": assignment["archived_reason"]}
 
 
-def settle(index: dict, thread: str, *, snap: dict, now: str, stamp, log) -> dict:
-    """Stamp every non-held row of one proved-closed thread. Never completes.
+def settle(index: dict, thread: str, *, snap: dict, now: str, complete, stamp,
+           log) -> dict:
+    """End every open row of one proved-closed thread. Idempotent.
 
-    ``stamp`` is :func:`super_agent.assignments.archive_on_close`, passed in so
-    this module never imports the state machine.
+    Two endings, decided per row, and the split is the whole point of ISS-195:
 
-    Returns ``{"thread", "archived", "skipped"}`` and logs one row per ending,
-    because a close-out that silently moves five rows is a close-out nobody can
-    audit afterwards.
+    * a row the QA gate can move (a ``pass`` on record) goes through
+      ``complete`` - ``waiting_release`` and ``close_reconcile`` are exactly
+      those rows, and completing them is what the two-round reconciliation
+      would eventually do anyway;
+    * a row the gate can never move (a QA assignment has no verdict *about
+      itself*; a rejected row is refused by design) gets ``archived_at`` from
+      ``stamp`` and keeps its status.
+
+    Neither path invents a QA verdict: the gate is asked, and ``stamp`` only
+    records that the lifecycle ended.
+
+    An earlier version refused held rows outright, which left ``close_reconcile``
+    rows on a proved-closed Issue forever (QA 7364390140): the two-round
+    reconciliation could not finish them either, because its
+    ``binding_cleared`` condition needs a registration cleanup that no engine
+    round performs. Both writers are injected so this module never imports the
+    state machine.
+
+    Returns ``{"thread", "completed", "archived", "skipped"}`` and logs one row
+    per ending, because a close-out that silently moves five rows is a close-out
+    nobody can audit afterwards.
     """
-    box: dict = {"thread": thread, "archived": [], "skipped": []}
+    box: dict = {"thread": thread, "completed": [], "archived": [], "skipped": []}
     for rec in (index.get("assignments") or {}).values():
         if not isinstance(rec, dict) or str(rec.get("thread") or "") != thread:
             continue
@@ -154,10 +193,25 @@ def settle(index: dict, thread: str, *, snap: dict, now: str, stamp, log) -> dic
         if str(rec.get("archived_at") or "").strip():
             continue
         aid = str(rec.get("id") or "")
-        if not stampable(rec, snap):
+        if not provable(rec, snap):
             box["skipped"].append(aid)
             continue
-        ended = stamp(rec, now=now, reason="issue closed")
+        if str(rec.get("status") or "") in HELD:
+            moved = complete(rec)
+            if moved.get("changed"):
+                box["completed"].append(aid)
+                log({"type": "assignment.completed", "at": now, "thread": thread,
+                     "assignment": aid, "reason": moved.get("reason") or "",
+                     "by": "issue_closed"})
+                continue
+            # A gate that refuses a held row on a proved-closed Issue would leave
+            # it held forever, which is the defect this function exists to end.
+            # Stamping is the honest fallback: the lifecycle ended, the status
+            # records how far it got.
+            reason = str(moved.get("reason") or "no qa pass recorded")
+        else:
+            reason = "issue closed"
+        ended = stamp(rec, now=now, reason=reason)
         if not ended.get("changed"):
             box["skipped"].append(aid)
             continue
@@ -168,14 +222,36 @@ def settle(index: dict, thread: str, *, snap: dict, now: str, stamp, log) -> dic
     return box
 
 
-def is_archived(assignment: dict) -> bool:
-    """Has this row's lifecycle ended, whatever its ``status`` still says?
+def split_rows(index: dict, thread: str) -> tuple[list[dict], list[dict]]:
+    """``(held, behind)`` - rows with a completion path, and the rest.
 
-    ``archived_at`` is the close-out stamp, and it is the *only* field that
-    answers "is this row finished" for a row whose status a gate will not move:
-    a QA assignment carries no ``qa_verdict`` (it *is* the reviewer), so
-    ``assignments.qa_gate`` refuses every write that would end it. Stamping the
-    lifecycle without inventing a verdict is what lets a closed Issue stop
-    looking like work in flight (ISS-195).
+    Held rows (``waiting_release`` / ``close_reconcile``) can still be
+    ``completed`` when a QA pass is on record; every other open status cannot,
+    so a stamp is the only honest ending for it. Reporting reads this split,
+    and :func:`settle` decides per row rather than per thread.
     """
-    return bool(str((assignment or {}).get("archived_at") or "").strip())
+    held, behind = [], []
+    for rec in (index.get("assignments") or {}).values():
+        if not isinstance(rec, dict) or str(rec.get("thread") or "") != thread:
+            continue
+        status = str(rec.get("status") or "")
+        if status not in OPEN_STATUSES:
+            continue
+        (held if status in HELD else behind).append(rec)
+    return held, behind
+
+
+def provable(rec: dict, snap: dict) -> bool:
+    """Three of the four close conditions: closed, archived, idle.
+
+    The registration one is dropped on purpose. An archived session cannot be
+    delivered to, and its leftover entry in ``issue_sessions.json`` is history -
+    letting it hold a closed thread is the 165-round loop ISS-195 measured. A
+    **live** session or a **running** task still blocks, because those are work
+    that could still produce a delivery.
+    """
+    if not snap["conditions"]["issue_closed"]:
+        return False
+    if not snap["conditions"]["sid_archived"]:
+        return False
+    return bool(snap["conditions"]["no_running_task"])

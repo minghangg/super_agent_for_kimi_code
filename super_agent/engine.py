@@ -2972,7 +2972,8 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         """
         return close_loop_mod.issue_closeouts(
             index, cfg=self.cfg, issue_state=self._issue_state,
-            conditions=self.close_conditions, stamp=closeout_mod.stamp,
+            conditions=self.close_conditions, complete=asg_mod.complete,
+            stamp=closeout_mod.stamp,
             log=self.store.log_event, now=_now)
 
     def reconcile_close(self, thread: str, index: dict | None = None) -> dict:

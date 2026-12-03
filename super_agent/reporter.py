@@ -21,26 +21,37 @@ appear in the state dir is the allowlist last-good cache that
 """
 from __future__ import annotations
 
-import html
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import assignments as asg_mod
 from . import brief as brief_mod
-from . import delivery_counters
-from . import issuekey
+from . import delivery_counters, issuekey, timefmt
 from . import needs as needs_mod
-from . import timefmt
 from .github_source import NullSource
+
 # The page itself - rows, status card, details, document shell - is one module
 # (#144): the collector decides what needs doing, the renderer decides how it
 # reads. Re-exported here because every caller and test reaches them through
 # ``reporter``, and one import face is what keeps them from drifting.
-from .reporter_render import (  # noqa: E402,F401
-    CATEGORIES, CATEGORY_BLOCKED, CATEGORY_ROLE, CATEGORY_TITLES, CATEGORY_USER,
-    STYLE, render, _EXPIRY_MARK, _EXPIRY_TEXT, _esc, _expiry_label,
-    _health_line, _render_details, _render_item, _render_status)
+from .reporter_render import (  # noqa: F401
+    _EXPIRY_MARK,
+    _EXPIRY_TEXT,
+    CATEGORIES,
+    CATEGORY_BLOCKED,
+    CATEGORY_ROLE,
+    CATEGORY_TITLES,
+    CATEGORY_USER,
+    STYLE,
+    _esc,
+    _expiry_label,
+    _health_line,
+    _render_details,
+    _render_item,
+    _render_status,
+    render,
+)
 
 #: An item older than this is shown as 过期. Freshness is display only: it never
 #: decides whether an item exists, so a wrong clock cannot hide a person's work.
@@ -94,6 +105,13 @@ def _probe(path: Path, validate) -> dict:
         return out
     out["valid"] = True
     return out
+
+
+def _open_now(rec: dict) -> bool:
+    """In-flight judgement: the one definition lives in engine_parts.closeout."""
+    from .engine_parts import closeout
+
+    return closeout.open_now(rec, asg_mod.ACTIVE_STATES)
 
 
 def _index_problem(data: dict) -> str:
@@ -651,7 +669,7 @@ def _projects(engine, index: dict | None) -> list[dict]:
                     issue = int(rec.get("issue"))
                 except (TypeError, ValueError):
                     continue
-                if issue in numbers and str(rec.get("status") or "") in asg_mod.ACTIVE_STATES:
+                if issue in numbers and _open_now(rec):
                     active += 1
             rows.append({"name": str(name), "issues": len(numbers), "active": active})
         return rows
@@ -727,7 +745,7 @@ def _storage(store) -> dict:
         "outbox_state_bytes": _file_size(store.outbox_state_path),
         "events_lines": _count_lines(store.events_path),
         "outbox_lines": _count_lines(store.outbox_path),
-        "cursor_issues": len((store.load_cursor().get("issues") or {})),
+        "cursor_issues": len(store.load_cursor().get("issues") or {}),
         "allowlist_cache": (store.root / "allowlist.last-good").is_file(),
     }
 
@@ -763,7 +781,7 @@ def _backlog_summary(index: dict) -> dict:
         if not isinstance(rec, dict):
             continue
         status = str(rec.get("status") or "")
-        if status in asg_mod.ACTIVE_STATES:
+        if _open_now(rec):
             nonterminal += 1
             statuses[status] = statuses.get(status, 0) + 1
     oldest = min((at for group in unique.values() for at in group["at"]), default="")

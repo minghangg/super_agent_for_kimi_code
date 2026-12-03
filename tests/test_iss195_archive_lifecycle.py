@@ -130,7 +130,8 @@ class Settle(unittest.TestCase):
     def settle(self, *rows, snap=None):
         index = {"assignments": {r["id"]: r for r in rows}}
         return closeout.settle(index, THREAD, snap=snap or self.snap(),
-                               now=NOW, stamp=closeout.stamp,
+                               now=NOW, complete=asg.complete,
+                               stamp=closeout.stamp,
                                log=self.log.append), index
 
     def test_a_qa_row_with_no_verdict_is_stamped(self):
@@ -138,13 +139,27 @@ class Settle(unittest.TestCase):
         self.assertEqual(out["archived"], ["asg_175_qa_1"])
         self.assertEqual(index["assignments"]["asg_175_qa_1"]["archived_at"], NOW)
 
-    def test_a_held_row_is_left_to_the_two_round_reconciliation(self):
+    def test_a_held_row_with_a_qa_pass_is_completed_not_stamped(self):
+        """QA 7364390140: leaving held rows to the two rounds was a dead end.
+
+        ``binding_cleared`` needs a registration cleanup no engine round
+        performs, so a ``close_reconcile`` row on a proved-closed Issue could
+        never finish. A QA pass on record makes ``complete`` the honest ending.
+        """
         out, index = self.settle(row("asg_175_worker_1", role="worker",
                                      status="close_reconcile", verdict="pass"))
-        self.assertEqual(out["archived"], [])
+        self.assertEqual(out["completed"], ["asg_175_worker_1"])
         self.assertEqual(index["assignments"]["asg_175_worker_1"]["status"],
-                         "close_reconcile",
-                         "completion needs the four conditions in two rounds")
+                         "completed")
+
+    def test_a_held_row_without_a_pass_is_stamped_and_keeps_its_status(self):
+        out, index = self.settle(row("asg_175_worker_1", role="worker",
+                                     status="close_reconcile"))
+        self.assertEqual(out["archived"], ["asg_175_worker_1"])
+        rec = index["assignments"]["asg_175_worker_1"]
+        self.assertEqual(rec["status"], "close_reconcile",
+                         "the gate still decides; the stamp only records the ending")
+        self.assertTrue(rec["archived_at"])
 
     def test_a_live_session_blocks_the_stamp(self):
         out, index = self.settle(row("asg_175_qa_1"),
@@ -206,6 +221,76 @@ class Due(unittest.TestCase):
         closeout.due(index, issue_state=lambda n: seen.append(n) or "open",
                      limit=10)
         self.assertEqual(seen, [1])
+
+
+class HeldOnAProvedClose(unittest.TestCase):
+    """QA 7364390140: a ``close_reconcile`` row must end on a closed Issue.
+
+    The reported reproduction is kept verbatim as a test: one thread, one held
+    row with a QA pass, every other condition proved true. Before the fix the
+    row stayed ``close_reconcile`` with an empty ``archived_at`` forever -
+    ``settle`` refused held rows and the two-round reconciliation needed a
+    registration cleanup no engine round performs.
+    """
+
+    def snap(self):
+        return {"conditions": {"issue_closed": True, "binding_cleared": False,
+                               "sid_archived": True, "no_running_task": True},
+                "detail": {}}
+
+    def index(self, **over):
+        rec = row("asg_186_qa_1", status="close_reconcile", verdict="pass",
+                  issue=186, thread="owner/demo#186")
+        rec.update(over)
+        return {"meta": {"run_count": 1}, "assignments": {rec["id"]: rec}}
+
+    def closeouts(self, index, log=None):
+        from super_agent.engine_parts import close_loop
+        return close_loop.issue_closeouts(
+            index, cfg={"engine": {"max_closed_thread_checks": 10}},
+            issue_state=lambda n: "closed",
+            conditions=lambda thread, idx: self.snap(),
+            complete=asg.complete, stamp=closeout.stamp,
+            log=log or (lambda event: None), now=lambda: NOW)
+
+    def test_the_reported_reproduction_now_completes(self):
+        index = self.index()
+        self.closeouts(index)
+        rec = index["assignments"]["asg_186_qa_1"]
+        self.assertEqual(rec["status"], "completed")
+
+
+    def test_a_stale_registration_does_not_stop_it(self):
+        # ``binding_cleared`` is the condition the stamp deliberately ignores;
+        # the held path must reach ``complete`` regardless of it.
+        index = self.index()
+        self.closeouts(index)
+        self.assertEqual(index["assignments"]["asg_186_qa_1"]["status"],
+                         "completed")
+
+    def test_repeated_failures_escalate_on_the_third_round(self):
+        """``fail_loud`` §2.3: three rounds of the same fault is a fault."""
+        index = self.index()
+        events = []
+
+        def boom(thread, idx):
+            raise RuntimeError("session table unreadable")
+
+        from super_agent.engine_parts import close_loop
+        levels = []
+        for round_no in range(1, 4):
+            index["meta"]["run_count"] = round_no
+            kwargs = {"cfg": {"engine": {"max_closed_thread_checks": 10}},
+                      "issue_state": lambda n: "closed", "conditions": boom,
+                      "complete": asg.complete, "stamp": closeout.stamp,
+                      "log": events.append, "now": lambda: NOW}
+            close_loop.issue_closeouts(index, **kwargs)
+            levels.append(index["closeout_failures"]["owner/demo#186"]["rounds"])
+        self.assertEqual(levels, [1, 2, 3])
+        kinds = [event["type"] for event in events]
+        self.assertEqual(kinds.count("issue.closeout_failed"), 2,
+                         "the first two rounds are news, not yet a fault")
+        self.assertEqual(kinds.count("issue.closeout_escalated"), 1)
 
 
 class PageCounts(unittest.TestCase):
