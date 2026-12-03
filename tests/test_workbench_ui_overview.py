@@ -38,6 +38,7 @@ from overview_support import (
     LEDGER,
     NOW,
     assignment,
+    delivery_state,
     event,
     labels_cache,
     main_body,
@@ -108,6 +109,10 @@ class _Workbench(unittest.TestCase):
         (directory / "meta.json").write_text(
             json.dumps({"fetched_at": NOW.timestamp(), "count": len(payload)}),
             encoding="utf-8")
+
+    def write_delivery(self, payload: dict) -> None:
+        (self.root / "data" / "delivery_watch_state.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     def inspection(self) -> dict:
         return workbench_ui_view.inspect(self.root)
@@ -245,6 +250,47 @@ class TestHealthCorner(_Workbench):
         alert = self.overview()["health"]["delivery"]
         self.assertFalse(alert["found"])
         self.assertTrue(alert["reasons"])
+
+    def test_an_unknown_count_prints_a_dash_not_visible_tags(self):
+        """``kv`` escapes its values, so a markup value would show as tags.
+
+        QA 7376131271 P1-1: a state file older than #163 has no
+        ``stats.breaker_dropped``, the alert says 「不可知」 in prose while the
+        number position printed ``<span class="none">—</span>`` literally. The
+        assertion is on the **escaped form**, not on any wording.
+        """
+        self.write_delivery(delivery_state(stats={"date": "2026-12-03",
+                                                  "undelivered": 0}))
+        alert = self.overview()["health"]["delivery"]
+        self.assertIsNone(alert["breaker_dropped_today"])
+        page = self.page()
+        self.assertNotIn("&lt;span", page)
+        self.assertNotIn("<span class=\"none\">&lt;", page)
+
+    def test_a_value_with_an_ampersand_is_escaped_exactly_once(self):
+        """``kv`` already escapes; a caller that escapes first prints ``&amp;amp;``.
+
+        QA 7376131271 P1-2, measured on ``_engine``: a mode of ``a&b`` rendered
+        as ``a&amp;amp;b``. Asserting the double-escaped form is absent keeps
+        the rule ("raw into ``kv``") from drifting back.
+        """
+        (self.root / "data" / "health.json").write_text(json.dumps({
+            "pid": 4242, "running": True, "phase": "running", "mode": "a&b<c",
+            "degraded": False, "code_commit": "abcdef1",
+            "last_loop_at": "2026-12-03T11:59:00+00:00",
+            "started_at": "2026-12-03T09:00:00+00:00",
+            "active_assignments": 1,
+        }), encoding="utf-8")
+        page = self.page()
+        self.assertNotIn("&amp;amp;", page)
+        self.assertNotIn("&amp;lt;", page)
+
+    def test_an_arbitration_count_has_a_sample_row_behind_it(self):
+        """P2: a number with no nameable row is a number nobody can check."""
+        window = self.window("24h")
+        self.assertEqual(window["counts"]["arbitrations"], 1)
+        families = [row["family"] for row in window["samples"]]
+        self.assertIn("arbitrations", families)
 
     def test_the_health_snapshot_is_read_when_present(self):
         (self.root / "data" / "health.json").write_text(json.dumps({

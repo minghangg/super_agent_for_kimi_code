@@ -94,6 +94,12 @@ def activity(root: Path, doc: dict, cfg, now: datetime,
         # start disagreeing about one number.
         window["counts"]["arbitrations"] = _count(
             out["arbitrations"], now, hours)
+        # An arbitration has no event row, so it would otherwise be the one
+        # number on the page with nothing behind it (QA 7376131271 P2). Its
+        # samples come from the frames that own the fact, merged into the same
+        # list so the table keeps one shape.
+        window["samples"].extend(
+            arbitration_samples(out["arbitrations"], now, hours))
         window["total"] = sum(count for count in window["counts"].values()
                               if count is not None)
         out["windows"].append(window)
@@ -215,6 +221,31 @@ def _count(found: dict, now: datetime, hours: int) -> int | None:
     return sum(1 for row in found["rows"] if row["epoch"] >= cutoff)
 
 
+def arbitration_samples(found: dict, now: datetime, hours: int) -> list[dict]:
+    """The window's newest arbitrations as sample rows, at most one family's worth.
+
+    An arbitration is a frame in ``index.json``, not a line in ``events.jsonl``,
+    so :func:`sample` cannot build its detail from an event. The detail names the
+    frame's own facts instead, and the family key is ``arbitrations`` — the same
+    key the count uses, which is what makes a row findable from its number.
+    """
+    if not found.get("ok"):
+        return []
+    cutoff = (now - timedelta(hours=hours)).timestamp()
+    out = []
+    for row in found["rows"]:
+        if row["epoch"] < cutoff:
+            continue
+        if len(out) >= SAMPLE_PER_FAMILY:
+            break
+        out.append({"at": row["at"], "at_local": row["at_local"],
+                    "family": "arbitrations", "type": ARBITRATION_PREFIX.rstrip(":"),
+                    "thread": row.get("thread") or "",
+                    "detail": f"issue={row.get('issue')}",
+                    "epoch": row["epoch"]})
+    return out
+
+
 __all__ = ["ARBITRATION_PREFIX", "EVENTS_NAME", "EVENT_FAMILIES", "MAX_BYTES",
            "SAMPLE_PER_FAMILY", "SCAN_ROWS", "WINDOWS", "activity",
-           "arbitrations", "family_of", "sample"]
+           "arbitration_samples", "arbitrations", "family_of", "sample"]

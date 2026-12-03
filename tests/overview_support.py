@@ -120,3 +120,12 @@ def labels_cache() -> dict:
     }
 
 
+def delivery_state(*, stats: dict, pending: dict | None = None) -> dict:
+    """A ``delivery_watch_state.json`` body shaped like the writer's.
+
+    ``stats`` is written as given, which is the point: a state file older than
+    #163 has **no** ``breaker_dropped`` key, and that absence is what makes the
+    page's breaker count ``None`` (QA 7376131271 P1-1).
+    """
+    return {"pending": dict(pending or {}), "stats": dict(stats),
+            "baseline_established": True, "breakers": {}}

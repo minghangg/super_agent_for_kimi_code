@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import html
 
+from . import workbench_ui_overview_values as values
 from . import workbench_ui_query as query_mod
 from .workbench_ui_page import kv, page, table, warnings
 from .workbench_ui_shell import UNKNOWN, refusal
@@ -74,7 +75,7 @@ def _inflight(found: dict) -> str:
         return head + note + '<p class="empty">无记录：当前没有在飞 assignment。</p>'
     cells = [[_issue(item), html.escape(item["repo"] or UNKNOWN),
               html.escape(item["state_label"]),
-              _hands(item), _duration(item.get("quiet_s")),
+              _hands(item), values.duration(item.get("quiet_s")),
               html.escape(item["updated_local"]) or UNKNOWN]
              for item in found["rows"]]
     out = head + note + table(INFLIGHT_HEADERS, cells, caption="在飞 assignment",
@@ -141,7 +142,7 @@ def _reach(found: dict) -> str:
 def _window(window: dict) -> str:
     """One window: four counts over its own rows, then a sample."""
     counts = window.get("counts") or {}
-    cells = [[html.escape(title), _num(counts.get(key))]
+    cells = [[html.escape(title), values.num(counts.get(key))]
              for key, title in FAMILY_TITLES]
     body = [(f'<h3>{html.escape(window["title"])}'
              f'（自 {html.escape(window["since_local"]) or UNKNOWN}）</h3>')]
@@ -200,20 +201,26 @@ _LEVEL_WORDS = {"ok": "正常", "warn": "需要留意", "bad": "异常", "unknow
 
 
 def _engine(engine: dict) -> str:
-    """pid, code commit and the degraded flag, with the one colour verdict."""
+    """pid, code commit and the degraded flag, with the one colour verdict.
+
+    **Every value handed to :func:`kv` here is raw text.** ``kv`` escapes both
+    sides itself, so a caller that escapes first prints ``a&amp;amp;b`` for a
+    value containing ``&`` (QA 7376131271 P1-2). That rule is stated once, at
+    :func:`_text`, and this block is its first reader.
+    """
     level = str(engine.get("level") or "unknown")
     cls = LEVELS.get(level, LEVELS["unknown"])
     word = _LEVEL_WORDS.get(level, _LEVEL_WORDS["unknown"])
     evidence = dict(engine.get("commit") or {})
     inner = [kv([
-        ("引擎 pid", _text(engine.get("pid"))),
-        ("模式", _text(engine.get("mode"))),
-        ("最近一轮", _text(engine.get("last_loop_at"))),
-        ("代码提交", _text(engine.get("code_commit"))),
-        ("当前 HEAD", _text(evidence.get("head"))),
+        ("引擎 pid", values.text(engine.get("pid"))),
+        ("模式", values.text(engine.get("mode"))),
+        ("最近一轮", values.text(engine.get("last_loop_at"))),
+        ("代码提交", values.text(engine.get("code_commit"))),
+        ("当前 HEAD", values.text(evidence.get("head"))),
         ("是否降级", "是" if engine.get("degraded") else
          ("否" if engine.get("found") else UNKNOWN)),
-        ("活动 assignment", _text(engine.get("active_assignments"))),
+        ("活动 assignment", values.text(engine.get("active_assignments"))),
     ])]
     if evidence.get("hint"):
         inner.append(f'<p class="hint">{html.escape(evidence["hint"])}</p>')
@@ -221,7 +228,13 @@ def _engine(engine: dict) -> str:
 
 
 def _delivery(alert: dict) -> str:
-    """The delivery alert: pending, today's drops, the breaker count."""
+    """The delivery alert: pending, today's drops, the breaker count.
+
+    The three counts go through :func:`_num_text` rather than :func:`_num`:
+    ``kv`` escapes its values, so the markup form (``<span class="none">—</span>``)
+    would reach the reader as visible tags — which is exactly what happened when
+    ``stats.breaker_dropped`` was absent, and what QA 7376131271 P1-1 measured.
+    """
     if not alert.get("ok"):
         return _section(
             LEVELS["bad"], "投递告警", "不可信",
@@ -236,10 +249,10 @@ def _delivery(alert: dict) -> str:
     level = "bad" if red else "ok"
     word = "异常" if red else "正常"
     inner = [kv([
-        ("待投递（等 PM 收据）", _num(alert.get("pending"))),
-        ("今日未投递", _num(alert.get("undelivered_today"))),
-        ("今日熔断丢弃", _num(alert.get("breaker_dropped_today"))),
-        ("统计日期", _text(alert.get("stats_date"))),
+        ("待投递（等 PM 收据）", values.num_text(alert.get("pending"))),
+        ("今日未投递", values.num_text(alert.get("undelivered_today"))),
+        ("今日熔断丢弃", values.num_text(alert.get("breaker_dropped_today"))),
+        ("统计日期", values.text(alert.get("stats_date"))),
     ])]
     if alert.get("breakers"):
         inner.append(warnings(
@@ -279,7 +292,7 @@ def _projects(view: dict) -> str:
     rows = []
     for row in view.get("projects") or []:
         rows.append([_project_link(row), html.escape(row.get("repo") or UNKNOWN),
-                     _num(row.get("in_flight")), _held_cell(held, row),
+                     values.num(row.get("in_flight")), _held_cell(held, row),
                      html.escape(row.get("last_activity") or "") or
                      f'<span class="none">{UNKNOWN}</span>'])
     body.append(table(["项目", "repo", "在飞", "挂起", "最近活动"], rows,
@@ -303,7 +316,7 @@ def _held_cell(held: dict, row: dict) -> str:
     repo = str(row.get("repo") or "").lower()
     if not repo:
         return f'<span class="none">{UNKNOWN}</span>'
-    return _num((held.get("by_repo") or {}).get(repo))
+    return values.num((held.get("by_repo") or {}).get(repo))
 
 
 def _held_note(held: dict) -> str:
@@ -321,50 +334,13 @@ def _held_note(held: dict) -> str:
     total = held.get("total")
     at = held.get("at") or "未知时间"
     parts = [(f"挂起（stage:on-hold）共 <span class=\"chip\">"
-              f"{_num(total)}</span> 张，标签缓存取自 {html.escape(at)}。")]
+              f"{values.num(total)}</span> 张，标签缓存取自 {html.escape(at)}。")]
     unattributed = held.get("unattributed")
     if unattributed:
         parts.append(f"其中 {int(unattributed)} 张在台账与 index.issues 里都没有记录，"
                      "归属不了哪个项目，未计入上表——"
                      "标签缓存只保存最近一次刷新过的那个仓库。")
     return f'<p class="hint">{"".join(parts)}</p>'
-
-
-# ----------------------------------------------------------------- formatting
-def _duration(seconds) -> str:
-    """A quiet time as a short phrase; ``None`` prints 「—」, never 「0 秒」.
-
-    Local rather than shared with ``workbench_ui_health_page._age``: that one
-    stops at 「小时」 and this one needs days, because an assignment can sit for
-    a week. Folding them would change what an existing page prints.
-    """
-    if seconds is None:
-        return f'<span class="none">{UNKNOWN}</span>'
-    try:
-        value = float(seconds)
-    except (TypeError, ValueError):
-        return f'<span class="none">{UNKNOWN}</span>'
-    if value < 90:
-        return f"{value:.0f} 秒"
-    if value < 5400:
-        return f"{value / 60:.0f} 分"
-    if value < 172800:
-        return f"{value / 3600:.1f} 小时"
-    return f"{value / 86400:.1f} 天"
-
-
-def _num(value) -> str:
-    """A count, or 「—」. ``0`` stays ``"0"``: none recorded and zero differ."""
-    if value is None or value == "" or isinstance(value, bool):
-        return f'<span class="none">{UNKNOWN}</span>'
-    return str(int(value))
-
-
-def _text(value) -> str:
-    """A field as text, 「—」 when absent — never the word ``None``."""
-    if value is None or value == "" or isinstance(value, bool):
-        return UNKNOWN
-    return html.escape(str(value))
 
 
 __all__ = ["FAMILY_TITLES", "INFLIGHT_HEADERS", "LEVELS", "render_overview"]
