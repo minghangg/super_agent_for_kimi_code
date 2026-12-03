@@ -40,16 +40,26 @@ WORKBENCH_NAME = "".join(("Lai", "ke", "_work", "_with", "_agent"))
 
 
 def _prose(path: Path) -> list[str]:
-    """Body lines only: no blanks, no heading, no ``>`` preamble lines.
+    """Body lines only: no blanks, no heading, no ``>`` preamble lines,
+    and no layer metadata.
 
     The preamble states where the file came from and differs between the two
     copies by design (one points at the workbench, one at the package), so
     comparing it would flag the very difference that is correct.
+
+    The layer metadata is the same kind of intended difference. Every shipped
+    rule file carries a ``适用范围:``/``版本:`` front-matter block and a
+    closing pointer to the layers below it (#192); a private workbench copy
+    need not. They are not rule lines, so they are not what this gate counts.
     """
     out = []
     for line in path.read_text(encoding="utf-8").splitlines():
         s = line.strip()
         if not s or s.startswith("#") or s.startswith(">"):
+            continue
+        if s == "---" or s.startswith("适用范围:") or s.startswith("版本:"):
+            continue
+        if s.startswith("**本层只写"):
             continue
         out.append(s)
     return out

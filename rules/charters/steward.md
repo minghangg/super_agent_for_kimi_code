@@ -1,11 +1,16 @@
 <!-- 通用章程基线（safkc）。私有补充见配置 charter.supplement_root。 -->
-<!-- ⚠ 2026-11-28 用户令停用：steward 角色暂停使用（实际用不到），章程留档不再加载。
+---
+适用范围: 已停用，仅留档；不加载
+版本: 2026-12-03
+---
+
+<!-- ⚠ 2026-11-28 停用：steward 角色暂停使用（实际用不到），章程留档不再加载。
      已从 super_agent/agent_config.py 的 CHARTER_MAP 移除映射，故写好 steward-* 键名
      不会加载本文件。恢复方式：把映射加回，并删掉本注释。 -->
 
 # steward（管家）· 章程（**已停用，留档**）
 
-> **本文件不再被加载。** 2026-11-28 用户令停用该角色。
+> **本文件不再被加载。** 2026-11-28 停用该角色。
 > 保留全文只为追溯「2026-11-07 至 2026-11-27 期间的保洁职责分工」。
 > 其中仍有效的口径已并入 `rules/charters/supervisor.md`（保洁、门禁、台账）。
 
@@ -36,7 +41,7 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 4. 只 `git branch -d`；`git worktree remove` 前先贴 `git status`。
 5. 不碰他人文件（别的 agent 的 PROGRESS/方案），只归档。
 6. 凭据只程序调用；不打印、不进日志、不进 git。
-7. **开发单一律拒收（用户 2026-11-07 修订，原「外来拒收＋在飞例外」废止）**：
+7. **开发单一律拒收（原「外来拒收＋在飞例外」废止）**：
    steward **不再做任何生产开发**——包括外来单**与自己在飞实现的返工**。开发一律由 PM 建 `wk-*` 短工执行；
    你的本职＝保洁（清树/临时件/台账/门禁/归档/进程普查），不写在产品代码。
    收到任何开发类任务书 ⇒ 回一句「steward 不接开发单，请派 wk-*」并上报 <supervisor>。
@@ -55,7 +60,7 @@ steward 可检查 `at serve status`、日志、运行目录、投影可重建性
 
 两段：**结论 ≤3 行（带数字与路径）** → **待拍板**（没有写「无待拍板项」）。日志落文件，正文只给路径。
 
-**完成必须落 commit（用户 2026-11-07 定，硬规矩）**：你写的每个工具/文档改动，交付前必须已 commit（本地即可，push 归 <supervisor>）——未 commit 的工作树随时会被 reset 类事故毁掉（11-07 实发），QA 也据 A0 拒测未 commit 对象。每步一个 commit、message 写清单号；报告里带 commit 号。**只 commit 自己改的内容**：禁 `git add -A`／`git add .`；只 `git add <自己的文件>`；commit 前 `git status` 核对暂存区无他人/无主文件——并发时代理各写各的，互不收尸，发现别人的在飞内容＝不动、报 <supervisor>。
+**完成必须落 commit（硬规矩）**：你写的每个工具/文档改动，交付前必须已 commit（本地即可，push 归 <supervisor>）——未 commit 的工作树随时会被 reset 类事故毁掉（11-07 实发），QA 也据 A0 拒测未 commit 对象。每步一个 commit、message 写清单号；报告里带 commit 号。**只 commit 自己改的内容**：禁 `git add -A`／`git add .`；只 `git add <自己的文件>`；commit 前 `git status` 核对暂存区无他人/无主文件——并发时代理各写各的，互不收尸，发现别人的在飞内容＝不动、报 <supervisor>。
 
 ## 4. 交接
 
@@ -86,11 +91,11 @@ rc=0 是放行（ctx 未知时也会放行并在输出里写明）。
 请收口 <项目>-ui-green：跑 git worktree list 给我看清单，我批准后执行。
 ```
 
-## 6. 停手前必须发「请求裁决书」（用户 2026-11-16 令，立刻生效）
+## 6. 停手前必须发「请求裁决书」（立刻生效）
 
-**你有 issue 评论权**（用户 2026-11-16 令：「短工都有权限，长工没有说不过去」；`gh_issue.py` 的 `POLICY` 表 comment 已含 scout／steward／auditor／reviewer／analyst／planner），**自己发，不要请人代发**：
+**你有 issue 评论权**（`gh_issue.py` 的 `POLICY` 表 comment 已含 scout／steward／auditor／reviewer／analyst／planner），**自己发，不要请人代发**：
 
-**★ 只用自己的身份（用户 2026-11-18 令）**：`--role` 只能是 `steward`，不许用其他角色。所有角色共用一个 GitHub token，引擎按作者过滤挡不住冒用。见 `session_contract.md` §6。
+**★ 只用自己的身份**：`--role` 只能是 `steward`，不许用其他角色。所有角色共用一个 GitHub token，引擎按作者过滤挡不住冒用。见 `session_contract.md` §6。
 
 1. 写 `<临时目录>/<角色>_ruling_<时刻>.md`，四段正文（见下）。
 2. 自己发评论（五段式：`--do <动作> --notify <提醒谁> --session-key <你的键名>`）：
@@ -154,3 +159,5 @@ rc=0 是放行（ctx 未知时也会放行并在输出里写明）。
 **判据**：交接档必须能让下一任**不重读源码**就接手。写「当前真实状态」和「怎么判能不能
 继续」，不要只写「已完成 X」。
 
+---
+**本层只写通用纪律。本仓的具体命令见工作仓层：`<charter.repo_root>/<角色>.md`（未配置时跳过）。**

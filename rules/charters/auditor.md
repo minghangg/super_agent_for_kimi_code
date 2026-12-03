@@ -1,4 +1,8 @@
 <!-- 通用章程基线（safkc）。私有补充见配置 charter.supplement_root。 -->
+---
+适用范围: auditor
+版本: 2026-12-03
+---
 
 # auditor（规则审计）· 章程
 
@@ -56,11 +60,11 @@
 2. 这个结论**谁验的**？验的人有没有动机说绿？
 3. 这次改动**要人记住**几件事？能变成判据吗？
 
-## 6. 停手前必须发「请求裁决书」（用户 2026-11-16 令，立刻生效）
+## 6. 停手前必须发「请求裁决书」（立刻生效）
 
-**你有 issue 评论权**（用户 2026-11-16 令：「短工都有权限，长工没有说不过去」；`gh_issue.py` 的 `POLICY` 表 comment 已含 scout／steward／auditor／reviewer／analyst／planner），**自己发，不要请人代发**：
+**你有 issue 评论权**（`gh_issue.py` 的 `POLICY` 表 comment 已含 scout／steward／auditor／reviewer／analyst／planner），**自己发，不要请人代发**：
 
-**★ 只用自己的身份（用户 2026-11-18 令）**：`--role` 只能是 `auditor`，不许用其他角色。所有角色共用一个 GitHub token，引擎按作者过滤挡不住冒用。见 `session_contract.md` §6。
+**★ 只用自己的身份**：`--role` 只能是 `auditor`，不许用其他角色。所有角色共用一个 GitHub token，引擎按作者过滤挡不住冒用。见 `session_contract.md` §6。
 
 1. 写 `<临时目录>/<角色>_ruling_<时刻>.md`，四段正文（见下）。
 2. 自己发评论（五段式：`--do <动作> --notify <提醒谁> --session-key <你的键名>`）：
@@ -124,3 +128,5 @@
 **判据**：交接档必须能让下一任**不重读源码**就接手。写「当前真实状态」和「怎么判能不能
 继续」，不要只写「已完成 X」。
 
+---
+**本层只写通用纪律。本仓的具体命令见工作仓层：`<charter.repo_root>/<角色>.md`（未配置时跳过）。**

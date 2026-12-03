@@ -1,8 +1,12 @@
 <!-- 换血流程（safkc 通用基线）。私有补充见配置 charter.supplement_root。 -->
+---
+适用范围: SR / PM / QA / AT / SC（换血发起方与被执行方）
+版本: 2026-12-03
+---
 
 # 换血（rotation）：把角色从一个会话交到下一个
 
-> 用户 2026-11-20 令：长命工种全部支持；演练只做 PM 一个 ＋ 长命一个；**不用 supervisor 演练**；运维单放工作台私有仓，正文放规则，每周关单重建。
+> 长命工种全部支持；演练只做 PM 一个 ＋ 长命一个；**不用 supervisor 演练**；运维单放工作台私有仓，正文放规则，每周关单重建。
 
 ## 0. 三条铁律
 
@@ -29,7 +33,7 @@ PM 换血只带 approved 调度包、当前路由阶段和异常队列；新 PM 
 | 5 | 换登记 ＋ 归档 | `python -m super_agent.sessions_ledger set <键> <新sid>` 然后 `archive <旧sid>` | `session.rotated` 与 `session.archived` 都落事件流 |
 | 6 | 写记录 | `python -m super_agent.rotation record --key <键> --trigger-reason … --ordered-by … --handoff-doc …` | 记录贴进运维单 |
 
-**新建会话＝两条命令，不是一条（用户 2026-11-20 定）**：warmup 只在 `if not args.no_activate and not args.session` 时跑，所以**建会话时不带 `--no-activate`，复用会话时才带**。
+**新建会话＝两条命令，不是一条**：warmup 只在 `if not args.no_activate and not args.session` 时跑，所以**建会话时不带 `--no-activate`，复用会话时才带**。
 
 ```bash
 # 第一遍：只建会话 + warmup（读契约 + 读章程 + 告知键名）
@@ -42,7 +46,7 @@ python -m super_agent.dispatch_cli --session <新sid> --detach --no-activate \
   --timeout 300 --task "<真正要做的事>"
 ```
 
-**别用 `--task ""` 建会话（2026-11-21 修）**：空字符串在 `if not args.task` 里是 falsy，和「根本没传 `--task`」走同一分支，argparse 直接报 `--task is required`。有人用单个空格绕过去——能跑，但教坏后人。现在用 `--create-session`：它声明「只要会话，不要任务」，空任务合法。旧名 `--activate-only` 仍可用。
+**别用 `--task ""` 建会话**：空字符串在 `if not args.task` 里是 falsy，和「根本没传 `--task`」走同一分支，argparse 直接报 `--task is required`。有人用单个空格绕过去——能跑，但教坏后人。现在用 `--create-session`：它声明「只要会话，不要任务」，空任务合法。旧名 `--activate-only` 仍可用。
 
 **为什么分两遍**：两轮各拿各的 `--timeout` 预算。合成一条时 warmup 占掉一轮，主任务赶不上就报 `round did not start within 120s`，而 warmup 其实成功了。
 
@@ -54,7 +58,7 @@ python -m super_agent.dispatch_cli --session <新sid> --detach --no-activate \
 
 **别用 `--no-activate` 建会话**——那会跳过 warmup，新会话读不到契约与章程，「换了会话但没换到位」。真发生了就补：用 `dispatch_cli.warmup_prompt(<charter>, <新键>)` 生成文本，作为一条 task 发进去。
 
-**第 4 步不可省（用户 2026-11-20 令）**：新会话是用默认模型建的，**换血不得改变模型**——用户可能手工给这个角色调过模型，那个选择是长期决定，不是本次换血的副产品。换血只换会话，不换模型。
+**第 4 步不可省**：新会话是用默认模型建的，**换血不得改变模型**——用户可能手工给这个角色调过模型，那个选择是长期决定，不是本次换血的副产品。换血只换会话，不换模型。
 
 - 判据写法：换血前后各读一次 `usage.record.model`，**必须相同**。
 - 模型别名以 `GET /api/v1/models` 返回的 `provider/model` 为准；`provider` 的正确写法是 `provider/model-alias`（**不是**双写 `provider/provider/...`，后者报 `40001 not configured`）。
@@ -156,7 +160,7 @@ python -m super_agent.rotation check --key <键> [--feed-since <归档时刻 epo
 
 **为什么手工不用 cron**：cron 挂在 supervisor 会话上，换血即失效——正是本单在治的病。正文写「上次重建日期」，让忘记可见。
 
-### 6.1 每次换血的七步（用户 2026-11-20 令）
+### 6.1 每次换血的七步
 
 **运维单平时挂着 `stage:on-hold`（引擎不扫）。换血时临时摘掉，靠它的评论通知驱动流程，完成后再挂回去。**
 
@@ -182,9 +186,12 @@ python -m super_agent.rotation check --key <键> [--feed-since <归档时刻 epo
 
 `state/asst_handoff/rotation_<角色>_<时刻>.md`，30 天。**不是真源**：删掉它，运维单上的记录仍然完整。这条是验收判据。
 
-## 8. 演练范围（用户令）
+## 8. 演练范围
 
 - 覆盖：一个长命（`scout`）＋ 一个 `pm-*`
-- **不做**：supervisor（用户令）、其余同类型（机制相同，逐一无收益）
+- **不做**：supervisor、其余同类型（机制相同，逐一无收益）
 
 运维单正文须写明这一点，避免后人以为全部演练过。
+
+---
+**本层只写通用纪律。本仓的具体命令见工作仓层：`<charter.repo_root>/<角色>.md`（未配置时跳过）。**

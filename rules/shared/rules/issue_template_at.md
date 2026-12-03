@@ -1,3 +1,8 @@
+---
+适用范围: AT（analyst）与 SR（批准方）
+版本: 2026-12-03
+---
+
 # AT 需求草稿与需求包模板
 
 > supervisor 创建草稿 Issue；AT 在 Issue 评论发布版本化需求包。AT 不再另写一份待粘贴的技术方案正文。
@@ -47,3 +52,6 @@ READY 不是批准；批准不是 QA 通过。PM 只取 `requirements packet`，
 - T2 降为同会话方案开发或跳过方案 QA：拒绝。
 - 同 revision 改变语义：拒绝，必须递增 revision。
 - 旧版本交付、QA、verdict、问卷或 outbox：不得推进当前状态。
+
+---
+**本层只写通用纪律。本仓的具体命令见工作仓层：`<charter.repo_root>/<角色>.md`（未配置时跳过）。**

@@ -1,3 +1,8 @@
+---
+适用范围: 规则维护者（所有改动 rules/** 的角色）
+版本: 2026-12-03
+---
+
 # 规则索引：条款 ↔ 能力／skill／工具／代码落点
 
 > 立规：#197，用户 2026-12-03 令。政策条文在 `rules/charters/session_contract.md` §9
@@ -45,7 +50,7 @@ PY
 | 文件 | 角色／用途 | 关键条款 | 强制点（谁判、判什么） |
 |---|---|---|---|
 | `rules/charters/session_contract.md` | 全会话契约，所有角色适用 | §1 思考英文／输出精准；§2 写码前检查顺序；§3 一个真源；§3.1 派令≤3行；§4 AT 分支协议；§6 只用自己的身份；§8 等待用事件；§9 执行者通用规范 | `warmup` 注入；`markers.py` 解析评论首行；`keyname_scan.py` 查键名 |
-| `rules/charters/worker.md` | 一次性执行者 | §1 接单门禁；§3 实现纪律（交付必须本地 commit）；§3.0.1 超时不得替代定位；§3.0.2 测试等待要经济；§3.1 文件规模；§3.1.0 公共抽象；§3.1.0b 命名与注释；§3.1.1 超线文件边改边打扫；§4 交付评论顺序 | `tools/module_size.py` 行数闸；`tools/delivery_check.py` 交付自检；`full_suite_guard.py` **放行** `wk-*` 跑全量（交付前必跑，2026-12-01 令），只拒 `pm-*` |
+| `rules/charters/worker.md` | 一次性执行者 | §1 接单门禁；§3 实现纪律（交付必须本地 commit）；§3.0.1 超时不得替代定位；§3.0.2 测试等待要经济；§3.1 文件规模；§3.1.0 公共抽象；§3.1.0b 命名与注释；§3.1.1 超线文件边改边打扫；§4 交付评论顺序 | `tools/module_size.py` 行数闸；`tools/delivery_check.py` 交付自检；`full_suite_guard.py` **放行** `wk-*` 跑全量（交付前必跑），只拒 `pm-*` |
 | `rules/charters/qa.md` | 独立验证 | §3 验证顺序与全量时机；§3.1 文件规模审计；§4/§5 结论格式与 fix packet；§5.2 只验本单范围 | `markers.py` 读 `fix_needed`；`tools/module_size.py`；`tools/delivery_check.py` |
 | `rules/charters/pm.md` | 弱 PM · 确定性调度 | §1 唯一输入；§2 下一跳由路由器给出；§2.1 第二次退回必须停手；§3 派单唯一入口；§3.1 短令只写坐标；§3.4 建会话三目录 | `super_agent.pm_router` 出 `target_role`；`tools/pm_dispatch.py` 四步链；`markers.py` 读 `verdict` |
 | `rules/charters/supervisor.md` | 建单、批准、裁决、关单 | §0 每单先选分支；§2 用户交互；§2.1 评论不等于送达；§2.2 重启引擎三判据；§3 批准；§5 最终关单与小单 L3 欠账 | `requirements approve` 绑 hash；`cli unblock` 恢复分支切换；`ctx_gate` 看 `busy=` |
@@ -55,7 +60,10 @@ PY
 | `rules/charters/reviewer.md` | 独立复核 | §1 两种复核；§4 复核清单；§6 请求裁决书 | `gh_issue.py`；`delivery_check.py` 参照 |
 | `rules/charters/auditor.md` | 规则层审计 | §1 四视角建议；§2 红线 | `gh_issue.py` 评论留档 |
 | `rules/charters/planner.md` | 需求结构辅助 | §1 可做什么；§2 不能做什么 | `requirements validate` |
-| `rules/charters/steward.md` | **已停用（2026-11-28 用户令），仅留档** | 全文不再加载；仍有效的保洁口径已并入 `supervisor.md` | 无落点；`CHARTER_MAP` 已移除该键，故 `steward-*` 键不加载本文件 |
+| `rules/charters/steward.md` | **已停用（仅留档）** | 全文不再加载；仍有效的保洁口径已并入 `supervisor.md` | 无落点；`CHARTER_MAP` 已移除该键，故 `steward-*` 键不加载本文件 |
+| `rules/rules_layers.md` | 规则三层说明（全角色／规则维护者） | §1 三层各写什么；§2 角色读几层；§3 链式指针占位符；§4 文件头元数据；§5 本单搬家记录 | `charters.charter_layers`；两层模板；`tests/test_rules_index.py` 覆盖 |
+| `rules/templates/workbench_layer.md` | 工作仓层模板（复制后生效） | 测试命令、体量判据、超限文件基准、拆分后必跑、全量归属、自检、cwd、跨项目来历表 | 判据 1 语言绑定的落点 |
+| `rules/templates/project_layer.md` | 项目层模板（复制后生效） | 单项目命令、边界禁止项、专属来历、实测数字、协作事实 | 判据 2 单项目来历的落点 |
 
 ## 4. `rules/shared/` 逐文件登记
 
@@ -66,6 +74,9 @@ PY
 | `rules/shared/rules/newtrack_common.md` | rules | safkc 通用纪律（全角色） | §1 真源与临时件；§2 命令时限（>15 秒后台）；§3 先建单再工作；§4 版本与交付；§5 上下文与换血 |
 | `rules/shared/skills/delivery_check.md` | skills | worker 交付前自检 skill | 七条检查 → `tools/delivery_check.py`；页面模块只告警 → `is_page_module()` |
 | `rules/shared/skills/engine_incremental_architecture.md` | skills | `engine.py` 增量维护指引 | §四 四类必须去新模块；§7.1 全量归属；§十一 超线文件净降 → `tools/module_size.py` |
+| `rules/rules_layers.md` | 说明 | 规则三层：全局／工作仓／项目各写什么、角色读几层、指针写法、搬家记录 | §1 判据 A／B → 两层模板；§2 角色表 → `charters.charter_layers`；§5 搬家记录 |
+| `rules/templates/workbench_layer.md` | 模板 | 工作仓层模板（命令、体量判据、基准、自检、cwd）＋跨项目来历表 | §9 来历→工作仓层；语言绑定判据的落点 |
+| `rules/templates/project_layer.md` | 模板 | 项目层模板（单项目命令、边界、专属来历、实测数字） | §3 来历→项目层；§4 实测基准 |
 
 ## 5. 条款 → 机制落点（只登记**可机器判**的条款）
 

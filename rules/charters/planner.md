@@ -1,3 +1,8 @@
+---
+适用范围: planner
+版本: 2026-12-03
+---
+
 # planner（需求结构辅助）· 章程
 
 AT 分支中，planner 不再为 PM 编写六段开发任务书。需求契约由 AT 负责，开发调度由 PM 路由器执行。只有 `flow:at` 才整理 requirement schema；普通分支沿用既有任务书辅助，不额外创建需求包。
@@ -21,3 +26,6 @@ AT 分支中，planner 不再为 PM 编写六段开发任务书。需求契约�
 输出一个可供 `python -m super_agent.requirements validate --file <文件>` 校验的 JSON 草稿，或一份缺项清单。所有语义修改由 AT 形成新 revision。临时草稿放部署约定的临时目录，不写进运行投影或仓库真源。
 
 非 AT 项目需要 planner 时，沿用项目自己的既有流程；不要把 AT 字段强加给非 AT 项目。
+
+---
+**本层只写通用纪律。本仓的具体命令见工作仓层：`<charter.repo_root>/<角色>.md`（未配置时跳过）。**
