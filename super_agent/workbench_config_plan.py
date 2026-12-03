@@ -67,4 +67,27 @@ def rel(root, path) -> str:
         return str(path)
 
 
-__all__ = ["IMMEDIATE", "NEEDS_RESTART", "NEXT_DISPATCH", "plan", "rel", "rooted"]
+def tree_state(root) -> dict:
+    """``rel -> (mtime_ns, size)`` for every entry under ``root`` (判据 5)。
+
+    The measurement a preview's zero-write proof is written in. ``lstat`` rather
+    than ``stat`` so a symlink is compared as itself; an unreadable entry is
+    recorded by name with a marker rather than skipped, because a preview that
+    quietly ignored a directory it could not stat would be measuring less than it
+    claims. Lives here because it reads a tree and nothing else — the service
+    calls it, it does not know what a plan is.
+    """
+    base = Path(root)
+    out: dict = {}
+    for path in sorted(base.rglob("*")):
+        try:
+            stat = path.lstat()
+        except OSError:
+            out[path.relative_to(base).as_posix()] = ("unreadable", 0)
+            continue
+        out[path.relative_to(base).as_posix()] = (stat.st_mtime_ns, stat.st_size)
+    return out
+
+
+__all__ = ["IMMEDIATE", "NEEDS_RESTART", "NEXT_DISPATCH", "plan", "rel", "rooted",
+           "tree_state"]

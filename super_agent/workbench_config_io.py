@@ -25,6 +25,7 @@ owns the transaction; an import is one more plan.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from . import workbench_backup_plan as plan_mod
@@ -88,8 +89,34 @@ def export_paths(root, doc: dict) -> list[tuple[str, Path]]:
     label = projects.rel(root, table)
     if not label or Path(label).is_absolute():
         label = table.name
-    return [("config/agent.json", Path(root) / "config" / "agent.json"),
-            (label, table)]
+    out = [("config/agent.json", Path(root) / "config" / "agent.json"),
+           (label, table)]
+    profiles = _model_profiles_path(root, doc)
+    if profiles is not None:
+        plabel = projects.rel(root, profiles)
+        if not plabel or Path(plabel).is_absolute():
+            plabel = profiles.name
+        out.append((plabel, profiles))
+    return out
+
+
+def _model_profiles_path(root, doc: dict):
+    """The declared model-profile table, or ``None`` when the document names none.
+
+    #179 第 2 项 promises ``model_profiles`` in the package, and until this line
+    the export carried two JSON files and no table. The key has two spellings
+    (``engine.model_profiles_path`` and ``models.profiles_file``) and the write
+    side already reads both in that order
+    (:func:`super_agent.workbench_config_ops.model_update`), so the order is
+    copied rather than re-decided — two resolutions of one key is how an export
+    and a save disagree about which table is in force.
+    """
+    declared = str((doc.get("engine") or {}).get("model_profiles_path")
+                   or (doc.get("models") or {}).get("profiles_file") or "").strip()
+    if not declared:
+        return None
+    path = Path(os.path.expanduser(declared))
+    return path if path.is_absolute() else Path(root) / path
 
 
 def export(root, doc: dict | None = None) -> dict:

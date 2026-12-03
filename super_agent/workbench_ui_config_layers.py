@@ -68,7 +68,25 @@ def render(data: dict) -> str:
         rows, caption="每类角色读哪几个文件", empty="没有可预演的会话名"))
     body.append('<p class="hint">全局层随包分发（git 更新），不进导出包、不经导入写。'
                 '改根用 L1／L2 两个表单。</p>')
+    body.append(_checklist(view.get("migration") or []))
     return "".join(body)
+
+
+def _checklist(rows: list) -> str:
+    """#179 第 4 项: what this machine still needs after a package landed here.
+
+    Printed only when there is something to say — an empty table reads as
+    "nothing to check", which is a different claim from "no import has run yet".
+    """
+    if not rows:
+        return ""
+    return table(
+        ["迁移项", "当前值", "状态", "说明"],
+        [[html.escape(str(row.get("item") or "")),
+          html.escape(str(row.get("value") or "")),
+          "可" if row.get("state") == "ok" else "需处理",
+          html.escape(str(row.get("note") or "—"))] for row in rows],
+        caption="迁移检查单（导入后按本机实际核对）", empty="")
 
 
 __all__ = ["render", "view"]

@@ -253,5 +253,60 @@ class TestRootWrites(_Base):
         self.assertIn("目录不存在", made["errors"][0])
 
 
+class TestPackageCompleteness(_Base):
+    """正文 第 1–4 项: the package carries the whole configuration, and says what
+    this machine must still do."""
+
+    def test_the_model_profiles_table_travels(self):
+        profiles = self.root / "config" / "model_profiles.json"
+        profiles.write_text(json.dumps({"profiles": {"qa": {"model": "m"}}}),
+                            encoding="utf-8")
+        doc = _doc(str(self.repo_layer))
+        doc["engine"] = {"model_profiles_path": "config/model_profiles.json"}
+        out = service.export(self.root, doc, "config_export", {})
+        self.assertTrue(out["ok"], out)
+        package = json.loads(out["text"])
+        self.assertIn("config/model_profiles.json", package["files"])
+        self.assertEqual(package["files"]["config/model_profiles.json"]["profiles"],
+                         {"qa": {"model": "m"}})
+
+    def test_an_import_writes_every_file_of_the_package(self):
+        table = self.root / "allowlist.json"
+        table.write_text(json.dumps({"schema_version": 1, "projects": {}}),
+                         encoding="utf-8")
+        made = service.apply(self.root, _doc(), "config_import", {
+            "files": {"config/agent.json": {"paths": {"state_dir": "data"}},
+                      "allowlist.json": {"schema_version": 1,
+                                         "projects": {"p": {"repo": "o/r",
+                                                            "cwd": "."}}}},
+            "confirm": True})
+        self.assertTrue(made["ok"], made)
+        written = json.loads(table.read_text(encoding="utf-8"))
+        self.assertIn("p", written["projects"],
+                      "包内第二个文件没有被导入")
+
+    def test_the_apply_reports_a_migration_checklist(self):
+        made = service.apply(self.root, _doc(), "config_import", {
+            "files": {"config/agent.json": {"paths": {"state_dir": "data"}}},
+            "confirm": True})
+        self.assertTrue(made["ok"], made)
+        items = {row["item"] for row in made["evidence"]["migration"]}
+        self.assertIn("auth/", items)
+        self.assertIn("引擎重启", items)
+
+    def test_a_path_that_does_not_exist_here_is_marked_not_stated(self):
+        rows = service.export(self.root, _doc(str(self.base / "elsewhere")),
+                             "charter_layers_view", {})["evidence"]["migration"]
+        repo = next(row for row in rows if row["item"] == "charter.repo_root")
+        self.assertEqual(repo["state"], "warn")
+        self.assertIn("按新机器实际改", repo["note"])
+
+    def test_a_non_import_apply_carries_no_checklist(self):
+        made = service.apply(self.root, _doc(), "display_tz_update",
+                             {"display_tz": "UTC", "confirm": True})
+        self.assertTrue(made["ok"], made)
+        self.assertNotIn("migration", made["evidence"])
+
+
 if __name__ == "__main__":
     unittest.main()

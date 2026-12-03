@@ -102,6 +102,18 @@ def write_many(files: list[dict], *, root, label: str) -> dict:
     })
 
 
+def package_batch(body_plan: dict) -> list[dict]:
+    """The batch a config import writes: its primary document plus the rest.
+
+    The primary file is rendered from the plan (the page showed its per-field
+    diff); the rest arrive whole in ``evidence.extra_files``. Kept here rather
+    than in the service because it is this transaction's input shape.
+    """
+    primary = {"rel": body_plan["target"], "path": str(body_plan["path"]),
+               "text": writer.dumps(body_plan["document"]).decode("utf-8")}
+    return [primary, *(body_plan.get("extra_files") or [])]
+
+
 def apply_rules(root, body_plan: dict, *, restart: str) -> dict:
     """The service's ``config_apply`` answer for a rule import.
 
@@ -145,4 +157,4 @@ def _revision(path: Path) -> str:
     return workbench_root.revision(path)
 
 
-__all__ = ["apply_rules", "write_many"]
+__all__ = ["apply_rules", "package_batch", "write_many"]

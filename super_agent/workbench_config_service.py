@@ -140,9 +140,9 @@ def plan(root, doc: dict, operation: str, body: dict) -> dict:
 
 def preview(root, doc: dict, operation: str, body: dict) -> dict:
     """``plan`` plus the whole-tree proof that it wrote nothing (判据 5)."""
-    before = tree_state(root)
+    before = plan_base.tree_state(root)
     made = plan(root, doc, operation, body)
-    after = tree_state(root)
+    after = plan_base.tree_state(root)
     if before != after:
         changed = sorted(set(before) ^ set(after)) or \
             [rel for rel in before if before[rel] != after.get(rel)]
@@ -199,22 +199,39 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
     # record loses the rows it was asked to keep.
     expected = (body_plan.get("append_text") or "").encode("utf-8") if appending \
         else writer.dumps(body_plan["document"])
+    made_batch = None
     try:
-        with writer.transaction(target, root=root,
-                                label=_label(operation)) as journal:
-            if appending:
-                journal.append(expected)
-            else:
-                journal.write(expected)
+        if not appending and body_plan.get("extra_files"):
+            # #179 第 3 项: a package carries several files. Writing only the one
+            # whose diff was rendered is what 「导入配置包」 used to do; the batch is
+            # preflighted first, so a package with one unwritable home writes none.
+            made_batch = multiwrite.write_many(
+                multiwrite.package_batch(body_plan), root=root,
+                label=_label(operation))
+            if not made_batch.get("ok"):
+                return result("config_apply", ok=False, code=made_batch["code"],
+                              evidence={"target": body_plan["target"],
+                                        "restart": restart},
+                              errors=list(made_batch.get("errors") or []))
+            journal = None
+        else:
+            with writer.transaction(target, root=root,
+                                    label=_label(operation)) as made_journal:
+                if appending:
+                    made_journal.append(expected)
+                else:
+                    made_journal.write(expected)
+                journal = made_journal
     except writer.WriteError as exc:
         return result("config_apply", ok=False, code="write_failed",
-                      evidence={"target": body_plan["target"],
-                                "restart": restart},
+                      evidence={"target": body_plan["target"], "restart": restart},
                       errors=[str(exc)])
+    batch_evidence = (made_batch.get("evidence") if made_batch else None) or {}
+    label = journal.snapshot_label() if journal is not None         else str(batch_evidence.get("snapshot") or "")
+    operation_id = journal.operation_id if journal is not None         else str((made_batch or {}).get("operation_id") or "")
     if not appending and not writer.same_bytes(target, expected):
         return result("config_apply", ok=False, code="verify_failed",
-                      evidence={"target": body_plan["target"],
-                                "snapshot": journal.snapshot_label()},
+                      evidence={"target": body_plan["target"], "snapshot": label},
                       errors=[(f"{body_plan['target']} 写入后字节与计划不符："
                                "以快照为准，请人工核对")])
     from . import workbench_root
@@ -226,12 +243,19 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         "revision_after": workbench_root.revision(target),
         "rows": len(body_plan.get("rows") or []),
         "summary": body_plan.get("summary", ""),
-        "snapshot": journal.snapshot_label(),
+        "snapshot": label,
         # The diff rides in the answer so a caller sees what it changed; a
         # masked field's before/after are replaced here, because an apply's
         # response is read and screenshotted too (#176).
         "diff": _mask_rows(body_plan.get("rows") or []),
     }
+    # #179 第 4 项: what this machine still has to do, read after the write so the
+    # rows describe the deployment the operator now has. Only an import moves a
+    # deployment, so only it carries the rows — an empty list elsewhere would read
+    # as "checked, nothing needed".
+    migration = charters_ops.migration_after(root, operation)
+    if migration:
+        evidence["migration"] = migration
     if appending:
         evidence["appended"] = body_plan.get("appended", 0)
         evidence["duplicates"] = body_plan.get("duplicates", 0)
@@ -239,7 +263,7 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
     if restart != plan_base.IMMEDIATE:
         warnings.append("改动**需重启引擎**才生效（档 B）；当前进程仍按旧值运行")
     return result("config_apply", evidence=evidence, warnings=warnings,
-                  operation_id=journal.operation_id)
+                  operation_id=operation_id)
 
 
 def _apply_rules(root, body_plan: dict) -> dict:
@@ -249,26 +273,6 @@ def _apply_rules(root, body_plan: dict) -> dict:
     per-file rollback would leave half a layer new.
     """
     return multiwrite.apply_rules(root, body_plan, restart=plan_base.NEEDS_RESTART)
-
-
-def tree_state(root) -> dict:
-    """``rel -> (mtime_ns, size)`` for every entry under ``root``.
-
-    The measurement 判据 5 is written in. ``lstat`` rather than ``stat`` so a
-    symlink is compared as itself; an unreadable entry is recorded by name with a
-    marker rather than skipped, because a preview that quietly ignored a directory
-    it could not stat would be measuring less than it claims.
-    """
-    base = Path(root)
-    out: dict = {}
-    for path in sorted(base.rglob("*")):
-        try:
-            stat = path.lstat()
-        except OSError:
-            out[path.relative_to(base).as_posix()] = ("unreadable", 0)
-            continue
-        out[path.relative_to(base).as_posix()] = (stat.st_mtime_ns, stat.st_size)
-    return out
 
 
 def _revision(document: dict) -> str:
@@ -389,6 +393,9 @@ def export(root, doc: dict, operation: str, body: dict) -> dict:
 def _config_path(root) -> Path:
     return Path(root) / "config" / "agent.json"
 
+
+#: Re-exported: the tests and the preview proof name it through this module.
+tree_state = plan_base.tree_state
 
 __all__ = ["CONFIRM_KEY", "GUARDED_OPERATIONS", "OPERATIONS", "PLANNERS",
            "READ_ONLY_OPERATIONS", "apply", "export", "plan", "preview",

@@ -14,6 +14,7 @@ operations never produce a row list.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from .workbench_config_plan import IMMEDIATE, NEEDS_RESTART, plan, rel, rooted
@@ -60,10 +61,41 @@ def config_import(root, doc: dict, body: dict) -> dict:
                  "未在导入文件里的字段保持原值")]
     if target_rel == "config/agent.json":
         warnings.append("agent.json 改动需重启引擎才生效（档 B）")
-    return plan(target=target_rel, document=merged, restart=NEEDS_RESTART,
-                warnings=warnings,
-                extra={"conflicts": conflicts[:CONFLICT_CAP],
-                       "conflict_count": len(conflicts), "file": target_rel})
+    primary = plan(target=target_rel, document=merged, restart=NEEDS_RESTART,
+                   warnings=warnings,
+                   extra={"conflicts": conflicts[:CONFLICT_CAP],
+                          "conflict_count": len(conflicts), "file": target_rel})
+    return _with_rest(primary, root, files, covered=target_rel)
+
+
+def _with_rest(made: dict, root, files: dict, *, covered: str) -> dict:
+    """Attach every **other** file of the package as a second write.
+
+    The first version imported exactly one file: a package carries ``agent.json``
+    and the project table, so 「导入配置包」 wrote half of it and reported success
+    (#179 第 3 项). The primary file keeps the per-field diff the service knows how
+    to render; the rest are written whole through the multi-file transaction,
+    which preflights all of them before the first byte moves.
+
+    A file the package names but this deployment does not have is **created** —
+    that is what migrating to a new machine means — and the label is kept
+    root-relative so the response carries no absolute path.
+    """
+    from . import workbench_config_io as cfg_io
+    from . import workbench_config_projects as projects
+
+    rest = []
+    for name in sorted(set(files) - {covered}):
+        label = projects.rel(root, Path(root) / name)
+        rest.append({"rel": label or name, "path": str(Path(root) / name),
+                     "text": json.dumps(cfg_io.merge({}, files[name]),
+                                        ensure_ascii=False, indent=2,
+                                        sort_keys=True) + "\n"})
+    if rest:
+        made["evidence"]["extra_files"] = rest
+        made["warnings"].append(
+            f"导入还会写另外 {len(rest)} 个文件：" + "、".join(f["rel"] for f in rest))
+    return made
 
 
 def ledger_import(root, doc: dict, body: dict) -> dict:

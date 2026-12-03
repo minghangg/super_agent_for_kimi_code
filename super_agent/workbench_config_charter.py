@@ -25,6 +25,9 @@ deployment reports that deployment (the rule
 """
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 from . import workbench_config_rules as rules
 from .workbench_config_plan import IMMEDIATE, NEEDS_RESTART, plan
 from .workbench_result import result
@@ -165,7 +168,8 @@ def layer_view(root, doc: dict) -> dict:
 
     One function for both readers — the operation above and the page — because a
     page that computed its own list would be the second answer to 「这个角色读
-    什么」 that this whole module exists to prevent.
+    什么」 that this whole module exists to prevent. The migration checklist rides
+    in the same answer (#179 第 4 项): the two questions are asked on one screen.
     """
     roots = rules.layer_roots(root, doc)
     return {"rows": _layer_rows(root, doc),
@@ -173,7 +177,8 @@ def layer_view(root, doc: dict) -> dict:
             "project_root": str(roots["project"] or ""),
             "layer_files": {
                 layer: [name for name, _path in rules.files(path)]
-                for layer, path in roots.items()}}
+                for layer, path in roots.items()},
+            "migration": migration_checklist(root, doc)}
 
 
 def rules_import(root, doc: dict, body: dict) -> dict:
@@ -247,6 +252,70 @@ def read_layers(root, doc: dict) -> dict:
                              "charter_repo_root_update／charter_project_root_update")])
 
 
+def migration_checklist(root, doc: dict, after: dict | None = None) -> list[dict]:
+    """#179 第 4 项: what this machine must do after an import.
+
+    Three questions, each answered from the deployment rather than promised: does
+    a declared path exist **on this machine**, which changes only take effect after
+    an engine restart, and was ``auth/`` left to be filled by hand. The row list is
+    what the page prints after an apply; a row whose path does not exist is
+    ``warn``, because a migrated package names the **source** machine's
+    directories — 边界「每台机器特有的路径导入时标黄提示」，不是静默照抄.
+    """
+    rows: list[dict] = []
+    for name, raw in _declared_paths(doc):
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        path = Path(os.path.expanduser(text))
+        exists = path.is_dir() if name.endswith("_dir") else path.exists()
+        rows.append({"item": name, "value": text,
+                     "state": "ok" if exists else "warn",
+                     "note": "" if exists else "本机不存在：按新机器实际改"})
+    auth = Path(root) / "auth"
+    rows.append({"item": "auth/", "value": str(auth),
+                 "state": "ok" if auth.is_dir() else "warn",
+                 "note": "已存在" if auth.is_dir() else
+                         "不在导出包里（红线）：按包内 auth/README.md 手工补齐指针"})
+    restart = str(after.get("restart") or "") if after else ""
+    rows.append({"item": "引擎重启", "value": restart or "改动后",
+                 "state": "warn" if restart else "ok",
+                 "note": "agent.json 与规则层都是启动时读：重启后生效" if restart
+                         else "没有需要重启的改动"})
+    return rows
+
+
+def _declared_paths(doc: dict):
+    """The path-shaped declarations a migration must check, in page order."""
+    engine = (doc.get("engine") or {}) if isinstance(doc, dict) else {}
+    paths = (doc.get("paths") or {}) if isinstance(doc, dict) else {}
+    charter = (doc.get("charter") or {}) if isinstance(doc, dict) else {}
+    yield "engine.workbench_root", engine.get("workbench_root") or engine.get("lwa_root")
+    yield "paths.state_dir", paths.get("state_dir")
+    yield "paths.trash_root", paths.get("trash_root")
+    yield "charter.repo_root", charter.get("repo_root") or charter.get("supplement_root")
+    yield "charter.project_root", charter.get("project_root")
+
+
+def migration_after(root, operation: str) -> list[dict]:
+    """The post-apply checklist, or ``[]`` for an operation that is not a move.
+
+    ``[]`` rather than a row saying "nothing to check": only an import moves a
+    deployment, and a caller that receives an empty list must be able to tell
+    "not applicable" from "checked and clean" — which it can, because it is the
+    operation name that decides this.
+    """
+    if operation not in ("config_import", "rules_import"):
+        return []
+    from . import workbench_config_write as writer
+
+    try:
+        doc = writer.read_document(Path(root) / "config" / "agent.json")
+    except writer.WriteError:
+        return []
+    return migration_checklist(root, doc, {"restart": "restart"})
+
+
 __all__ = ["PREVIEW_NAMES", "charter_layers_view", "charter_project_root_update",
-           "charter_repo_root_update", "layer_view", "read_layers", "rules_export",
-           "rules_import"]
+           "charter_repo_root_update", "layer_view", "migration_after",
+           "migration_checklist", "read_layers", "rules_export", "rules_import"]
