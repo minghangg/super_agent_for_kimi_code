@@ -80,55 +80,63 @@ version of this docstring said the opposite and it was wrong.
 """
 from __future__ import annotations
 
-import json
 import os
-import re
-import subprocess
 import time
 from pathlib import Path
 
-from . import (at_serve, envelope, flow as flow_mod, github_source, health, issuekey,
-               markers, needs, requirement_auth, requirements, session_broker,
-               session_events, session_ledger, sessionkeys)
 from . import assignments as asg_mod
-from .engine_parts import at_routes as at_routes_mod
-from .engine_parts import claims as walk_claims
-from .engine_parts import assistant_delivery as asst_delivery_mod
-from .engine_parts import release_reminder as release_reminder_mod
-from .engine_parts import fault_report as fault_report_mod
-from .engine_parts import health_flag as health_flag_mod
-from .engine_parts import frame_text as frame_text_mod
-from .engine_parts import envelope_routes
-from .engine_parts import project_lookup as project_lookup_mod
-from .engine_parts import source_faults as source_faults_mod
-from .engine_parts.at_routes import AtRoutes
+from . import (
+    at_serve,
+    envelope,
+    github_source,
+    health,
+    issuekey,
+    markers,
+    needs,
+    requirement_auth,
+    requirements,
+    session_broker,
+    session_events,
+    session_ledger,
+    sessionkeys,
+)
+from . import batch as batch_mod
+from . import batch_queue as queue_mod
+from . import flow as flow_mod
+from .allowlist import ProjectAllowlist
 from .engine_parts import archive as archive_mod
 from .engine_parts import archived_state as archived_state_mod
+from .engine_parts import assistant_delivery as asst_delivery_mod
 from .engine_parts import at_ledger as at_ledger_mod
+from .engine_parts import claims as walk_claims
 from .engine_parts import close as close_mod
 from .engine_parts import close_loop as close_loop_mod
-from .engine_parts import closeout as closeout_mod
 from .engine_parts import closed_needs as closed_needs_mod
+from .engine_parts import closeout as closeout_mod
 from .engine_parts import collect as collect_mod
 from .engine_parts import consume as consume_mod
-from .engine_parts import doctor as doctor_mod
 from .engine_parts import delivery as delivery_mod
+from .engine_parts import doctor as doctor_mod
+from .engine_parts import envelope_routes, probes
+from .engine_parts import fault_report as fault_report_mod
+from .engine_parts import frame_text as frame_text_mod
+from .engine_parts import health_flag as health_flag_mod
+from .engine_parts import issue_state as issue_state_mod
 from .engine_parts import pause as read_pause_mod
-from .engine_parts import probes
+from .engine_parts import project_lookup as project_lookup_mod
+from .engine_parts import release_reminder as release_reminder_mod
 from .engine_parts import requirement_gate as requirement_gate_mod
 from .engine_parts import retry as retry_mod
 from .engine_parts import round as round_mod
-from .engine_parts.review_routes import ReviewRoutes
-from .engine_parts import session_truth as session_truth_mod
-from .engine_parts.refusal_ledger import RefusedRoutes
 from .engine_parts import session_keys as session_key_mod
+from .engine_parts import session_truth as session_truth_mod
+from .engine_parts import source_faults as source_faults_mod
 from .engine_parts import triage as triage_mod
 from .engine_parts import triage_batch as triage_batch_mod
 from .engine_parts import watchdog as watchdog_mod
-from .engine_parts import issue_state as issue_state_mod
-from . import batch as batch_mod
-from . import batch_queue as queue_mod
-from .allowlist import ProjectAllowlist
+from .engine_parts.at_routes import AtRoutes
+from .engine_parts.refusal_ledger import RefusedRoutes
+from .engine_parts.review_routes import ReviewRoutes
 from .store import Store, action_id
 
 OBSERVE = "observe"
@@ -2846,38 +2854,22 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         """
         save = index is None
         index = self.store.load_index() if index is None else index
-        out = archive_mod.run(
-            index, thread,
-            eligible=lambda aid, rec: archive_mod.eligible(
-                aid, rec,
-                archive_attempted=lambda a, d: self.store.action_attempted(
-                    action_id(a, "archive", str(d)))),
-            gate=asg_mod.qa_gate,
-            note_refusal=lambda idx, aid, rec, why: archive_mod.note_qa_refusal(
-                self, idx, aid, rec, why, _now()),
-            blocked_row=lambda rec, reason, cid: self._mark_blocked(
-                rec, reason, cid=cid),
-            begin=lambda aid, delivery, sid, issue: self._begin_archive(
-                aid, delivery, sid, issue),
-            archive_one=self._archive_one,
-            read_back=self._read_back_archived,
-            mark_done=lambda base, sid: self.store.mark_done(base, sid=sid),
-            mark_uncertain=lambda base, error: self.store.mark_uncertain(base, error),
-            prune=lambda base: self.store.prune_attempts(base),
-            record=lambda rec, delivery, stamp: archive_mod.record_archived(
-                rec, delivery=delivery, now=stamp),
-            log=self.store.log_event, now=_now)
+        out = self._archive_pass().run(index, thread)
         if save:
             self.store.save_index(index)
         return out
 
-    def _begin_archive(self, aid: str, delivery, sid: str, issue):
-        """``begin_action`` for one archive: the pass's first side effect."""
-        base = action_id(aid, "archive", str(delivery))
-        self.store.begin_action(base, verb="archive", kind="archive",
-                                assignment_id=aid, input_ref=str(delivery),
-                                payload={"sid": sid}, issue=issue)
-        return base
+    def _archive_pass(self) -> archive_mod.ArchivePass:
+        """The pass wired from this engine's pieces; see engine_parts.archive."""
+        return archive_mod.ArchivePass(
+            store=self.store, gate=asg_mod.qa_gate, action_id=action_id,
+            note_refusal=lambda idx, aid, rec, why: archive_mod.note_qa_refusal(
+                self, idx, aid, rec, why, _now()),
+            mark_blocked=self._mark_blocked, archive_one=self._archive_one,
+            read_back=self._read_back_archived,
+            record=lambda rec, delivery, stamp: archive_mod.record_archived(
+                rec, delivery=delivery, now=stamp),
+            write=self.store.log_event, now=_now)
 
     def _session_api(self):
         if self.session_api is not None:

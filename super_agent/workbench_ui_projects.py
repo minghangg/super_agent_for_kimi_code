@@ -48,6 +48,7 @@ from pathlib import Path
 
 from . import assignments, issuekey, timefmt, workbench_ui_config
 from . import workbench_index as index_mod
+from .engine_parts import closeout as closeout_mod
 
 #: The assignment ledger's file name, inside the runtime root.
 INDEX_NAME = index_mod.INDEX_NAME
@@ -158,12 +159,12 @@ def detail(insp: dict, name: str) -> dict:
     # Three buckets, decided once each: still owed work, ended, and a status this
     # page does not know. ``archived_at`` moves a row to "ended" whatever its
     # status says (ISS-195) - the archived rows are printed, not dropped.
-    active = [rec for rec in rows if is_open(rec)]
+    active = [rec for rec in rows if _open(rec)]
     ended = [rec for rec in rows
-             if not is_open(rec) and (rec["archived_at"]
-                                      or rec["status"] in TERMINAL)]
+             if not _open(rec) and (rec["archived_at"]
+                                    or rec["status"] in TERMINAL)]
     other = [rec for rec in rows
-             if not is_open(rec) and not rec["archived_at"]
+             if not _open(rec) and not rec["archived_at"]
              and rec["status"] not in TERMINAL]
     return {"ok": True, "warnings": list(data["warnings"]),
             "root": data["root"], "ledger": data["ledger"],
@@ -203,6 +204,20 @@ def _listed(listed: dict) -> list[tuple[str, dict]]:
     return [(row["name"], row) for row in listed["rows"]]
 
 
+def _open(rec: dict) -> bool:
+    """Does this row still need work? ``archived_at`` wins, then ``status``.
+
+    The ledger can hold a row whose ``status`` a gate will never move - a QA
+    assignment has no verdict about itself - while ``archived_at`` records that
+    the lifecycle ended (ISS-195). Counting the status alone showed five closed
+    Issues as ``working`` for a day. A row with neither an ``archived_at`` nor a
+    known status is not counted as open: it lands in ``unknown_state`` instead.
+    """
+    if closeout_mod.is_archived(rec):
+        return False
+    return str(rec.get("status") or "") in NON_TERMINAL
+
+
 def _repo_of(rec: dict) -> str:
     return issuekey.split_key(rec.get("thread"))[0]
 
@@ -216,24 +231,6 @@ def _group(records: list[dict]) -> dict[str, list[int]]:
             continue
         out.setdefault(repo, []).append(index)
     return out
-
-
-def is_open(rec: dict) -> bool:
-    """Does this row still need work? ``archived_at`` decides, then ``status``.
-
-    The ledger can hold a row whose ``status`` a gate will never move - a QA
-    assignment has no verdict about itself, so ``complete`` refuses it by design
-    - while its ``archived_at`` records that the lifecycle ended (ISS-195).
-    Counting the status alone showed five closed Issues as ``working`` on the
-    live page for a day. An ``archived_at`` therefore wins over any status.
-
-    A row with neither an ``archived_at`` nor a known status is not counted as
-    open: ``_row`` puts it in ``other``/``unknown_state`` where a reader can see
-    it, rather than in a stage bucket that claims work is in flight.
-    """
-    if str(rec.get("archived_at") or "").strip():
-        return False
-    return str(rec.get("status") or "") in NON_TERMINAL
 
 
 def _row(name: str, entry: dict, groups: dict, book: dict) -> dict:
@@ -261,7 +258,7 @@ def _row(name: str, entry: dict, groups: dict, book: dict) -> dict:
         return row
     counts = {state: 0 for state in NON_TERMINAL}
     for rec in records:
-        if is_open(rec) and rec["status"] in counts:
+        if _open(rec) and rec["status"] in counts:
             counts[rec["status"]] += 1
     row["total"] = len(records)
     row["no_records"] = not records

@@ -212,11 +212,11 @@ class PageCounts(unittest.TestCase):
     """The page reads the lifecycle, not the status alone."""
 
     def test_an_archived_row_is_not_open(self):
-        self.assertFalse(projects.is_open(row("a", archived=NOW)))
-        self.assertTrue(projects.is_open(row("a")))
+        self.assertFalse(projects._open(row("a", archived=NOW)))
+        self.assertTrue(projects._open(row("a")))
 
     def test_a_row_with_an_unknown_status_is_not_open(self):
-        self.assertFalse(projects.is_open(row("a", status="something_new")))
+        self.assertFalse(projects._open(row("a", status="something_new")))
 
 
 def _page_support(**overrides):

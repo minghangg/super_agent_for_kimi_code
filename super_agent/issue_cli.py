@@ -49,12 +49,11 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from . import agent_config, issue_prefix, issue_transport, markers
+from . import agent_config, issue_prefix, issue_transport, issuekey, markers
 from . import allowlist as allowlist_mod
 from . import config as config_mod
 from . import flow as flow_mod
 from . import issue_project_names as project_names
-from . import issuekey
 from . import role_config as roles_mod
 from . import session_ledger as ledger_mod
 
@@ -698,7 +697,8 @@ def cmd_close(args, ctx) -> int:
     # skipped the whole close-out - 「未登记本单会话，跳过归档」 - while the
     # engine saw the other spelling as a live binding and looped in
     # ``close_reconcile`` for 165 rounds. Both spellings are cleared here.
-    keys = _thread_keys(args.project, args.issue, repo)
+    keys = issuekey.thread_spellings(f"{args.project}#{args.issue}",
+                                     repo=repo, project=args.project)
     db = ledger_mod.load_issue_sessions(cfg=ctx.cfg)
     found = [(key, db[key]) for key in keys
              if isinstance(db.get(key), dict) and db[key]]
@@ -749,12 +749,6 @@ def cmd_close(args, ctx) -> int:
     # what keeps a reopened Issue from inheriting a fabricated ending.
     print("assignment 行由引擎下一轮按「issue 已关」归档，本命令不直写 index.json")
     return 0
-
-
-def _thread_keys(project: str, issue: int, repo: str) -> list[str]:
-    """Every ``issue_sessions.json`` spelling of this thread; see :func:`issuekey.thread_spellings`."""
-    return issuekey.thread_spellings(f"{project}#{issue}", repo=repo,
-                                     project=project)
 
 
 def cmd_projects(args, ctx) -> int:

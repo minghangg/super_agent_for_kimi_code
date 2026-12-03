@@ -140,7 +140,8 @@ def _run(args, store, wanted: list[str]) -> int:
 def _issue_state(args, store):
     """``issue_state(number)`` from the configured source, memoised when closed."""
     from . import config as config_mod
-    from . import github_source, issue_state as issue_state_mod
+    from . import github_source
+    from . import issue_state as issue_state_mod
 
     source = github_source.build(config_mod.load(getattr(args, "config", None),
                                                  None))

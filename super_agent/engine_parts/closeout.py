@@ -110,9 +110,7 @@ def stampable(rec: dict, snap: dict) -> bool:
         return False
     if not snap["conditions"]["sid_archived"]:
         return False
-    if not snap["conditions"]["no_running_task"]:
-        return False
-    return True
+    return bool(snap["conditions"]["no_running_task"])
 
 
 def stamp(assignment: dict, *, now: str, reason: str = "") -> dict:
@@ -127,8 +125,6 @@ def stamp(assignment: dict, *, now: str, reason: str = "") -> dict:
     ``cancelled`` is left alone entirely: a cancelled row was ended on purpose
     and carries its own reason.
     """
-    from ..assignments import is_archived
-
     if str(assignment.get("status") or "") == "cancelled":
         return {"changed": False, "reason": "cancelled rows keep their own ending"}
     if is_archived(assignment):
@@ -170,3 +166,16 @@ def settle(index: dict, thread: str, *, snap: dict, now: str, stamp, log) -> dic
              "assignment": aid, "status": rec.get("status"),
              "reason": ended.get("reason") or ""})
     return box
+
+
+def is_archived(assignment: dict) -> bool:
+    """Has this row's lifecycle ended, whatever its ``status`` still says?
+
+    ``archived_at`` is the close-out stamp, and it is the *only* field that
+    answers "is this row finished" for a row whose status a gate will not move:
+    a QA assignment carries no ``qa_verdict`` (it *is* the reviewer), so
+    ``assignments.qa_gate`` refuses every write that would end it. Stamping the
+    lifecycle without inventing a verdict is what lets a closed Issue stop
+    looking like work in flight (ISS-195).
+    """
+    return bool(str((assignment or {}).get("archived_at") or "").strip())

@@ -290,3 +290,55 @@ def one(sid: str, *, adapter, session_api) -> tuple[bool, str]:
         return bool(ok), ""
     except Exception as exc:  # noqa: BLE001  reported as a blocked archive
         return False, f"{type(exc).__name__}: {exc}"
+
+
+class ArchivePass:
+    """One thread's archive pass, wired once from the pieces the engine owns.
+
+    Composition, not a mixin: the engine hands in the store, the gate, the
+    action-id builder and the two probes, and this object never reaches back
+    into ``self``. Assembling the thirteen callables at every call site was the
+    last thing keeping the pass inside ``engine.py`` - and ``engine.py`` is over
+    the size line, so the wiring moves with the logic.
+    """
+
+    def __init__(self, *, store, gate, action_id, note_refusal, mark_blocked,
+                 archive_one, read_back, record, write, now):
+        self._store = store
+        self._gate = gate
+        self._action_id = action_id
+        self._note_refusal = note_refusal
+        self._mark_blocked = mark_blocked
+        self._archive_one = archive_one
+        self._read_back = read_back
+        self._record = record
+        self._write = write
+        self._now = now
+
+    def _begin(self, aid, delivery, sid, issue):
+        base = self._action_id(aid, "archive", str(delivery))
+        self._store.begin_action(base, verb="archive", kind="archive",
+                                 assignment_id=aid, input_ref=str(delivery),
+                                 payload={"sid": sid}, issue=issue)
+        return base
+
+    def run(self, index: dict, thread: str) -> dict:
+        """Archive this thread's delivered rows; see :func:`run` above."""
+        return run(
+            index, thread,
+            eligible=lambda aid, rec: eligible(
+                aid, rec,
+                archive_attempted=lambda a, d: self._store.action_attempted(
+                    self._action_id(a, "archive", str(d)))),
+            gate=self._gate,
+            note_refusal=self._note_refusal,
+            blocked_row=lambda rec, reason, cid: self._mark_blocked(
+                rec, reason, cid=cid),
+            begin=self._begin,
+            archive_one=self._archive_one,
+            read_back=self._read_back,
+            mark_done=lambda base, sid: self._store.mark_done(base, sid=sid),
+            mark_uncertain=self._store.mark_uncertain,
+            prune=self._store.prune_attempts,
+            record=self._record,
+            log=self._write, now=self._now)

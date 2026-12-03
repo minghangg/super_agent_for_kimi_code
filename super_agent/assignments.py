@@ -104,12 +104,12 @@ def now() -> str:
 
 
 def assignment_id(issue, role: str, seq: int) -> str:
-    return f"asg_{int(issue)}_{str(role)}_{int(seq)}"
+    return f"asg_{int(issue)}_{role!s}_{int(seq)}"
 
 
 def next_id(assignments: dict, issue, role: str) -> str:
     """Highest existing sequence for ``(issue, role)`` plus one."""
-    prefix = f"asg_{int(issue)}_{str(role)}_"
+    prefix = f"asg_{int(issue)}_{role!s}_"
     seq = 0
     for aid in assignments or {}:
         if str(aid).startswith(prefix):
@@ -926,25 +926,13 @@ def late_event(assignment: dict, kind: str, cid=None) -> dict:
     return {"changed": False, "audit": False, "reason": "active"}
 
 
-def is_archived(assignment: dict) -> bool:
-    """Has this row's lifecycle ended, whatever its ``status`` still says?
-
-    ``archived_at`` is the close-out stamp, and it is the *only* field that
-    answers "is this row finished" for a row whose status a gate will not move:
-    a QA assignment carries no ``qa_verdict`` (it *is* the reviewer), so
-    :func:`qa_gate` refuses every write that would end it. Stamping the
-    lifecycle without inventing a verdict is what lets a closed issue stop
-    looking like work in flight (ISS-195).
-    """
-    return bool(str((assignment or {}).get("archived_at") or "").strip())
-
-
 def active_assignments(index: dict) -> list[str]:
     """Assignments that still need work (the hold states included).
 
     An archived row is **not** work: it reached its close-out, and a status a
-    gate declines to move must not keep it in the in-flight count forever.
+    gate declines to move must not keep it in the in-flight count forever (see
+    :func:`engine_parts.closeout.is_archived`, which owns that question).
     """
     return sorted(aid for aid, rec in (index.get("assignments") or {}).items()
                   if str(rec.get("status") or "") in ACTIVE_STATES
-                  and not is_archived(rec))
+                  and not (rec or {}).get("archived_at"))
