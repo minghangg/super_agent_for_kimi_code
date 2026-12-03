@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -243,19 +244,32 @@ class Unbind(Base):
         The engine rebuilds its participant list from the event stream every
         round, so a map-only cleanup comes back as a fresh assignment the next
         time the thread is scanned.
+
+        The fixture writes a real ``session.bound`` first: asserting "replay
+        shows nothing" against a stream that never had a binding passes whether
+        or not the fix works (#196 r3).
         """
         from super_agent import assignments as asg
-        from super_agent import session_events
+        from super_agent import session_events, session_ledger
 
-        self.seed(row("asg_175_qa_1"))
-        self.seed_bindings({THREAD: {"qa": {"session": "session_q"}}})
+        sid = "session_" + "5" * 8 + "-5555-5555-5555-" + "5" * 12
+        self.seed(row("asg_175_qa_1", sid=sid))
+        self.seed_bindings({THREAD: {"qa": {"session": sid}}})
+        session_ledger.emit("session.bound", cfg={"engine": {
+            "session_state_dir": str(self.state)}}, role="qa", sid=sid,
+            issue=175, key="key-asg_175_qa_1")
+
+        def live():
+            events = session_events.load_events(self.state / "events.jsonl")
+            return [b["sid"] for b in
+                    asg.live_bindings(session_events.replay(events), THREAD, 175)]
+
+        self.assertEqual(live(), [sid], "夹具必须先有活绑定")
         rc, _text = self.run_cli(["--thread", THREAD])
         self.assertEqual(rc, 0)
-        rows = [line for line in
+        rows = [json.loads(line) for line in
                 (self.state / "events.jsonl").read_text("utf-8").splitlines()
                 if "session.unbound" in line]
         self.assertEqual(len(rows), 1, "每个被解绑的角色一条事件")
-        events = session_events.load_events(self.state / "events.jsonl")
-        self.assertEqual(
-            [b["sid"] for b in asg.live_bindings(
-                session_events.replay(events), THREAD, 175)], [])
+        self.assertEqual(rows[0]["sid"], sid, "无 sid 的行会被 replay 丢弃")
+        self.assertEqual(live(), [], "重放后必须为空，否则引擎会重建 assignment")

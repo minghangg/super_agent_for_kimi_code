@@ -31,7 +31,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from super_agent import assignments as asg
-from super_agent import close_unbind, session_broker, session_events
+from super_agent import close_unbind, session_broker, session_events, session_ledger
 
 THREAD = "owner/demo#175"
 SID_W = "session_aaaaaaaa-1111-2222-3333-444444444444"
@@ -53,9 +53,25 @@ class Base(unittest.TestCase):
         self.tmp.cleanup()
 
     def bind(self, **roles) -> None:
+        """Register the roles **and** put their ``session.bound`` rows on the stream.
+
+        The map alone is not a binding: ``replay`` rebuilds participants from
+        the stream, so a fixture that writes only the map makes every
+        "replay shows nothing" assertion pass for the wrong reason - it starts
+        from an empty view (#196 r3, QA 7368913556).
+        """
         for role, sid in roles.items():
             session_broker.bind_role(THREAD, role, sid, name=f"key-{role}",
                                      cfg=self.cfg)
+            session_ledger.emit("session.bound", cfg=self.cfg, role=role,
+                                sid=sid, issue=175, key=f"key-{role}")
+
+    def live(self, thread: str = THREAD) -> list:
+        """``sid``s the engine's own replay considers live on ``thread``."""
+        events = session_events.load_events(
+            self.state / session_events.EVENTS_NAME)
+        return [b["sid"] for b in
+                asg.live_bindings(session_events.replay(events), thread, 175)]
 
     def bindings(self) -> dict:
         return session_broker.read_issue_sessions(self.cfg).get(THREAD) or {}
@@ -131,8 +147,15 @@ class ArchiveAndClose(Base):
         self.assertIn("归档命令未配置", text)
 
     def test_the_event_is_written_for_each_ended_role(self):
-        """#196 P1-1: the map alone is not the ending."""
+        """#196 P1-1: the map alone is not the ending.
+
+        The assertion is on the **replay view**, not on "emit was called": a
+        row without ``sid`` is dropped by ``replay``, so counting rows proved
+        nothing and let a broken fix look covered (#196 r3).
+        """
         self.bind(worker=SID_W, qa=SID_Q)
+        self.assertEqual(sorted(self.live()), sorted([SID_W, SID_Q]),
+                         "夹具必须先有活绑定，否则「解绑后为空」是同义反复")
         found = [(THREAD, self.bindings())]
         self.run_close(found)
         rows = [json.loads(line) for line in
@@ -140,8 +163,9 @@ class ArchiveAndClose(Base):
                 .read_text(encoding="utf-8").splitlines() if line.strip()]
         unbound = [r for r in rows if r["type"] == session_events.UNBOUND]
         self.assertEqual(sorted(r["role"] for r in unbound), ["qa", "worker"])
-        replay = session_events.replay(rows)
-        self.assertEqual(asg.live_bindings(replay, THREAD, 175), [],
+        self.assertTrue(all(r.get("sid") for r in unbound),
+                        "每行必须带 sid，否则 replay 静默丢弃")
+        self.assertEqual(self.live(), [],
                          "重放视图也不许再把它们算成活绑定")
 
 

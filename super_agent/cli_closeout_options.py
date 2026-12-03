@@ -201,16 +201,17 @@ def _unbind_closed(cfg, threads: list[str], *, log=None) -> list[str]:
     cleared: list[str] = []
     for thread in sorted(set(threads)):
         try:
-            removed = close_unbind.unbind_thread(thread, cfg=cfg)
+            removed = close_unbind.unbind_thread_records(thread, cfg=cfg)
         except (BrokerError, OSError) as exc:
             print(f"closeout: 未解绑 {thread}（{type(exc).__name__}: {exc}）",
                   file=sys.stderr)
             continue
         if removed:
-            cleared.append(f"{thread}:{','.join(removed)}")
-            print(f"closeout: unbind {thread} {removed}")
-            close_unbind.record_unbound(thread, removed, cfg=cfg, log=log,
-                                        at=_now())
+            roles = sorted(removed)
+            cleared.append(f"{thread}:{','.join(roles)}")
+            print(f"closeout: unbind {thread} {roles}")
+            close_unbind.record_unbound(thread, roles, cfg=cfg, log=log,
+                                        at=_now(), records=removed)
     return cleared
 
 

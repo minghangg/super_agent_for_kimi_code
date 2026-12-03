@@ -186,8 +186,25 @@ def read_stream(path: Path) -> tuple[list[dict], bool]:
     rows: list[dict] = []
     for seg in found:
         rows.extend(_read_jsonl(seg))
-    rows.sort(key=lambda r: (_seq_of(r), str(r.get("at") or "")))
+
+    def order(rec: dict) -> tuple:
+        """Numbered rows in ``seq`` order, then the rest by ``at`` (#196 r3).
+
+        ``store.log_event`` (114 call sites) never writes ``seq``; treating that
+        as ``0`` moved a later ``session.unbound`` ahead of the
+        ``session.bound`` it ends, so the bind re-applied over it and the
+        unbind read as never having happened.
+        """
+        try:
+            seq = int(rec.get("seq") or 0)
+        except (TypeError, ValueError):
+            seq = 0
+        at = str(rec.get("at") or "")
+        return (0, seq, at) if seq else (1, 0, at)
+
+    rows.sort(key=order)
     return rows, False
+
 
 def load_events(path: Path) -> list[dict]:
     """All segments, ordered by seq (missing seq sorts first, then ``at``).
@@ -196,13 +213,6 @@ def load_events(path: Path) -> list[dict]:
     callers; anyone who must *tell* missing from empty asks :func:`read_stream`.
     """
     return read_stream(path)[0]
-
-
-def _seq_of(rec: dict) -> int:
-    try:
-        return int(rec.get("seq") or 0)
-    except (TypeError, ValueError):
-        return 0
 
 
 

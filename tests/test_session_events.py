@@ -484,6 +484,28 @@ class ActiveKeyUnion(unittest.TestCase):
         self.assertEqual([b["sid"] for b in asg.live_bindings(state, "o/r#1", 1)],
                          ["s1"])
 
+    def test_a_row_without_seq_is_not_moved_ahead_of_an_earlier_one(self):
+        """#196 r3: two writers share ``events.jsonl`` and only one numbers rows.
+
+        ``session_ledger.emit`` writes ``seq``; ``store.log_event`` does not.
+        Sorting the unnumbered rows as ``seq=0`` put the close-out's
+        ``session.unbound`` **before** the ``session.bound`` it ends, so the
+        bind re-applied over it and the unbind read as "never happened".
+        """
+        rows = [
+            {"at": "2026-11-09T10:00:07+00:00", "type": session_events.BOUND,
+             "sid": "s1", "role": "worker", "issue": 1, "seq": 1},
+            {"at": "2026-11-09T10:00:09+00:00", "type": session_events.UNBOUND,
+             "sid": "s1", "role": "worker", "issue": 1},
+        ]
+        path = Path(self._tmp.name) / "order.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        loaded = session_events.load_events(path)
+        self.assertEqual([r["type"] for r in loaded],
+                         [session_events.BOUND, session_events.UNBOUND],
+                         "读盘顺序必须与写入顺序一致")
+        self.assertTrue(session_events.replay(loaded)["sessions"]["s1"].get("unbound"))
+
     def test_session_level_binding_absent_from_ledger_is_a_note_not_drift(self):
         state = session_events.replay(self.stream())
         events = Path(self._tmp.name) / "events.jsonl"

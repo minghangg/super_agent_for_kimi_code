@@ -55,13 +55,28 @@ def unbind_thread(thread: str, cfg: dict | None = None) -> list[str]:
     A thread with nothing to remove answers ``[]`` rather than raising: "already
     clear" is the normal state for a second run, and turning it into an error
     would make an idempotent command fail on its second use.
+
+    The removed **records** are available through :func:`unbind_thread_records`
+    for callers that must write an event carrying ``sid``; this form stays for
+    the ones that only report.
+    """
+    return sorted(unbind_thread_records(thread, cfg=cfg))
+
+
+def unbind_thread_records(thread: str, cfg: dict | None = None) -> dict:
+    """``{role: record}`` removed from ``thread``; ``{}`` when nothing was bound.
+
+    The record carries ``session``, which is the ``sid`` an unbound event must
+    name for ``replay`` to apply it (#196 r3). Returning only role names forced
+    every caller to re-read the map after the delete - and the map no longer
+    has the row.
     """
     entry = session_broker.read_issue_sessions(cfg).get(thread)
     roles = roles_to_unbind(entry)
     if not roles:
-        return []
+        return {}
     result = session_broker.unbind_role(thread, roles, cfg=cfg)
-    return sorted((result or {}).get("removed") or {})
+    return (result or {}).get("removed") or {}
 
 
 def unbind_roles(thread: str, roles, cfg: dict | None = None) -> dict:
@@ -119,9 +134,10 @@ def close_roles(found, kept: dict, *, cfg: dict | None = None,
     :func:`record_unbound`.
     """
     removed = unbind_after_close(found, kept, cfg=cfg)
-    for thread, role, _record in removed:
+    for thread, role, record in removed:
         print(f"解绑 {thread} {role}（归档后契约结束）")
-        record_unbound(thread, [role], cfg=cfg, log=log)
+        record_unbound(thread, [role], cfg=cfg, log=log,
+                       records={role: record})
     return removed
 
 
@@ -197,17 +213,74 @@ def unbind_one(thread: str, role: str, cfg: dict | None = None,
     if role in session_broker.KEPT_ROLES:
         return []
     try:
-        removed = sorted(unbind_roles(thread, [role], cfg=cfg))
+        removed = unbind_roles(thread, [role], cfg=cfg)
     except (session_broker.BrokerError, OSError) as exc:
         print(f"  [警告] 未解绑 {thread} {role}：{exc}", file=sys.stderr)
         return []
     if removed:
-        record_unbound(thread, removed, cfg=cfg, log=log)
-    return removed
+        record_unbound(thread, sorted(removed), cfg=cfg, log=log, records=removed)
+    return sorted(removed)
+
+
+def unbound_row(thread: str, role: str, record: dict, *, at: str) -> dict:
+    """The one ``session.unbound`` row shape (#196 r3).
+
+    ``sid`` is not decoration: ``session_events.replay`` recognises an unbound
+    row only when it names a session (``elif kind == UNBOUND and sid``), so a
+    row without it is dropped on read and the ending never happened. That is
+    exactly how r2 shipped a fix that wrote two rows nobody could use.
+
+    ``issue`` and ``thread`` are both carried because the two writers address
+    the same ``events.jsonl`` and each reader knows a different spelling: the
+    engine keys by ``thread``, the session ledger by ``issue``.
+    """
+    row = {"type": "session.unbound", "at": at, "thread": thread,
+           "role": role, "sid": str((record or {}).get("session") or "")}
+    if "#" in thread:
+        tail = thread.rsplit("#", 1)[-1]
+        if tail.isdigit():
+            row["issue"] = int(tail)
+    return row
+
+
+def _claimed_sid(thread: str, role: str, cfg: dict | None = None) -> str:
+    """The session that claimed ``thread``/``role``, looked up as a last resort.
+
+    A caller that removed the row first has the record in hand and passes it.
+    A caller that does not (a one-line audit write, or a test that drives this
+    function directly) still must name a session: an unbound row without ``sid``
+    is dropped by ``replay``, so the ending would silently not happen (#196 r3).
+
+    Two sources, strongest first: the map row (still there when this is called
+    before a delete), then the newest ``session.bound`` for the same thread and
+    role in the stream. Neither answer is invented - an unknown claim stays
+    empty, and the caller sees the warning rather than a row that cannot apply.
+    """
+    entry = session_broker.read_issue_sessions(cfg).get(thread)
+    if isinstance(entry, dict):
+        record = entry.get(role)
+        if isinstance(record, dict) and record.get("session"):
+            return str(record["session"])
+    try:
+        from . import session_events, session_ledger
+        rows = session_events.load_events(session_ledger.events_path(cfg))
+    except (OSError, ValueError):
+        return ""
+    number = int(thread.rsplit("#", 1)[-1]) if thread.rsplit("#", 1)[-1].isdigit() else None
+    found = ""
+    for row in rows:
+        if row.get("type") != session_events.BOUND:
+            continue
+        if str(row.get("role") or "") != role:
+            continue
+        if number is not None and row.get("issue") not in (None, number):
+            continue
+        found = str(row.get("sid") or "")
+    return found
 
 
 def record_unbound(thread: str, roles, *, cfg: dict | None = None,
-                   log=None, at: str = "") -> None:
+                   log=None, at: str = "", records: dict | None = None) -> None:
     """Put ``session.unbound`` on the stream for each ended role (#196 P1-1).
 
     Clearing the map is only half the ending: the engine rebuilds the live
@@ -218,10 +291,15 @@ def record_unbound(thread: str, roles, *, cfg: dict | None = None,
     three exit points - ``close``, ``closeout``, ``back`` - must therefore
     leave the same trace, and it lives here so they cannot drift apart.
 
+    ``records`` maps role to the binding record that was removed, which is
+    where ``sid`` comes from - a caller that has no record yet (``unbind_one``
+    removes first) passes it. A role with no known sid still gets a row, but
+    the row is honest about it: an empty ``sid`` is what replay refuses.
+
     ``log`` is the caller's writer: ``session_ledger.emit`` where the session
     stream is the target, ``store.log_event`` where the engine's ledger is.
-    When ``log`` is omitted the event goes to ``session_ledger.emit``, which is
-    the stream the engine replays.
+    Both write the same ``events.jsonl``; the row shape is decided once above,
+    so the two branches cannot disagree about fields.
 
     A failure is reported, never raised: the map write already happened and is
     the fact the reconciler reads, so a failed audit row must not undo it -
@@ -231,17 +309,20 @@ def record_unbound(thread: str, roles, *, cfg: dict | None = None,
               if role not in session_broker.KEPT_ROLES]
     if not wanted:
         return
-    if log is None:
-        from . import session_ledger
-        for role in wanted:
-            try:
-                session_ledger.emit("session.unbound", cfg=cfg, role=role,
-                                    **({"issue": int(thread.rsplit("#", 1)[-1])}
-                                       if "#" in thread else {}))
-            except (session_ledger.SessionLedgerError, ValueError, OSError) as exc:
-                print(f"[警告] session.unbound 未落盘（{thread} {role}）：{exc}",
-                      file=sys.stderr)
-        return
+    known = records or {}
     for role in wanted:
-        log({"type": "session.unbound", "at": at, "thread": thread,
-             "role": role, "by": "closeout"})
+        record = known.get(role) or {}
+        if not (record or {}).get("session"):
+            record = {"session": _claimed_sid(thread, role, cfg=cfg)}
+        row = unbound_row(thread, role, record, at=at)
+        if log is not None:
+            log(row)
+            continue
+        from . import session_ledger
+        try:
+            session_ledger.emit(row["type"], cfg=cfg, role=row["role"],
+                                sid=row["sid"],
+                                **({"issue": row["issue"]} if "issue" in row else {}))
+        except (session_ledger.SessionLedgerError, ValueError, OSError) as exc:
+            print(f"[警告] session.unbound 未落盘（{thread} {role}）：{exc}",
+                  file=sys.stderr)
