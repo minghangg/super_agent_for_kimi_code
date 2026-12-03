@@ -278,8 +278,8 @@ def prepare_import(root, body: dict) -> dict:
         # whole package, and refusing one that has no JSON document would refuse
         # the case the ruling cares most about (a new machine's layer files).
         return result("config_import", ok=False, code="files_required",
-                      errors=["导入需要 files、auth 或 rules 之一："
-                              "{相对路径: 文档／凭据} ＋ rules 两层"])
+                      errors=[("导入需要 files、auth 或 rules 之一："
+                               "{相对路径: 文档／凭据} ＋ rules 两层")])
     if not isinstance(auth, dict):
         return result("config_import", ok=False, code="bad_auth",
                       errors=["auth 应是对象：{相对路径: base64 或正文}"])
