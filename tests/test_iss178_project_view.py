@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import iss178_support
 from page_support import assert_m3_guards, assert_page_invariants
 
 from super_agent import (
@@ -68,44 +69,12 @@ ALLOWLIST = {
 
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 
-
-def assignment(aid: str, *, thread="owner/alpha#1", role="worker",
-               status="working", key="wk-alpha-1",
-               updated="2026-12-01T00:00:00+00:00"):
-    return {"id": aid, "thread": thread, "role": role, "status": status,
-            "session_key": key, "created_at": updated, "updated_at": updated,
-            "archived_at": "", "delivery_cids": []}
-
-
-def issue(state="tracked", *, last="2026-12-02T00:00:00+00:00", title="",
-          needs=None):
-    return {"state": state, "title": title, "last_event_ts": last,
-            "needs_person": list(needs or [])}
-
-
-LEDGER = {
-    "version": 1,
-    "assignments": {"asg_1": assignment("asg_1")},
-    "issues": {
-        "owner/alpha#1": issue(title="live one"),
-        "owner/alpha#2": issue("needs_person", last="2026-11-20T00:00:00+00:00",
-                              title="quiet one",
-                              needs=[{"at": "2026-11-21T00:00:00+00:00",
-                                      "reason": "pm.verdict_unverified[user]",
-                                      "comment_id": 999}]),
-        "owner/alpha#3": issue(title="held one"),
-        "owner/alpha#4": issue(title="closed one"),
-        "owner/beta#5": issue(title="other project"),
-    },
-    "close_reconcile": {
-        "owner/alpha#4": {"status": "completed",
-                          "checked_at": "2026-12-02T00:00:00+00:00",
-                          "first_checked_at": "2026-12-01T00:00:00+00:00"},
-    },
-    "pm_verdicts": {"owner/alpha#4": {"comment_id": 777, "state": "ready"}},
-    "routes": {}, "pm_frames": {}, "release_frames": {}, "supervisor_routes": {},
-    "at_frames": {}, "at_verdicts": {},
-}
+#: The ledger fixtures live beside this file (:mod:`iss178_support`): the shapes
+#: are the ledger's own, and a case that needs one field changed copies the base
+#: document rather than restating the other forty keys.
+LEDGER = iss178_support.base_ledger()
+assignment = iss178_support.assignment
+issue = iss178_support.issue
 
 
 class _Workbench(unittest.TestCase):
