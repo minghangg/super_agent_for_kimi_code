@@ -57,7 +57,7 @@ def _prose(path: Path) -> list[str]:
         s = line.strip()
         if not s or s.startswith("#") or s.startswith(">"):
             continue
-        if s == "---" or s.startswith("适用范围:") or s.startswith("版本:"):
+        if s == "---" or s.startswith(("适用范围:", "版本:")):
             continue
         if s.startswith("**本层只写"):
             continue
