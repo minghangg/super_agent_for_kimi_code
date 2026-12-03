@@ -29,6 +29,7 @@ from . import assignments as asg_mod
 from . import brief as brief_mod
 from . import delivery_counters, issuekey, timefmt
 from . import needs as needs_mod
+from .engine_parts import closeout as closeout_mod
 from .github_source import NullSource
 
 # The page itself - rows, status card, details, document shell - is one module
@@ -105,13 +106,6 @@ def _probe(path: Path, validate) -> dict:
         return out
     out["valid"] = True
     return out
-
-
-def _open_now(rec: dict) -> bool:
-    """In-flight judgement: the one definition lives in engine_parts.closeout."""
-    from .engine_parts import closeout
-
-    return closeout.open_now(rec, asg_mod.ACTIVE_STATES)
 
 
 def _index_problem(data: dict) -> str:
@@ -669,7 +663,8 @@ def _projects(engine, index: dict | None) -> list[dict]:
                     issue = int(rec.get("issue"))
                 except (TypeError, ValueError):
                     continue
-                if issue in numbers and _open_now(rec):
+                if issue in numbers and closeout_mod.open_now(
+                        rec, asg_mod.ACTIVE_STATES):
                     active += 1
             rows.append({"name": str(name), "issues": len(numbers), "active": active})
         return rows
@@ -781,7 +776,7 @@ def _backlog_summary(index: dict) -> dict:
         if not isinstance(rec, dict):
             continue
         status = str(rec.get("status") or "")
-        if _open_now(rec):
+        if closeout_mod.open_now(rec, asg_mod.ACTIVE_STATES):
             nonterminal += 1
             statuses[status] = statuses.get(status, 0) + 1
     oldest = min((at for group in unique.values() for at in group["at"]), default="")
