@@ -55,6 +55,9 @@ def _one(root, name: str) -> dict:
     if not row["problem"] and not row["configured"]:
         env_file, env_name = _global_sources()
         row["fallback"] = f"{env_file or '未配置 github.token_file'} → ${env_name}"
+    # A row with a problem keeps its **path**: the operator needs to see that
+    # ``auth/projects/a.env`` exists and is the thing that is wrong. Rendering
+    # ``fallback`` in that case hid the file entirely (#182 QA r2 P1).
     return row
 
 
@@ -64,6 +67,18 @@ def _global_sources() -> tuple[str, str]:
 
     env_name, env_file = agent_config.token_source()
     return (str(Path(env_file).name) if env_file else ""), env_name
+
+
+def _state_word(row: dict) -> str:
+    """「已配置」／「未配置」／「文件在但无效」——三态，不是两态。
+
+    A row whose file exists but carries no usable credential is **not** "未配置":
+    the operator did configure something, and saying "not configured" beside a path
+    that exists is the sentence that made #182 QA r2's finding invisible.
+    """
+    if row["configured"]:
+        return "已配置"
+    return "文件在但无效" if row["problem"] else "未配置"
 
 
 def directory_label(root) -> str:
@@ -135,7 +150,7 @@ def render(data: dict, *, table, warnings) -> str:
         body.append(warnings([data["problem"]], level="凭据"))
     rows_html = [[
         html.escape(r["project"]),
-        "已配置" if r["configured"] else "未配置",
+        _state_word(r),
         html.escape(r["mask"] or "—"),
         html.escape(r["fallback"]) if r["fallback"] else html.escape(r["path"] or "—"),
         html.escape(r["problem"] or "—"),

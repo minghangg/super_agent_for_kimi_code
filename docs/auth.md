@@ -24,8 +24,12 @@
 `git clone` 之后**没有这个目录**。需要放指针时自己建：
 
 ```
-mkdir -p auth && printf 'GITHUB_TOKEN=\n' > auth/github.env
+mkdir -p auth && touch auth/github.env
 ```
+
+用 `touch`（或编辑器新建空文件）而**不要**用 `printf 'GITHUB_TOKEN=\n'`：后者写出的是
+「有这一行但值为空」，而空值会被判成**配坏了**并报错（#182），不是「未配置」。
+空文件本身也是同理被判为无效——但它至少是个明确起点，填上值即可。
 
 目录一旦有文件被跟踪，门禁就判 `runtime path tracked (prefix auth/)` 并 rc=1。这不是
 限制，是设计：凭据指针不该随仓分发。占位文件在这里没有意义，所以不放。

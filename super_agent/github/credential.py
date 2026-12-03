@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 
 from .. import agent_config, credential_ref
+from . import credential_file
 
 #: 项目凭据所在的子目录名。它是 ``auth/projects/<项目键>.env`` 的那一节，
 #: 单独成常量是因为写入方、读取方与页面提示必须拼出同一个名字。
@@ -287,64 +288,17 @@ def _from_env(env_name: str, environ) -> str:
 def value_from_file(path, env_name: str) -> str:
     """The value of the ``<env_name>=`` line in ``path``; ``""`` when absent.
 
-    Public because two readers ask it -- this module and
-    :mod:`super_agent.github.token`. It answers **only** "what is the value", so a
-    file it cannot decode also reads as ``""``: callers that must tell "absent"
-    from "unreadable" ask :func:`probe`, which returns the reason (#182 QA P0-1).
-    Collapsing the two here is safe precisely because the reporting path does not
-    use this function.
+    Answers **only** "what is the value": a file that cannot be read also answers
+    ``""``. Callers that must tell "absent" from "unusable" call
+    :func:`super_agent.github.credential_file.probe`, which returns the reason.
     """
-    return _from_file(path, env_name)[0]
+    return credential_file.probe(path, env_name)[0]
 
 
-def probe(path, env_name: str) -> tuple[str, str]:
-    """``(值, 问题)``：读不出的原因单独返回，不压成空值（#182 QA P0-1／P0-2）。
-
-    「没有这一行」与「读不出这个文件」是不同的答案，调用方必须分得开
-    （``fail_loud.md`` §三判据）。四类读不出都归到 ``problem``：
-
-    * 路径存在但不是文件（目录、断掉的符号链接）；
-    * 打开被拒（权限）；
-    * 内容解不出 UTF-8 —— **PowerShell 5.1 的 ``>`` 默认写 UTF-16LE**，而
-      ``docs/auth.md`` 正是教用户用 shell 建这个文件，所以这不是臆想的形态；
-    * 文件不存在 —— 这一条 ``problem`` 为空，因为「没有」就是「没有」。
-
-    ``problem`` 的文本不带值，只带类型与路径，页面直接显示它。
-    """
-    target = Path(path)
-    if not target.exists():
-        return "", ""
-    if not target.is_file():
-        return "", f"{target.name} 存在但不是普通文件（目录或断链）：读不出凭据"
-    try:
-        raw = target.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return "", (f"{target.name} 读不出（{type(exc).__name__}: {exc}）；"
-                    "凭据文件应是 UTF-8，PowerShell 5.1 的 `>` 默认写 UTF-16")
-    return _parse(raw, env_name), ""
-
-
-def _from_file(path, env_name: str) -> tuple[str, str]:
-    """``(值, 问题)``; the one reader every lookup goes through.
-
-    Kept private and tuple-returning so no caller can accidentally receive a bare
-    ``""`` for a file that is present but unreadable -- that collapse is exactly
-    what produced QA P0-1 and P0-2.
-    """
-    return probe(path, env_name)
-
-
-def _parse(raw: str, env_name: str) -> str:
-    """The value of the first ``<env_name>=`` line; ``""`` when there is none.
-
-    A UTF-8 BOM is stripped: Notepad and several editors add one, and a BOM makes
-    the first key read as ``﻿GITHUB_TOKEN`` -- a file that looks right and
-    matches nothing.
-    """
-    for line in raw.lstrip("﻿").splitlines():
-        if line.startswith(f"{env_name}="):
-            return line.split("=", 1)[1].strip().strip('"').strip("'")
-    return ""
+#: The file parser moved to :mod:`super_agent.github.credential_file` (#182 r3):
+#: three QA rounds turned on one file's failure shapes, and they are a subject of
+#: their own. Re-exported so every caller keeps one import.
+probe = credential_file.probe
 
 
 def _relative(path: Path, root) -> str:

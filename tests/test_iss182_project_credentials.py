@@ -257,6 +257,93 @@ class TestWrite(_Isolated):
         self.assertIn(f"{PROJECT_A}.env", cred.describe(self.root, PROJECT_A)["path"])
 
 
+class TestPresentButUseless(_Isolated):
+    """#182 QA r2 P1: a file that exists and reads fine but carries no credential.
+
+    The r2 fix stopped "unreadable" from meaning "absent". This round is the same
+    collapse one step further in: the file is readable, so ``probe`` returned no
+    problem, and the project silently used the global token. Three shapes, each
+    pinned — QA reproduced all three, and ``docs/auth.md``'s own bootstrap command
+    produced the third.
+    """
+
+    SHAPES = (
+        ("空文件", ""),
+        ("别的键名", "GH_TOKEN=ALPHA_BBBB\n"),
+        ("空值", "GITHUB_TOKEN=\n"),
+        ("只有注释", "# 给 alpha 的 token\n"),
+    )
+
+    def _write(self, body: str) -> Path:
+        path = self.root / "auth" / cred.PROJECT_DIR / f"{PROJECT_A}.env"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        return path
+
+    def test_every_shape_is_reported_with_a_reason(self):
+        for label, body in self.SHAPES:
+            with self.subTest(shape=label):
+                self._write(body)
+                state = cred.describe(self.root, PROJECT_A)
+                self.assertFalse(state["configured"])
+                self.assertTrue(state["problem"], f"{label} 必须给出原因")
+                self.assertIn(f"{PROJECT_A}.env", state["problem"])
+
+    def test_every_shape_raises_instead_of_using_the_global_token(self):
+        from super_agent import issue_transport
+
+        for label, body in self.SHAPES:
+            with self.subTest(shape=label):
+                self._write(body)
+                with self.assertRaises(issue_transport.TokenMissing) as caught:
+                    issue_transport.token(project=PROJECT_A)
+                self.assertIn(PROJECT_A, str(caught.exception))
+
+    def test_the_reasons_are_distinguishable(self):
+        """Each failure names what is wrong, not one shared sentence."""
+        texts = {}
+        for label, body in self.SHAPES:
+            self._write(body)
+            texts[label] = cred.describe(self.root, PROJECT_A)["problem"]
+        self.assertIn("空的", texts["空文件"])
+        self.assertIn("没有 GITHUB_TOKEN= 这一行", texts["别的键名"])
+        self.assertIn("GH_TOKEN", texts["别的键名"])
+        self.assertIn("值为空", texts["空值"])
+        self.assertEqual(len(set(texts.values())), len(self.SHAPES),
+                         "四种形态各自的原因必须互不相同")
+
+    def test_a_working_file_still_resolves(self):
+        """The counter-direction: the rule must not refuse a good credential."""
+        self._write(f"GITHUB_TOKEN={TOKEN_A}\n")
+        self.assertEqual(cred.resolve(PROJECT_A)[0], TOKEN_A)
+        self.assertEqual(cred.describe(self.root, PROJECT_A)["problem"], "")
+
+    def test_missing_file_is_still_not_a_problem(self):
+        """「没有配置」和「配坏了」必须分开；这条是分界。
+
+        A project with no file at all is the normal inheritance case, and marking
+        it a problem would put a red row on every project of a single-account
+        deployment.
+        """
+        state = cred.describe(self.root, PROJECT_B)
+        self.assertFalse(state["configured"])
+        self.assertEqual(state["problem"], "")
+
+    def test_the_page_row_keeps_the_path_and_says_the_file_is_invalid(self):
+        """QA's page-level consequence: the row must not hide the offending path."""
+        from super_agent import workbench_ui_credentials as view
+
+        self._write("")
+        out = view.rows(self.root, [PROJECT_A])
+        row = out["rows"][0]
+        self.assertEqual(row["fallback"], "")
+        self.assertIn(f"{PROJECT_A}.env", row["path"])
+        rendered = view.render(out, table=lambda *a, **k: " ".join(
+            str(c) for r in a[1] for c in r), warnings=lambda *a, **k: "")
+        self.assertIn("文件在但无效", rendered)
+        self.assertIn("空的", rendered)
+
+
 class TestUnreadableIsNotAbsent(_Isolated):
     """#182 QA P0-1／P0-2: 「读不出」不是「没有」，四条路径各一条用例。
 
