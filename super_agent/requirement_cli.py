@@ -2,19 +2,20 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import sys
 from pathlib import Path
 
-from . import agent_config
-from . import at_serve
+from . import (
+    agent_config,
+    issue_cli,
+    requirement_approval,
+    requirement_auth,
+    requirement_questions,
+)
 from . import config as config_mod
 from . import flow as flow_mod
-from . import issue_cli
-from . import requirement_auth
 from . import requirements as req
-from . import session_ledger
 
 
 def _root(args) -> Path:
@@ -132,27 +133,16 @@ def cmd_sync(args) -> int:
 
 
 def _question_link(args, ctx, repo: str, package: dict, comment_id: int) -> str:
-    database = session_ledger.load_issue_sessions(ctx.cfg)
-    binding_keys = [package["requirement_id"], f"{args.project}#{args.issue}",
-                    f"{repo.rsplit('/', 1)[-1]}#{args.issue}"]
-    binding = {}
-    for key in binding_keys:
-        candidate = database.get(key) or {}
-        at = candidate.get("at") if isinstance(candidate, dict) else {}
-        if isinstance(at, dict) and at.get("session"):
-            binding = at
-            break
-    try:
-        port = int((ctx.cfg.get("engine") or {}).get("at_question_port")
-                   or at_serve.DEFAULT_PORT)
-    except (TypeError, ValueError):
-        port = at_serve.DEFAULT_PORT
-    qid = at_serve.ensure_question(
-        root=_root(args), thread=package["requirement_id"], issue=args.issue,
-        comment_id=comment_id, sid=str(binding.get("session") or ""),
-        question=str(package["open_questions"][0]), requirement=package,
-        binding_keys=binding_keys)
-    return at_serve.url(port, qid)
+    """File this package's open question and return its URL.
+
+    The filing and the link rule moved to :mod:`super_agent.requirement_questions`
+    in #181 (a new capability must not lengthen an over-limit file); this stays
+    as the name ``cmd_publish`` calls, so the publish path reads unchanged.
+    """
+    return requirement_questions.file_and_link(
+        state_dir=getattr(args, "state_dir", ""), cfg=ctx.cfg,
+        project=args.project, issue=args.issue, repo=repo, package=package,
+        comment_id=comment_id)
 
 
 def cmd_publish(args) -> int:
@@ -225,28 +215,14 @@ def cmd_approve(args) -> int:
     repo = issue_cli._repo(args.project, ctx.projects, allowlist=getattr(ctx, "allowlist", None))
     _refuse_standard(args, ctx, repo)
     rid = _rid(repo, args.issue)
-    # The gate reads the **persisted** projection, never a rebuild: a rebuild
-    # from a truncated read looks identical to a rebuild from a complete one,
-    # and the whole point of the flag is to remember which read produced it.
-    # ``_project`` below still refreshes the view used for the revision and hash
-    # checks; this is the separate, stored fact.
-    stored = req.load_projection(_root(args))
-    req.require_history_complete(stored, rid)
-    projection = _project(args, ctx, repo)
-    package = req.current(projection, rid)
-    if package is None:
-        raise req.RequirementError("no readable requirement package")
-    if package.get("status") != "ready":
-        raise req.RequirementError(f"requirement status is {package.get('status')}, not ready")
-    if args.revision and package.get("revision") != args.revision:
-        raise req.RequirementError("the current revision differs from --revision")
-    if args.hash and package.get("requirement_hash") != args.hash:
-        raise req.RequirementError("the current hash differs from --hash")
-    approval = {
-        "requirement_id": rid, "revision": package["revision"],
-        "requirement_hash": package["requirement_hash"],
-        "package_ref": package["source_ref"], "approved_at": req.now(),
-    }
+    # The stored projection is the one the gate reads; ``_project`` refreshes the
+    # view the revision and hash come from. Two reads, two questions — see
+    # ``requirement_approval.precheck``.
+    package = requirement_approval.precheck(
+        stored=req.load_projection(_root(args)),
+        projection=_project(args, ctx, repo), requirement_id=rid,
+        revision=args.revision, digest=args.hash)
+    approval = requirement_approval.approval_of(package)
     body = (f"{ctx.roles.brackets(role)} 批准需求 #{args.issue} "
             f"r{package['revision']}\n{req.fence(req.APPROVAL_FENCE, approval)}"
             f"\n<!-- session: {args.session_key} -->")

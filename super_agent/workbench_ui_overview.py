@@ -50,8 +50,10 @@ from pathlib import Path
 from . import assignments, issuekey, timefmt, workbench_ui_config
 from . import workbench_ui_delivery as delivery_mod
 from . import workbench_ui_health as health_mod
+from . import workbench_ui_issue_map as issue_map
 from . import workbench_ui_overview_activity as activity_mod
 from . import workbench_ui_projects as projects_mod
+from . import workbench_ui_questions as questions_mod
 from . import workbench_ui_view as view_mod
 from .engine_parts import closeout as closeout_mod
 from .github import cache as cache_mod
@@ -113,7 +115,11 @@ def overview(insp: dict, *, now: datetime | None = None,
         "now_local": timefmt.local(moment.isoformat()),
         "ledger": dict(summary["ledger"]),
         "inflight": _inflight(book, moment),
-        "projects": summary["projects"],
+        # Every question the deployment holds, and how many are still open. The
+        # per-project halves ride on the rows above so the two tables (this page
+        # and #178's) cannot print two different numbers for one project (#181).
+        "projects": questions_mod.attach(summary["projects"], root, ctx["listed"]),
+        "questions": questions_mod.tally(root, ctx["listed"]),
         "unattributed": summary["unattributed"],
         "held": _held(book, labels, index_doc, ctx["listed"]),
         "activity": activity_mod.activity(root, doc, cfg, moment, index_doc),
@@ -250,7 +256,7 @@ def _held(book: dict, labels: dict, index: dict, listed: dict) -> dict:
     held = {number for number, items in labels["labels"].items()
             if any(str(item.get("name") or "") == issue_transport.HOLD_LABEL
                    for item in items if isinstance(item, dict))}
-    owners = _issue_repos(book, index)
+    owners = issue_map.from_ledger(book, index)
     if owners is None:
         return {"ok": False, "at": labels["at"],
                 "problem": "台账读不出：挂起单无法归属项目",
@@ -272,64 +278,11 @@ def _held(book: dict, labels: dict, index: dict, listed: dict) -> dict:
             "unattributed": unattributed, "total": len(held)}
 
 
-def issue_repos(index_doc: dict) -> dict[int, set[str]]:
-    """``issue number -> repositories`` from one ``index.json`` document.
-
-    Public because two pages now ask the same question: which project does this
-    bare issue number belong to? ``labels.json`` is keyed by number alone, so a
-    page that claims a held ticket must answer it through the ledger — and a
-    second implementation is how two pages start attributing one number
-    differently (QA cid 7382519374 P0-1).
-
-    ``index_doc`` is :func:`super_agent.workbench_index.document`'s answer. An
-    unreadable document answers ``None`` rather than ``{}``: an empty map would
-    turn every held ticket into an unattributed one, which reads as a fact.
-    """
-    if not index_doc.get("ok"):
-        return None
-    from . import workbench_index as index_mod
-
-    out: dict[int, set[str]] = {}
-    for name in ("assignments", "issues"):
-        records, _problem = index_mod.table(index_doc["raw"], name)
-        values = (index_mod.records(records or {}) if name == "assignments"
-                  else [{"thread": key} for key in (records or {})])
-        _absorb(out, [rec.get("thread") for rec in values])
-    return out
-
-
-def _issue_repos(book: dict, index: dict) -> dict[int, set[str]] | None:
-    """``issue number -> repositories`` from the ledger and its issues table.
-
-    Kept for :func:`_held`, which already holds the ledger rows and the index
-    document separately; :func:`issue_repos` is the same join for a caller that
-    owns only the document.
-    """
-    if not book["ok"]:
-        return None
-    out: dict[int, set[str]] = {}
-    _absorb(out, [rec.get("thread") for rec in book["records"]])
-    for key in _issue_keys(index):
-        _absorb(out, [key])
-    return out
-
-
-def _absorb(out: dict[int, set[str]], threads) -> None:
-    """Add each thread's repository half under its issue number."""
-    for thread in threads:
-        repo, number = issuekey.split_key(thread)
-        if repo and number is not None:
-            out.setdefault(number, set()).add(repo.lower())
-
-
-def _issue_keys(index: dict) -> list[str]:
-    """The ``issues`` table's keys, or nothing when it is absent or malformed."""
-    from . import workbench_index as index_mod
-
-    table, _problem = index_mod.table(index.get("raw") or {}, "issues")
-    if not isinstance(table, dict):
-        return []
-    return [str(key) for key in table]
+#: The issue→repository join moved to :mod:`super_agent.workbench_ui_issue_map`
+#: in #181 (two pages and one page module over the target); the names stay
+#: published here for the callers and tests that name them.
+issue_repos = issue_map.from_document
+_issue_repos = issue_map.from_ledger
 
 
 def _index_document(root, doc: dict, cfg) -> dict:

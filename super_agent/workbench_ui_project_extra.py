@@ -93,6 +93,12 @@ def page_view(insp: dict, name: str, *, now: datetime | None = None) -> dict:
         return _unknown(data, name)
     view = projects_mod.detail_rows(ctx, data, row)
     view.update(_grouped(ctx, data, row, now))
+    # The held and pending halves ride on the six rows already read (#181): a
+    # badge that re-globbed the question directory per row would answer "how
+    # many questions" from a second moment of the same files.
+    from . import workbench_ui_questions as questions_mod
+
+    view["questions"] = questions_mod.for_project(ctx["root"], row["repo"])
     return view
 
 

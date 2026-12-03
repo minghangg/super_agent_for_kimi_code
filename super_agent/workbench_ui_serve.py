@@ -45,11 +45,12 @@ from . import workbench_ui_drain as drain_mod
 from . import workbench_ui_gate as gate_mod
 from . import workbench_ui_page as page_mod
 from . import workbench_ui_paths as paths_mod
+from . import workbench_ui_post as post_mod
 from . import workbench_ui_project_extra as extra_mod
 from . import workbench_ui_projects_page as projects_page
+from . import workbench_ui_questions_routes as questions_routes
 from . import workbench_ui_registry as registry
 from . import workbench_ui_view as view_mod
-from . import workbench_ui_write as write_mod
 from .launcher_parts.readapi import LOOPBACK_HOSTS, host_allowed
 
 #: The only address this service binds. Not a parameter on purpose.
@@ -107,9 +108,15 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, *, token: str, inspect=None, log_error=None,
-                 config=None, gate=None) -> None:
+                 config=None, gate=None, transport=None) -> None:
         self.token = str(token or "")
         self._inspect = inspect or view_mod.inspect
+        #: How a submitted answer reaches the AT session (#181), or ``None`` for
+        #: "this deployment wired no send". The same opt-in rule as
+        #: ``at_serve --allow-send`` / ``engine.at_send``: an answer leaving the
+        #: machine is a decision, and the questionnaire keeps the document and
+        #: says it did not send when this is ``None``.
+        self.transport = transport
         #: How a failed request is reported, or ``None`` for the stdlib default
         #: (a traceback on stderr). The launcher passes a recorder so a page
         #: failure lands in ``events.jsonl`` instead of vanishing with a thread.
@@ -205,12 +212,22 @@ class _Handler(BaseHTTPRequestHandler):
             self._html(code, projects_page.render_project(view, name),
                        extra=self._cookie_header())
             return
+        qid = _question_id(path)
+        if qid is not None:
+            self._question(qid)
+            return
         name = _verify_name(path)
         if name is not None:
             self._json(200, view_mod.verify_package(self.server.inspection(), name))
             return
         self._html(404, page_mod.render_not_found(
             list(registry.routes(patterns=PATTERNS, tail=TAIL))))
+
+    def _question(self, qid: str) -> None:
+        """One question's page (#181), rendered by :mod:`..._questions_routes`."""
+        code, body = questions_routes.render(
+            self, self.server.gate, self.server.inspection(), qid)
+        self._html(code, body, extra=self._cookie_header())
 
     def _answer(self, answer) -> None:
         """Send one :class:`super_agent.workbench_ui_gate.Answer`."""
@@ -259,13 +276,12 @@ class _Handler(BaseHTTPRequestHandler):
         self._answer(gate_mod.read_only_refused())
 
     def do_POST(self):
-        """One configuration write, behind the three gates of §151.
+        """One write, behind the gates of §151 and the answer form of #181.
 
-        Order: Host, then the route (a path with no write route is a 405 naming
-        the ones that accept writes — the read surface's guarantee, kept precise),
-        then the token, then the CSRF header, then the body. The route check comes
-        before the body on purpose: a refused request must not block on a body
-        that is not coming.
+        Order: Host, then the credential, then the family's own route and CSRF
+        check, then the body. The route check comes before the body on purpose:
+        a refused request must not block on a body that is not coming. Which
+        family answers is :mod:`super_agent.workbench_ui_post`'s single decision.
         """
         if self._refuse_host(drain=True):
             return
@@ -274,59 +290,25 @@ class _Handler(BaseHTTPRequestHandler):
         if refused is not None:
             self._answer(refused)
             return
-        found = write_mod.route(parts.path)
-        if found is None:
-            # Not a write route. 405 rather than 404 keeps the read surface's
-            # guarantee intact and precise: this path answers GET and accepts no
-            # write, which is a different statement from "no such path" — and the
-            # body names the routes that *do* accept one.
-            drain_mod.drain_body(self)
-            self._json(405, {"error": "read-only surface",
-                             "detail": "本路径只接受 GET；写操作只有 /api/config/... "
-                                       "下的 preview/apply",
-                             "routes": write_mod.paths()})
-            return
-        # Before the body is read: a cross-origin form post cannot add this
-        # header at all, so a request carrying it came from a caller that chose
-        # to (our own page, or the operator's own script).
-        if not str(self.headers.get(write_mod.CSRF_HEADER) or "").strip():
-            drain_mod.drain_body(self)
-            self._json(403, {"error": "csrf header required",
-                             "detail": f"写请求必须带 {write_mod.CSRF_HEADER} 头"})
-            return
-        try:
-            body = write_mod.read_body(self)
-        except write_mod.WriteError as exc:
-            self._json(exc.status, {"error": exc.code, "detail": exc.detail})
-            return
-        operation, suffix = found
-        out = write_mod.dispatch(self.server.inspection(), operation, suffix, body)
-        self._json(write_mod.status_for(out), out)
+        post_mod.dispatch(self)
 
     do_PUT = _read_only
     do_DELETE = _read_only
     do_PATCH = _read_only
 
 
-def _project_name(path: str) -> str | None:
-    """``/projects/<name>`` -> ``<name>``; ``None`` for anything else.
-
-    Kept as a re-export: ``tests/test_workbench_ui_projects.py`` pins the shape
-    check through this name, and the check itself moved to
-    :mod:`super_agent.workbench_ui_paths` (#150 批 1) where both pattern routes
-    share one implementation.
-    """
-    return paths_mod.project_name(path)
-
-
-def _verify_name(path: str) -> str | None:
-    """``/api/backups/<name>/verify.json`` -> ``<name>``; ``None`` otherwise."""
-    return paths_mod.verify_name(path)
+# The two pattern-route shape checks are :mod:`super_agent.workbench_ui_paths`'
+# own functions, re-exported under the names this module has always published:
+# ``tests/test_workbench_ui_projects.py`` pins them through this module, and one
+# implementation for both routes is what #150 批 1 bought.
+_project_name = paths_mod.project_name
+_question_id = paths_mod.question_id
+_verify_name = paths_mod.verify_name
 
 
 def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
                 inspect=None, allow_fixed_port: bool = False, log_error=None,
-                config=None):
+                config=None, transport=None):
     """Bind loopback now; return ``(server, token)``. The token is new unless given.
 
     ``host`` must be one of :data:`LOOPBACK_HOSTS` — the caller may name one
@@ -366,7 +348,7 @@ def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
         raise ValueError(f"端口越界（0-65535）：{port}")
     chosen = secrets.token_urlsafe(18) if token is None else token
     server = _Server((host, port), token=chosen, inspect=inspect,
-                     log_error=log_error, config=config)
+                     log_error=log_error, config=config, transport=transport)
     return server, chosen
 
 
@@ -393,16 +375,8 @@ def serve(server, token: str) -> int:
 
 
 def _configured(server) -> bool:
-    """Whether a standing password exists. A broken document is **not** a no.
-
-    A reader that answered ``False`` for a document it could not parse would
-    print the reassuring "再设一次就好" line about a file somebody has to fix.
-    """
-    gate = getattr(server, "gate", None)
-    if gate is None:
-        return False
-    state = gate.settings()
-    return bool(state.get("configured") or not state.get("ok"))
+    """Re-export: :func:`super_agent.workbench_ui_gate.configured`."""
+    return gate_mod.configured(server)
 
 
 __all__ = ["COOKIE", "DRAIN_TIMEOUT", "HOST", "JSONS", "MAX_DRAIN", "PAGES", "PORT",

@@ -307,6 +307,39 @@ _RULES = """
   .expiry--fresh { color: var(--ui-ink); }
   .expiry--stale { color: var(--ui-warn); }
   .expiry--unknown { color: var(--ui-muted); }
+  /* The questionnaire's answer form (#181): one option per row, the boxed
+     free-text field, and the row that holds the button. The option's control
+     sits beside its label, so the row is a flex line rather than a grid. */
+  .options { margin-block: var(--ui-space-3); }
+  .option {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    align-items: baseline;
+    padding-block: var(--ui-space-2);
+  }
+  .option label { font-size: var(--size-m); }
+  .supplement { margin-block: var(--ui-space-3); }
+  .supplement label { font-size: var(--size-m); color: var(--ui-muted); }
+  .supplement textarea {
+    inline-size: 100%;
+    padding-block: var(--ui-space-2);
+    padding-inline: var(--ui-space-3);
+    border: 1px solid var(--ui-rule);
+    border-radius: var(--ui-radius-ctl);
+    background: var(--ui-paper);
+    color: var(--ui-ink);
+    font: inherit;
+  }
+  .submit-row { margin-block-start: var(--ui-space-3); }
+  pre.answer {
+    padding: var(--ui-space-3);
+    border: 1px solid var(--ui-rule);
+    border-radius: var(--ui-radius-card);
+    background: var(--ui-paper-2);
+    white-space: pre-wrap;
+    font: inherit;
+  }
 }
 
 @layer utilities {

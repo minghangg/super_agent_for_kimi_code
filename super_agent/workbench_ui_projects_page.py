@@ -25,6 +25,7 @@ from __future__ import annotations
 import html
 
 from . import workbench_ui_query as query_mod
+from . import workbench_ui_question_badge as question_badge
 from .workbench_ui_page import kv, page, table, warnings
 from .workbench_ui_project_extra import DAYS_KEY, HOLD_LABEL
 from .workbench_ui_shell import UNKNOWN, refusal
@@ -135,8 +136,10 @@ def render_project(view: dict, name: str) -> str:
         ("at_mode", "是" if project["at_mode"] else "否"),
         ("allowlist 里登记的 issue", str(project["declared_issues"])),
         ("在飞 assignment", _count(project["in_flight"])),
+        ("问卷待答", _question_count(view.get("questions"))),
         ("最近活动", project["last_activity"] or UNKNOWN),
     ]))
+    body.append(question_badge.section(view.get("questions")))
     body.append("<h2>在飞（非终态）</h2>")
     if not ledger["ok"]:
         body.append('<p class="empty">台账读不到，无法列出（不是「没有」）。</p>')
@@ -268,6 +271,13 @@ def _timeline_table(rows: list[dict]) -> str:
 #: How many closed assignments a detail page prints. The page is a reading aid,
 #: not an export: a project with 149 closed rows would bury the live ones.
 FOLD_LIMIT = 20
+
+
+def _question_count(found) -> str:
+    """This project's pending questions, or 「—」 when the half is absent."""
+    if not isinstance(found, dict) or not found.get("ok"):
+        return f'<span class="none">{UNKNOWN}</span>'
+    return str(int(found.get("pending") or 0))
 
 
 def _assignment_table(rows: list[dict], *, caption: str) -> str:

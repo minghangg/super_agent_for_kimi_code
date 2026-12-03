@@ -215,9 +215,9 @@ def threads(raw: dict, repo: str, cache: dict,
     prints as 「—」 rather than inventing activity.
     """
     from . import workbench_index as index_mod
-    from . import workbench_ui_overview as overview_mod
+    from . import workbench_ui_issue_map as issue_map_mod
 
-    owners = overview_mod.issue_repos(index_doc) or {}
+    owners = issue_map_mod.from_document(index_doc) or {}
     source = str(cache.get("repo") or "").strip().lower()
     if not source:
         source = str(cache.get("repo") or cache.get("polled") or "").strip().lower()

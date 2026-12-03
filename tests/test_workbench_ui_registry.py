@@ -51,7 +51,8 @@ ROOT = Path(__file__).resolve().parent.parent
 #: is still red. A subset comparison would have accepted exactly the regression
 #: this case exists to catch.
 PUBLISHED_BEFORE = (
-    "/", "/overview", "/deployment", "/projects", "/projects/<项目短名>", "/config",
+    "/", "/overview", "/deployment", "/projects", "/projects/<项目短名>",
+    "/questions", "/questions/<问卷 id>", "/config",
     "/config/write",
     "/backups", "/health", "/timeline", "/backlog", "/search",
     "/events", "/audit",
@@ -61,6 +62,7 @@ PUBLISHED_BEFORE = (
     "/api/timeline.json", "/api/backlog.json", "/api/search.json",
     "/api/events.json", "/api/audit.json", "/api/global.json",
     "/api/project-groups.json",
+    "/api/questions.json",
     "/api/backups/<包名>/verify.json",
 )
 

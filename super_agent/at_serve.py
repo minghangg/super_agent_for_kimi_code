@@ -28,10 +28,8 @@ that wires the real client, and it has to be typed.
 from __future__ import annotations
 
 import html
-import json
 import os
 import sys
-import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,201 +39,47 @@ HOST = "127.0.0.1"
 SUBMIT_TIMEOUT_S = 60.0
 
 
-def _dir(root) -> Path:
-    return Path(root) / "atserve" / "questions"
+# The store half -- where the files are, what "stale" means, what "submitted"
+# means -- moved to :mod:`at_store` in #181, because the workbench answers the
+# same questionnaire and a second copy of the send rule is how one surface
+# reports a submission the other never made. The page half moved to
+# :mod:`at_page` in ISS-132: it is pure rendering and shares nothing with the
+# send path. Both sets of names are imported, not re-implemented, so
+# ``at_serve.load`` / ``at_serve.url`` / ``at_serve._page`` keep working for the
+# engine, ``at_cli`` and the existing tests.
+#
+# They are listed in ``__all__`` because a re-export that nothing in this module
+# references **looks** unused: ruff deleted these once, and every caller then
+# failed with ``AttributeError: module 'super_agent.at_serve' has no attribute
+# 'url'``.
+from .at_page import _answer_summary, _form, _notice, _page
+from .at_store import (
+    answer_text,
+    create_question,
+    ensure_question,
+    load,
+    save,
+    stale_reason,
+    submit,
+    url,
+)
 
-
-def _path(root, qid: str) -> Path:
-    return _dir(root) / f"{qid}.json"
-
-
-def create_question(*, root, thread: str, issue: int, comment_id: int,
-                    sid: str, question: str, requirement: dict | None = None,
-                    binding_keys: list[str] | None = None) -> str:
-    """File one question and return its id. Needs no running service.
-
-    AT-mode questions carry the exact requirement revision and every binding
-    key that may resolve the current AT. Legacy questions remain readable.
-    """
-    qid = uuid.uuid4().hex[:12]
-    record = {"id": qid, "thread": str(thread), "issue": int(issue),
-              "comment_id": int(comment_id), "sid": str(sid or ""),
-              "question": str(question or ""), "answer": "",
-              "status": "pending", "submitted": False, "created_at": _now(),
-              "binding_keys": list(binding_keys or [str(thread)])}
-    if requirement:
-        record.update(requirement_id=requirement.get("requirement_id"),
-                      revision=requirement.get("revision"),
-                      requirement_hash=requirement.get("requirement_hash"),
-                      objective=str(requirement.get("objective") or ""),
-                      interaction=dict(requirement.get("interaction") or {}))
-    path = _path(root, qid)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=1,
-                               sort_keys=True) + "\n", encoding="utf-8")
-    return qid
-
-
-def ensure_question(**kwargs) -> str:
-    """Create a question once per comment and requirement hash."""
-    root = kwargs["root"]
-    comment_id = int(kwargs["comment_id"])
-    requirement = kwargs.get("requirement") or {}
-    digest = str(requirement.get("requirement_hash") or "")
-    for path in _dir(root).glob("*.json"):
-        record = load(root, path.stem) or {}
-        if record.get("comment_id") != comment_id:
-            continue
-        if digest and record.get("requirement_hash") != digest:
-            continue
-        return str(record.get("id") or path.stem)
-    return create_question(**kwargs)
-
-
-def url(port: int, qid: str) -> str:
-    """The link a ``questions`` frame carries."""
-    return f"http://{HOST}:{int(port)}/q/{qid}"
-
-
-def _now() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def load(root, qid: str) -> dict | None:
-    try:
-        data = json.loads(_path(root, qid).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def save(root, record: dict) -> None:
-    path = _path(root, record["id"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=1,
-                              sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def answer_text(record: dict) -> str:
-    """One short AT notification; the full answer stays in a local document."""
-    return (f"【AT 答案】#{int(record.get('issue') or 0)} "
-            f"r{int(record.get('revision') or 0)} 已回答；"
-            f"全文：{record.get('answer_file') or '(答案文档未生成)'}")
-
-
-def answer_document(root, record: dict) -> Path:
-    path = Path(root) / "atserve" / "answers" / f"{record['id']}.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    selected = record.get("choice_labels") or []
-    lines = [
-        f"# AT 问卷回答 · #{int(record.get('issue') or 0)}", "",
-        f"- requirement_id：{record.get('requirement_id') or record.get('thread')}",
-        f"- revision：{record.get('revision') or 0}",
-        f"- requirement_hash：{record.get('requirement_hash') or '(legacy)'}",
-        f"- question_id：{record.get('id')}",
-        f"- answered_at：{record.get('answered_at') or ''}", "",
-        "## 问题", "", str(record.get("question") or ""), "",
-        "## 已选选项", "",
-    ]
-    lines.extend([f"- {label}" for label in selected] or ["- （未选择预置选项）"])
-    lines.extend(["", "## 补充说明", "", str(record.get("answer") or "（无）"), ""])
-    tmp = path.with_suffix(".md.tmp")
-    tmp.write_text("\n".join(lines), encoding="utf-8")
-    os.replace(tmp, path)
-    return path
-
-
-def stale_reason(record: dict, requirement_resolver=None) -> str:
-    if not record.get("requirement_id"):
-        return ""
-    if requirement_resolver is None:
-        return "服务未接入需求版本校验"
-    try:
-        current = requirement_resolver(str(record.get("requirement_id")))
-    except Exception as exc:  # noqa: BLE001 - fail closed and make it readable
-        return f"需求版本读取失败：{type(exc).__name__}: {exc}"
-    if not current:
-        return "需求包不存在或不可读"
-    if (current.get("revision") != record.get("revision")
-            or current.get("requirement_hash") != record.get("requirement_hash")):
-        return (f"问题属于 r{record.get('revision')}，当前需求已是 "
-                f"r{current.get('revision')}；请使用最新链接")
-    return ""
-
-
-def _latest_sid(record: dict, binding_resolver=None) -> str:
-    if binding_resolver is None:
-        return str(record.get("sid") or "")
-    binding = binding_resolver(record)
-    if isinstance(binding, dict):
-        return str(binding.get("session") or binding.get("sid") or "")
-    return str(binding or "")
-
-
-def submit(root, qid: str, answer: str, transport, *, choices=None,
-           requirement_resolver=None, binding_resolver=None) -> tuple[str, str]:
-    """Validate, write the answer document, then notify the latest AT."""
-    record = load(root, qid)
-    if record is None:
-        return "failed", "question not found"
-    stale = stale_reason(record, requirement_resolver)
-    if stale:
-        return "stale", stale
-    if record.get("submitted"):
-        return "already_submitted", "this question was already submitted"
-    interaction = record.get("interaction") or {}
-    options = interaction.get("options") or []
-    by_id = {str(option.get("id")): option for option in options}
-    selected = [str(value) for value in (choices or [])]
-    if len(set(selected)) != len(selected) or any(value not in by_id for value in selected):
-        return "invalid", "选项不存在或重复，请刷新后重试"
-    if interaction.get("choice_mode") != "multiple" and len(selected) > 1:
-        return "invalid", "本题只能选择一个选项"
-    supplement = str(answer or "").strip()
-    if not selected and not supplement:
-        return "invalid", "请选择一个选项，或填写补充说明"
-    if supplement and interaction.get("allow_custom") is False:
-        return "invalid", "本题不允许自由补充，请只选择预置选项"
-    record["sid"] = _latest_sid(record, binding_resolver)
-    record["answer"] = supplement
-    record["choices"] = selected
-    record["choice_labels"] = [str(by_id[value].get("label") or value)
-                               for value in selected]
-    record["answered_at"] = _now()
-    record["status"] = "answered"
-    try:
-        record["answer_file"] = str(answer_document(root, record).resolve())
-        save(root, record)
-    except OSError as exc:
-        return "failed", f"答案文档写入失败：{type(exc).__name__}: {exc}"
-    sid = str(record.get("sid") or "")
-    if not sid:
-        return "no_sid", "this question names no current AT session"
-    if transport is None:
-        return "no_transport", "no send transport is wired"
-    try:
-        transport(sid, answer_text(record))
-    except Exception as exc:  # noqa: BLE001  the answer is kept; say so
-        return "failed", f"{type(exc).__name__}: {exc}"
-    record["submitted"] = True
-    record["status"] = "submitted"
-    record["submitted_at"] = _now()
-    save(root, record)
-    return "submitted", ""
-
-
-# The page (stylesheet, skeleton, form, answer summary) lives in :mod:`at_page`
-# since ISS-132: it is pure rendering and shared nothing with the send path. The
-# names are imported, not re-implemented, so ``at_serve._page`` keeps working.
-from .at_page import (_STYLE, _PAGE, _FORM, _notice, _page, _form,
-                      _answer_summary)  # noqa: E402
+__all__ = ["DEFAULT_PORT", "HOST", "SUBMIT_TIMEOUT_S", "_Server", "answer_text",
+           "create_question", "ensure_question", "load", "main", "make_handler",
+           "run", "save", "serve", "stale_reason", "submit", "url"]
 
 
 def make_handler(root, transport, *, requirement_resolver=None,
-                 binding_resolver=None):
+                 binding_resolver=None, workbench_base: str = ""):
+    """The request handler.
+
+    ``workbench_base`` is the origin the workbench published
+    (``http://127.0.0.1:58733``), or ``""`` when it has not bound. Non-empty
+    means a ``GET /q/<qid>`` answers **301** to the workbench's own page: #157
+    moved D into E, and one questionnaire with two front doors is the drift this
+    redirect removes. Sending the reader to a page that answers the same files is
+    safe; the old POST path stays, so a page already open keeps working.
+    """
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # keep the console quiet
             return
@@ -248,8 +92,22 @@ def make_handler(root, transport, *, requirement_resolver=None,
             self.end_headers()
             self.wfile.write(raw)
 
-        def do_GET(self):  # noqa: N802  (http.server API)
+        def _redirect(self, qid: str) -> bool:
+            """301 to the workbench page, or ``False`` when it has no address."""
+            if not workbench_base:
+                return False
+            from . import at_links
+
+            self.send_response(301)
+            self.send_header("Location", workbench_base + at_links.page_path(qid))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
+        def do_GET(self):
             qid = self._qid()
+            if qid and self._redirect(qid):
+                return
             record = load(root, qid) if qid else None
             if record is None:
                 self._send(404, _page({"issue": ""}, "",
@@ -266,7 +124,7 @@ def make_handler(root, transport, *, requirement_resolver=None,
                 return
             self._send(200, _page(record, _form(record)))
 
-        def do_POST(self):  # noqa: N802
+        def do_POST(self):
             from urllib.parse import parse_qs
 
             qid = self._qid()
@@ -310,7 +168,7 @@ def make_handler(root, transport, *, requirement_resolver=None,
                 self._send(502, _page(latest, "", _notice(
                     "答案未回传：" + html.escape(detail), warn=True)))
 
-        def do_HEAD(self):  # noqa: N802
+        def do_HEAD(self):
             self._send(200, "")
 
         def _qid(self) -> str:
@@ -346,20 +204,25 @@ class _Server(ThreadingHTTPServer):
 
 
 def serve(*, root, port: int = DEFAULT_PORT, transport=None,
-          requirement_resolver=None, binding_resolver=None) -> ThreadingHTTPServer:
-    """Bind loopback now and return the server, unserved."""
+          requirement_resolver=None, binding_resolver=None,
+          workbench_base: str = "") -> ThreadingHTTPServer:
+    """Bind loopback now and return the server, unserved.
+
+    ``workbench_base`` is the workbench origin a ``/q/<qid>`` redirects to; empty
+    keeps the page local, which is what a deployment with the workbench leg off
+    needs.
+    """
     base = Path(root) / "atserve"
     base.mkdir(parents=True, exist_ok=True)
     server = _Server((HOST, int(port)), make_handler(
         root, transport, requirement_resolver=requirement_resolver,
-        binding_resolver=binding_resolver))
+        binding_resolver=binding_resolver, workbench_base=workbench_base))
     (base / "atserve.pid").write_text(str(os.getpid()), encoding="utf-8")
     return server
 
 
 def _deployment_resolvers(root):
-    from . import requirements
-    from . import session_ledger
+    from . import requirements, session_ledger
 
     def requirement(requirement_id):
         return requirements.current(requirements.load_projection(root), requirement_id)
@@ -375,6 +238,18 @@ def _deployment_resolvers(root):
     return requirement, binding
 
 
+def _workbench_base(root) -> str:
+    """The workbench origin ``/q/<qid>`` redirects to, or ``""``.
+
+    One rule, shared with the link the frame carries (#181): a deployment that
+    points its links at the workbench must also redirect the old ones there, or
+    the two surfaces disagree about where a question lives.
+    """
+    from . import at_links
+
+    return at_links.base(root)
+
+
 def run(*, root, port: int = DEFAULT_PORT, transport=None,
         requirement_resolver=None, binding_resolver=None) -> int:
     """Serve until interrupted; wire live requirement and AT binding lookups."""
@@ -386,7 +261,8 @@ def run(*, root, port: int = DEFAULT_PORT, transport=None,
     try:
         server = serve(root=root, port=port, transport=transport,
                        requirement_resolver=requirement_resolver,
-                       binding_resolver=binding_resolver)
+                       binding_resolver=binding_resolver,
+                       workbench_base=_workbench_base(root))
     except OSError as exc:
         print(f"at_serve: 无法绑定 {HOST}:{port} - {exc}", file=sys.stderr)
         return 1

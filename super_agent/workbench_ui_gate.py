@@ -104,6 +104,21 @@ def is_api(path: str) -> bool:
     return str(path or "").startswith("/api/")
 
 
+def configured(server) -> bool:
+    """Whether a standing password exists. A broken document is **not** a no.
+
+    A reader that answered ``False`` for a document it could not parse would
+    print the reassuring "再设一次就好" line about a file somebody has to fix.
+    Moved here from ``workbench_ui_serve`` in #181: it reads nothing but a gate,
+    and that module was over the target.
+    """
+    gate = getattr(server, "gate", None)
+    if gate is None:
+        return False
+    state = gate.settings()
+    return bool(state.get("configured") or not state.get("ok"))
+
+
 class Gate:
     """One server's authentication state: the settings, the counters, the nonce.
 

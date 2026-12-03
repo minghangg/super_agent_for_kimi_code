@@ -32,6 +32,7 @@ import html
 
 from . import workbench_ui_overview_values as values
 from . import workbench_ui_query as query_mod
+from . import workbench_ui_question_badge as question_badge
 from .workbench_ui_page import kv, page, table, warnings
 from .workbench_ui_shell import UNKNOWN, refusal
 
@@ -293,10 +294,12 @@ def _projects(view: dict) -> str:
     for row in view.get("projects") or []:
         rows.append([_project_link(row), html.escape(row.get("repo") or UNKNOWN),
                      values.num(row.get("in_flight")), _held_cell(held, row),
+                     question_badge.cell(row),
                      html.escape(row.get("last_activity") or "") or
                      f'<span class="none">{UNKNOWN}</span>'])
-    body.append(table(["项目", "repo", "在飞", "挂起", "最近活动"], rows,
+    body.append(table(["项目", "repo", "在飞", "挂起", "问卷待答", "最近活动"], rows,
                       caption="项目概览", empty="allowlist 里没有项目"))
+    body.append(question_badge.note(view.get("questions") or {}))
     if view.get("unattributed"):
         body.append(warnings(
             [(f"{view['unattributed']} 条在飞 assignment 的 thread 不指向任何已列项目"

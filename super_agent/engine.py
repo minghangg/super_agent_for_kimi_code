@@ -108,6 +108,7 @@ from .engine_parts import archive as archive_mod
 from .engine_parts import archived_state as archived_state_mod
 from .engine_parts import assistant_delivery as asst_delivery_mod
 from .engine_parts import at_ledger as at_ledger_mod
+from .engine_parts import at_questions as at_questions_mod
 from .engine_parts import claims as walk_claims
 from .engine_parts import close as close_mod
 from .engine_parts import close_loop as close_loop_mod
@@ -1543,40 +1544,29 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
 
     def _at_question_url(self, thread: str, issue: int, cid,
                          verdict: dict) -> str:
-        """File the questionnaire and return its loopback link.
+        """File the questionnaire and return the link it is addressed by.
 
-        Filing is a file under ``<store root>/atserve/``; it does **not** need
-        the service to be up. The frame still carries the link when the service
-        is down, because "the question exists and here is where it lives" is
-        true either way, and the service answers plainly instead of the reader
-        being shown a submission that never happened.
+        The filing, the question text and the link rule are
+        :func:`super_agent.engine_parts.at_questions.file_question` — a pure
+        function of the coordinates, which is what lets ``engine.py`` hand this
+        over instead of growing (§四 of the incremental-architecture guide).
 
-        ``engine.at_question_port`` selects the port the link names; the
-        service and the engine must be given the same one.
+        A failed file is an ``at.question_unfiled`` event carrying the thread and
+        cid, answered with ``""``: the frame then says the questionnaire link was
+        not generated, and the event says why. ``engine.at_question_port`` no
+        longer appears here — :func:`super_agent.at_links.port_of` reads it.
         """
-        engine_cfg = self.cfg.get("engine") or {}
         try:
-            port = int(engine_cfg.get("at_question_port")
-                       or at_serve.DEFAULT_PORT)
-        except (TypeError, ValueError):
-            port = at_serve.DEFAULT_PORT
-        try:
-            question = str(verdict.get("line") or "")
-            requirement = verdict.get("_requirement")
-            if requirement and requirement.get("open_questions"):
-                question = str(requirement["open_questions"][0])
-            qid = at_serve.ensure_question(
-                root=self.store.root, thread=thread, issue=int(issue),
-                comment_id=int(cid), sid=self._at_sid(thread), question=question,
-                requirement=requirement,
-                binding_keys=self._issue_session_keys(thread))
+            return at_questions_mod.file_question(
+                root=self.store.root, cfg=self.cfg, thread=thread,
+                issue=int(issue), cid=int(cid), at_sid=self._at_sid(thread),
+                binding_keys=self._issue_session_keys(thread), verdict=verdict)
         except OSError as exc:
             self.store.log_event({
                 "type": "at.question_unfiled", "at": _now(), "thread": thread,
                 "comment_id": int(cid),
                 "detail": f"{type(exc).__name__}: {exc}"})
             return ""
-        return at_serve.url(port, qid)
 
     # ------------------------------------------------------- release identity
     def _release_key(self, index: dict, thread: str, cid,

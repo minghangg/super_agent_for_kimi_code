@@ -18,7 +18,8 @@ from __future__ import annotations
 from urllib.parse import unquote
 
 #: The pattern routes this service owns, as the 404 body spells them.
-PATTERNS = {"/projects": "/projects/<项目短名>"}
+PATTERNS = {"/projects": "/projects/<项目短名>",
+            "/questions": "/questions/<问卷 id>"}
 TAIL = ("/api/backups/<包名>/verify.json",)
 
 
@@ -44,6 +45,21 @@ def project_name(path: str) -> str | None:
     return name if _shape_ok(name) else None
 
 
+def question_id(path: str) -> str | None:
+    """``/questions/<qid>`` -> ``<qid>``; ``None`` for anything else.
+
+    Same shape rule as the two below: one segment, decoded here, refused before
+    it can become a file name. The id is a hex prefix (``at_store`` mints it),
+    so the check is also what keeps ``/questions/../../config`` from reaching the
+    store at all.
+    """
+    parts = [part for part in path.split("/") if part]
+    if len(parts) != 2 or parts[0] != "questions":
+        return None
+    name = unquote(parts[1])
+    return name if _shape_ok(name) else None
+
+
 def verify_name(path: str) -> str | None:
     """``/api/backups/<name>/verify.json`` -> ``<name>``; ``None`` otherwise.
 
@@ -61,4 +77,4 @@ def verify_name(path: str) -> str | None:
     return name if _shape_ok(name) else None
 
 
-__all__ = ["PATTERNS", "TAIL", "project_name", "verify_name"]
+__all__ = ["PATTERNS", "TAIL", "project_name", "question_id", "verify_name"]
