@@ -25,12 +25,16 @@ deployment reports that deployment (the rule
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from . import workbench_config_rules as rules
 from .workbench_config_plan import IMMEDIATE, NEEDS_RESTART, plan
 from .workbench_result import result
+
+#: Fields the service adds to a plan body, so a planner must not read them as
+#: "a field this operation does not own". Spelled once: ``confirm`` is the one that
+#: broke both root writes (QA P0-1), and the next reserved field inherits the fix.
+RESERVED_FIELDS = ("confirm",)
 
 #: The session names the layer view answers for: one per project-bound role plus
 #: the deployment-bound ones, so 「3 层还是 4 层」 is answerable for every shape.
@@ -53,23 +57,27 @@ def _charter_root_problem(path) -> str:
 def _root_plan(root, doc: dict, body: dict, *, key: str, label: str) -> dict:
     """The shared shape of the two root writes: validate, then declare one key."""
     raw = str(body.get(key) or "").strip()
-    edited = {k: v for k, v in (body or {}).items() if k != key}
+    # ``confirm`` is the service's own field, not this operation's: it arrives on
+    # every apply because ``apply()`` requires it, so counting it as "an extra
+    # field of this operation" made both root writes unsaveable (QA P0-1).
+    edited = {k: v for k, v in (body or {}).items()
+              if k != key and k not in RESERVED_FIELDS}
     if edited:
         # Checked before the path: a body carrying a field this operation does
         # not own is wrong in shape, and answering "that directory is missing"
         # would send the operator to fix a path for a request to re-send anyway.
-        return plan(target="config/agent.json", document=doc, restart=NEEDS_RESTART,
+        return plan(target="config/agent.json", document=doc, restart=IMMEDIATE,
                     code="unknown_field",
                     errors=[f"只改 {key}：收到多余的字段 {sorted(edited)}"])
     candidate = rules.resolve(raw, root)
     problem = _charter_root_problem(candidate)
     if problem:
-        return plan(target="config/agent.json", document=doc, restart=NEEDS_RESTART,
+        return plan(target="config/agent.json", document=doc, restart=IMMEDIATE,
                     code="bad_root", errors=[problem])
     updated = _set_charter(doc, key, raw)
     before = _charter_value(doc, key)
     if before == raw:
-        return plan(target="config/agent.json", document=doc, restart=NEEDS_RESTART,
+        return plan(target="config/agent.json", document=doc, restart=IMMEDIATE,
                     code="no_change", errors=[f"{label} 未变化：{raw or '（未配置）'}"])
     return plan(target="config/agent.json", document=updated, restart=IMMEDIATE,
                 warnings=_root_warnings(root, doc, updated, candidate, key, label),
@@ -144,25 +152,6 @@ def charter_project_root_update(root, doc: dict, body: dict) -> dict:
     return _root_plan(root, doc, body, key="project_root", label="项目层根")
 
 
-def charter_layers_view(root, doc: dict, body: dict) -> dict:
-    """Read-only: which rule files each role reads under the **current** config.
-
-    A read dressed as a plan, because the page has one shape for every operation:
-    the "would change" answer here is the layer list itself, and ``apply`` is
-    refused (:data:`super_agent.workbench_config_service.READ_ONLY_OPERATIONS`)
-    so the two suffixes keep meaning what they mean elsewhere.
-    """
-    edited = {k: v for k, v in (body or {}).items() if k not in rules.LAYERS}
-    if edited:
-        return plan(target="config/agent.json", document=doc, restart=IMMEDIATE,
-                    code="unknown_field",
-                    errors=[f"charter_layers_view 只读：不接受字段 {sorted(edited)}"])
-    return plan(target="config/agent.json", document=doc, restart=IMMEDIATE,
-                warnings=[("只读：显示当前配置下每个角色读哪几个文件；"
-                           "改根用 charter_repo_root_update／charter_project_root_update")],
-                extra=layer_view(root, doc))
-
-
 def layer_view(root, doc: dict) -> dict:
     """The layer answer itself: rows per role, the two roots, the files per layer.
 
@@ -171,8 +160,13 @@ def layer_view(root, doc: dict) -> dict:
     什么」 that this whole module exists to prevent. The migration checklist rides
     in the same answer (#179 第 4 项): the two questions are asked on one screen.
     """
+    from . import workbench_config_inventory as inventory
+    from . import workbench_config_service as service
+
     roots = rules.layer_roots(root, doc)
     return {"rows": _layer_rows(root, doc),
+            "inventory": inventory.rows(service.OPERATIONS,
+                                        service.READ_ONLY_OPERATIONS),
             "repo_root": str(roots["repo"] or ""),
             "project_root": str(roots["project"] or ""),
             "layer_files": {
@@ -267,7 +261,11 @@ def migration_checklist(root, doc: dict, after: dict | None = None) -> list[dict
         text = str(raw or "").strip()
         if not text:
             continue
-        path = Path(os.path.expanduser(text))
+        # A declared path is relative to **this deployment**, never to wherever the
+        # process happens to run: measured (QA P1-1) ``paths.state_dir=only_here``
+        # was reported missing while it sat right under the root. Same rule as
+        # ``charters.repo_root`` (#191) and ``workbench_config_rules.resolve``.
+        path = rules.resolve(text, root)
         exists = path.is_dir() if name.endswith("_dir") else path.exists()
         rows.append({"item": name, "value": text,
                      "state": "ok" if exists else "warn",
@@ -316,6 +314,18 @@ def migration_after(root, operation: str) -> list[dict]:
     return migration_checklist(root, doc, {"restart": "restart"})
 
 
-__all__ = ["PREVIEW_NAMES", "charter_layers_view", "charter_project_root_update",
+def attach_migration(evidence: dict, root, operation: str) -> None:
+    """Put the checklist in ``evidence`` when ``operation`` moved a deployment.
+
+    In place rather than returned: the caller already holds the answer it is
+    building, and "only an import moves a deployment" is a fact this module owns.
+    An empty list elsewhere would read as "checked, nothing needed".
+    """
+    rows = migration_after(root, operation)
+    if rows:
+        evidence["migration"] = rows
+
+
+__all__ = ["PREVIEW_NAMES", "attach_migration", "charter_project_root_update",
            "charter_repo_root_update", "layer_view", "migration_after",
            "migration_checklist", "read_layers", "rules_export", "rules_import"]

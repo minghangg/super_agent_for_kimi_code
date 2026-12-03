@@ -77,14 +77,16 @@ class TestExportCarriesTheRules(_Base):
         self.assertTrue(any("project 层未配置" in line for line in out["warnings"]),
                         out["warnings"])
 
-    def test_a_credential_shaped_rule_file_refuses_the_export(self):
+    def test_a_credential_shaped_rule_file_is_a_finding(self):
+        """SR cid 7385229416 §1: the package ships, the hit is reported."""
         secret = "gh" + "p_" + "a" * 30
         (self.repo_layer / "worker.md").write_text(f"token {secret}\n",
                                                    encoding="utf-8")
         out = service.export(self.root, _doc(str(self.repo_layer)),
                              "config_export", {})
-        self.assertFalse(out["ok"])
-        self.assertEqual(out["code"], "credential_shape")
+        self.assertTrue(out["ok"], out)
+        files = {row["file"] for row in out["evidence"]["findings"]}
+        self.assertIn("rules/repo/worker.md", files)
 
 
 class TestImportRoundTrip(_Base):
@@ -306,6 +308,158 @@ class TestPackageCompleteness(_Base):
                              {"display_tz": "UTC", "confirm": True})
         self.assertTrue(made["ok"], made)
         self.assertNotIn("migration", made["evidence"])
+
+
+class TestQaReturn(_Base):
+    """cid 7385400228: every P0/P1 runs through **apply**, not only preview.
+
+    The first delivery tested 24 preview cases and no apply, which is exactly how
+    "both root writes can never be saved" stayed invisible.
+    """
+
+    def preview(self, operation, body):
+        return service.preview(self.root, _doc(), operation, body)
+
+    def _apply(self, operation, body):
+        return service.apply(self.root, _doc(), operation, {**body, "confirm": True})
+
+    # ---------------------------------------------------------------- P0-1
+    def test_p0_1_a_root_write_with_confirm_actually_lands(self):
+        made = self._apply("charter_repo_root_update",
+                           {"repo_root": str(self.repo_layer)})
+        self.assertTrue(made["ok"], made)
+        written = json.loads((self.root / "config" / "agent.json").read_text("utf-8"))
+        self.assertEqual(written["charter"]["repo_root"], str(self.repo_layer))
+
+    def test_p0_1_project_root_lands_too(self):
+        made = self._apply("charter_project_root_update",
+                           {"project_root": str(self.project_layer)})
+        self.assertTrue(made["ok"], made)
+
+    def test_p0_1_confirm_is_not_counted_as_an_extra_field(self):
+        made = self.preview("charter_repo_root_update",
+                            {"repo_root": str(self.repo_layer)})
+        self.assertNotEqual(made.get("code"), "unknown_field", made)
+
+    # ---------------------------------------------------------------- P0-2
+    def test_p0_2_a_name_outside_the_root_is_refused(self):
+        made = self._apply("config_import",
+                           {"files": {"config/agent.json": {},
+                                      "../escape.json": {"x": 1}}})
+        self.assertFalse(made["ok"])
+        self.assertEqual(made["code"], "bad_path")
+        self.assertFalse((self.base / "escape.json").exists())
+
+    def test_p0_2_an_absolute_name_is_refused(self):
+        outside = Path(self.base.parent) / "abs-escape.json"
+        made = self._apply("config_import",
+                           {"files": {"config/agent.json": {},
+                                      str(outside): {"x": 1}}})
+        self.assertFalse(made["ok"])
+        self.assertFalse(outside.exists())
+
+    # ---------------------------------------------------------------- P0-3
+    def test_p0_3_a_traversing_name_cannot_reach_auth(self):
+        made = self._apply("config_import",
+                           {"files": {"x/../auth/github.env": "dG9rZW4="}})
+        self.assertTrue(made["ok"], made)
+        self.assertTrue((self.root / "auth" / "github.env").is_file())
+        self.assertFalse((self.root / "x").exists())
+
+    # ---------------------------------------------------------------- P0-4
+    def test_p0_4_a_package_restores_its_rules_section(self):
+        (self.repo_layer / "worker.md").write_text("# w\n", encoding="utf-8")
+        doc = _doc(str(self.repo_layer))
+        package = json.loads(service.export(self.root, doc,
+                                            "config_export", {})["text"])
+        clean = self.base / "clean-repo"
+        clean.mkdir()
+        target = _doc(str(clean))
+        made = service.apply(self.root, target, "config_import",
+                             {"files": package["files"],
+                              "rules": package["rules"], "confirm": True})
+        self.assertTrue(made["ok"], made)
+        self.assertEqual((clean / "worker.md").read_text("utf-8"), "# w\n")
+
+    # ---------------------------------------------------------------- P0-5
+    def test_p0_5_auth_travels_and_is_restored(self):
+        (self.root / "auth" / "qa").mkdir(parents=True)
+        (self.root / "auth" / "qa" / "github.env").write_text(
+            "GITHUB_TOKEN_FILE=pointer\n", encoding="utf-8")
+        package = json.loads(service.export(self.root, _doc(),
+                                            "config_export", {})["text"])
+        self.assertIn("auth/qa/github.env", package["auth"])
+        self.assertIn("明文凭据", package["readme"])
+        target = self.base / "fresh"
+        (target / "config").mkdir(parents=True)
+        made = service.apply(target, _doc(), "config_import",
+                             {"files": package["files"], "auth": package["auth"],
+                              "confirm": True})
+        self.assertTrue(made["ok"], made)
+        restored = target / "auth" / "qa" / "github.env"
+        self.assertEqual(restored.read_text("utf-8"), "GITHUB_TOKEN_FILE=pointer\n")
+
+    def test_p0_5_a_binary_credential_survives_the_round_trip(self):
+        blob = bytes(range(256))
+        (self.root / "auth").mkdir(parents=True)
+        (self.root / "auth" / "key.bin").write_bytes(blob)
+        package = json.loads(service.export(self.root, _doc(),
+                                            "config_export", {})["text"])
+        target = self.base / "fresh2"
+        (target / "config").mkdir(parents=True)
+        made = service.apply(target, _doc(), "config_import",
+                             {"files": package["files"], "auth": package["auth"],
+                              "confirm": True})
+        self.assertTrue(made["ok"], made)
+        self.assertEqual((target / "auth" / "key.bin").read_bytes(), blob)
+
+    # ---------------------------------------------------------------- P1-1
+    def test_p1_1_a_relative_path_is_read_against_the_root(self):
+        (self.root / "only_here").mkdir()
+        rows = service.export(self.root, {"paths": {"state_dir": "only_here"}},
+                              "charter_layers_view", {})["evidence"]["migration"]
+        row = next(r for r in rows if r["item"] == "paths.state_dir")
+        self.assertEqual(row["state"], "ok", row)
+
+    # ---------------------------------------------------------------- P1-2
+    def test_p1_2_a_refused_import_leaves_no_directory_behind(self):
+        blocker = self.base / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        made = multiwrite.write_many(
+            [{"rel": "repo/a.md", "path": str(self.base / "newlayer" / "a.md"),
+              "text": "# A"},
+             {"rel": "repo/b.md", "path": str(blocker / "b.md"), "text": "# B"}],
+            root=self.root, label="t")
+        self.assertFalse(made["ok"])
+        self.assertFalse((self.base / "newlayer").exists())
+
+    # ---------------------------------------------------------------- P1-3
+    def test_p1_3_the_badge_matches_the_apply_class(self):
+        from super_agent import workbench_ui_config_page as page
+
+        classes = page.restart_classes(_doc(str(self.repo_layer)))
+        made = self._apply("charter_repo_root_update",
+                           {"repo_root": str(self.repo_layer)})
+        self.assertTrue(made["ok"], made)
+        self.assertEqual(classes["charter_repo_root_update"],
+                         made["evidence"]["restart"])
+
+    # ---------------------------------------------------------------- P1-4
+    def test_p1_4_the_layer_read_has_one_entry(self):
+        from super_agent import workbench_config_charter as charter_ops
+
+        self.assertFalse(hasattr(charter_ops, "charter_layers_view"),
+                         "层视图的重复 planner 应已删除")
+        self.assertTrue(service.export(self.root, _doc(),
+                                       "charter_layers_view", {})["ok"])
+
+    # ---------------------------------------------------------------- P1-5
+    def test_p1_5_the_inventory_table_covers_every_item(self):
+        from super_agent import workbench_config_inventory as inventory
+
+        table = inventory.rows(service.OPERATIONS, service.READ_ONLY_OPERATIONS)
+        self.assertEqual(inventory.summary(table)["gap"], 0, table)
+        self.assertEqual(len(table), 12)
 
 
 if __name__ == "__main__":

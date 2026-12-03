@@ -335,13 +335,22 @@ class TestNoCredential(_Base):
         self.assertNotIn("auth/github.env", text)
         self.assertIn("脱敏", text)
 
-    def test_a_credential_shaped_value_refuses_the_export(self):
+    def test_a_credential_shaped_value_is_a_finding_not_a_refusal(self):
+        """SR cid 7385229416 §1 reversed 「导出拒绝凭据形状」.
+
+        The package exists to make a new machine usable, so refusing to produce it
+        would defeat the one order that matters here. What survives is the *form*:
+        the hit is reported (``evidence.findings``) and the banner names it.
+        """
         (self.root / "config" / "agent.json").write_text(
             json.dumps({"schema_version": 1, "github": {"token_env": SECRET}}),
             encoding="utf-8")
         status, out = self.preview("config_export", {})
-        self.assertEqual(status, 400, out)
-        self.assertEqual(out["code"], "credential_shape")
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["evidence"]["findings"],
+                        "凭据形状必须作为 finding 报出，不能静默")
+        self.assertIn("明文凭据", json.loads(out["text"])["readme"])
 
 
 class TestGates(_Base):

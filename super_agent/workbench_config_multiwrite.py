@@ -30,6 +30,7 @@ Nothing here decides what to write: the planner names the files.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from . import workbench_config_write as writer
@@ -37,12 +38,25 @@ from .workbench_result import result
 
 
 def _probe(directory: Path) -> str:
-    """``""`` when ``directory`` accepts a write, else the sentence saying why."""
+    """``""`` when ``directory`` accepts a write, else the sentence saying why.
+
+    **Leaves nothing behind.** The first version created the directory with
+    ``parents=True`` and only removed the probe file, so a refused import still
+    left ``newlayer/sub/`` on disk — measured by QA (P1-2), and the kind of
+    side effect a refusal must not have. Whatever this call creates, it removes
+    again, deepest first, before returning.
+    """
     probe = directory / ".safkc-write-probe"
+    made: list[Path] = []
     try:
+        missing = [parent for parent in [directory, *directory.parents]
+                   if not parent.exists()]
         directory.mkdir(parents=True, exist_ok=True)
+        made = [parent for parent in reversed(missing)
+                if parent.is_dir() and parent != directory] + [directory]
         probe.write_bytes(b"")
     except OSError as exc:
+        _prune_dirs(made)
         return f"{directory} 不可写（{type(exc).__name__}: {exc}）"
     finally:
         try:
@@ -53,11 +67,49 @@ def _probe(directory: Path) -> str:
             # cleanup failure here must not become the failure the caller reads:
             # the write refusal above is the fact that matters.
             pass
+    _prune_dirs(made)
     return ""
+
+
+def _is_credential(path: Path) -> bool:
+    """Whether a file lands under an ``auth/`` directory (ruling §2 permissions)."""
+    from . import workbench_config_paths as paths_mod
+
+    return paths_mod.under_auth(path)
+
+
+def _restrict(path: Path) -> None:
+    """Best effort ``0600`` on a credential file.
+
+    Best effort on purpose: Windows honours the read-only bit rather than a POSIX
+    mode, so a platform that cannot apply this must not fail the import — the
+    refusal the operator needs is "this credential could not be written", not
+    "this filesystem has no chmod". Said so here rather than left implicit.
+    """
+    try:
+        os.chmod(path, 0o600)
+    except (OSError, NotImplementedError):
+        return
+
+
+def _prune_dirs(created: list[Path]) -> None:
+    """Remove directories the preflight created, deepest first, if still empty."""
+    for directory in sorted(set(created), key=lambda p: len(p.parts), reverse=True):
+        try:
+            directory.rmdir()
+        except OSError:
+            # Not empty (something else lives there) or already gone: both are
+            # reasons to leave it alone, and neither is a failure to report.
+            continue
 
 
 def write_many(files: list[dict], *, root, label: str) -> dict:
     """Write every ``{"path", "text"}`` in ``files``, or none of them.
+
+    ``text`` may be ``str`` or ``bytes``: a migration package carries ``auth/``
+    files, and a key file need not be valid UTF-8. A ``str`` is encoded as UTF-8
+    by the journal; bytes go through untouched, so what a new machine reads back
+    is what the old one had.
 
     Returns the ``config_apply`` shape: ``evidence.snapshot`` names the snapshot
     directory, ``evidence.written`` the files that landed. A refusal carries the
@@ -82,15 +134,24 @@ def write_many(files: list[dict], *, root, label: str) -> dict:
                       evidence={"problems": problems[:writer.ERROR_CAP]},
                       errors=["导入未写入任何文件：" + "；".join(problems[:5])])
     journals = []
+    created: list[Path] = []
     try:
         for item in files:
             target = Path(item["path"])
+            if not target.parent.exists():
+                # Recorded so a refusal leaves no empty directories behind: the
+                # probe creates them, and QA measured one surviving a refused
+                # import (P1-2). Removed newest-first, only if still empty.
+                created.append(target.parent)
             journal = writer.Journal(path=target, root=Path(root), label=label)
             journal.snapshot()
             journals.append(journal)
-            journal.write(item["text"])
+            journal.write(item.get("data") or item.get("text", ""))
+            if _is_credential(target):
+                _restrict(target)
     except writer.WriteError as exc:
         restored = _rollback(journals)
+        _prune_dirs(created)
         return result("config_apply", ok=False, code="write_failed",
                       evidence={"restored": restored},
                       errors=[str(exc)])
@@ -111,7 +172,9 @@ def package_batch(body_plan: dict) -> list[dict]:
     """
     primary = {"rel": body_plan["target"], "path": str(body_plan["path"]),
                "text": writer.dumps(body_plan["document"]).decode("utf-8")}
-    return [primary, *(body_plan.get("extra_files") or [])]
+    return [primary,
+            *(body_plan.get("extra_files") or []),
+            *(body_plan.get("rules_files") or [])]
 
 
 def apply_rules(root, body_plan: dict, *, restart: str) -> dict:

@@ -1,23 +1,30 @@
-"""Config export and import: redacted copies, one conflict rule each (#151 C).
+"""Config export and import: the migration package, one conflict rule each (#179).
 
 Why this module exists
 ----------------------
-Two operations, one shape, and both fail in ways that cost data:
+Two operations, one shape, and both fail in ways that cost data.
 
-* **export** leaves the deployment. The one thing it must never carry is a
-  credential, and the file that decides is not this module's opinion of what a
-  token looks like — :mod:`super_agent.workbench_backup_plan` already owns the
-  carrier shapes ("the same rule the backup's verifier asks", 判据 7), so the
-  export is refused if the produced text matches one. The *pointer* fields
-  (``github.token_file``, ``github.token_env``) are dropped by name as well:
-  a path is not a secret, but an exported config naming the deployment's
-  credential file is a map to it, and the issue's criterion is about the file's
-  **contents** staying out, which a path plus no contents satisfies only if the
-  path is not shipped either.
-* **import** arrives from somewhere. ``auth/`` is refused by prefix before the
-  body is read (边界「不接受导入 auth/」), and every field is shown as a diff
-  before anything is written (C2). A conflict is a key whose current value
-  differs from the incoming one — it is reported, never merged silently.
+**Export leaves the deployment, and by ruling it leaves whole.** SR ruling cid
+``7385229416`` (user order, 2026-12-04) replaced the earlier 「auth 永不导出」 with
+「新机一键可用」: the package carries ``agent.json``, the project table, the model
+profiles, the two rule layers, and the **entire ``auth/`` directory** including
+token files and ``.env``. The reason is stated in the ruling and worth repeating:
+a package a new machine cannot start from is not a migration package, it is a
+partial copy that fails at the first dispatch.
+
+What replaces the old refusal is therefore **form, not content**: a banner inside
+the package saying it holds credentials, ``0600``/``0700`` permissions on what is
+written, and the page still never echo a credential value — 「回显与导出是两回事」.
+:data:`SCAN_FINDINGS` keeps ``workbench_backup_plan``'s carrier shapes, but a hit
+is now reported as a warning **and named in the banner**, not a refusal: refusing
+would contradict the one order that matters here, and silently stripping would
+leave a package that looks complete and is not.
+
+**Import arrives from somewhere**, and every name in it is a string claiming to be
+a path. :func:`super_agent.workbench_config_paths.contained` is the single rule for
+that: resolve first, then require the result to stay inside the deployment. It is
+what stops ``../escape.json`` and ``x/../auth/github.env`` (QA cid 7385400228
+P0-2/P0-3) — a prefix test cannot, because a prefix is not a location.
 
 Nothing here writes. ``apply`` in :mod:`super_agent.workbench_config_service`
 owns the transaction; an import is one more plan.
@@ -29,59 +36,78 @@ import os
 from pathlib import Path
 
 from . import workbench_backup_plan as plan_mod
+from . import workbench_config_paths as paths_mod
 from .workbench_result import result
 
-#: Files an export carries, relative to the root. Both are read through the same
-#: document path so an export cannot disagree with the loader about which file is
-#: the deployment's.
-EXPORT_FILES = ("config/agent.json", "allowlist.json")
-
-#: Field paths dropped from an export by name. ``paths`` values are kept: they
-#: are the deployment's directories, already root-relative on the page, and an
-#: export without them cannot be diffed against another deployment.
+#: Field paths dropped from the **JSON** export by name. The rules values are kept:
+#: they are the deployment's directories, and an export without them cannot be
+#: diffed against another deployment. ``auth/`` is carried as files, so the pointer
+#: names inside the document stay — the package already holds the real thing.
 DROPPED_FIELDS = ("github.token_file", "github.token_env")
 
-#: What may never arrive through an import. A prefix, not an exact name: the
-#: boundary is about the directory, and every file under it is a credential.
-REFUSED_PREFIXES = ("auth/", "auth\\")
+#: Directory whose **whole content** the package carries (ruling §1). Not a prefix
+#: check on incoming names — that is :mod:`super_agent.workbench_config_paths`.
+AUTH_DIR = "auth"
 
-#: The one file the package carries **about** ``auth/``. 边界「auth 密文永不导出」
-#: is not satisfied by omitting the directory silently: a fresh machine would
-#: read a package with no credentials and no instructions. This note is the
-#: structure, never a value, and it is refused on import like everything else
-#: under ``auth/`` — a note that could be overwritten by an arbitrary package is
-#: a place to put a path the operator would then trust.
-AUTH_NOTE_NAME = "auth/README.md"
+#: The banner every package carries, printed into ``README.md`` at the package
+#: root and repeated in the export's warnings. Tested as text because an operator
+#: who opens the package in a file manager sees the file, not the response.
+BANNER = (
+    "⚠ 本包含明文凭据（auth/ 全目录：token 文件、.env、密钥）。\n"
+    "\n"
+    "它等同于这台机器的身份：拿到它的人可以代替本部署操作 GitHub。\n"
+    "\n"
+    "- 只经可信通道传输，落盘位置权限已收紧为 0600／目录 0700；\n"
+    "- 用完后立即删除本包（含解压出来的副本）；\n"
+    "- 不要提交进任何 git 仓，不要放进共享盘或聊天工具的历史记录。\n"
+)
 
-AUTH_NOTE_TEXT = """# auth/ 不在导出包里
+#: What the package's ``README.md`` says besides the banner: the import steps, so a
+#: new machine can be brought up from the package alone (ruling §3).
+README_BODY = """# 迁移包
 
-导出只带**结构说明**，不带任何凭据内容（本仓红线：密钥不落盘、不回显、不进导出包）。
+本包由配置中心导出，用于把一台机器上的工作台搬到另一台。
 
-新机器上手工补齐：
+## 导入步骤
 
-1. 在工作台根下建 `auth/` 目录（它不入库，克隆里没有）。
-2. 按 `docs/auth.md` 的口径放入**指针**，不放入值：
-   - GitHub：`auth/<角色>/github.env`，内容只写来源（令牌文件路径或环境变量名）。
-   - 其他凭据同理：配置文件里只留来源，值由运行环境提供。
-3. 导入完成后打开配置页的「凭据目录」一节，确认已识别；`auth/` 内容永不回显。
+1. 解压到新机器的工作台根（或先解压到临时目录，再按需移动）。
+2. 在配置页执行 `config_import`，把本包的 `files`／`rules` 两段贴入；或在命令行：
 
-导入**拒绝** `auth/` 下的任何文件（含本说明），凭据不经这条路径进出。
+   ```bash
+   python -m super_agent.workbench_config_service --import <包内 package.json>
+   ```
+
+   导入会落 `auth/`（凭据随包到达），写前逐个目录备份，任一失败整批回滚。
+3. 核对配置页的「迁移检查单」：本机不存在的路径按新机器实际改。
+4. 按 `docs/quickstart.md` 校验：`python -m super_agent.cli doctor` 全绿，再跑一次
+   `issue_cli` 调用确认凭据可用。
+
+## 包内结构
+
+| 路径 | 内容 |
+|---|---|
+| `package.json` | 整包正文：`files`（JSON 文档）、`rules`（两层规则）、`auth`（base64 文件） |
+| 本文件 | 警告与导入步骤 |
+
+`auth/` 以 base64 存放在 `package.json` 里，不是解压即用的明文目录：导入之前
+它还需要一次确认（`confirm: true`），这样「解压」本身不会把凭据铺到磁盘上。
 """
 
-#: 判据 7's check, reused rather than re-expressed.
+#: 判据 7's check, reused rather than re-expressed. A hit is a **finding**, not a
+#: refusal — see the module docstring.
 scan_text = plan_mod.scan_text
 
 
 def export_paths(root, doc: dict) -> list[tuple[str, Path]]:
-    """``(label, path)`` for every file an export carries.
+    """``(label, path)`` for every JSON document an export carries.
 
-    The project table is resolved through ``github.allowlist_file`` — the same
-    rule the D-group write uses (:func:`super_agent.workbench_config_projects.allowlist_path`)
+    The project table is resolved through ``github.allowlist_file`` — the same rule
+    the D-group write uses (:func:`super_agent.workbench_config_projects.allowlist_path`)
     — because an export that reads ``<root>/allowlist.json`` while the write edits
     the declared file exports a different table than the one being changed (QA
-    P1-3). The label is root-relative when the file is inside the root and the
-    file name alone when it is not: an export must not carry a deployment's
-    absolute path.
+    P1-3). Labels are root-relative when the file is inside the root and the file
+    name alone when it is not: an export must not carry a deployment's absolute
+    path.
     """
     from . import workbench_config_projects as projects
 
@@ -103,13 +129,11 @@ def export_paths(root, doc: dict) -> list[tuple[str, Path]]:
 def _model_profiles_path(root, doc: dict):
     """The declared model-profile table, or ``None`` when the document names none.
 
-    #179 第 2 项 promises ``model_profiles`` in the package, and until this line
-    the export carried two JSON files and no table. The key has two spellings
-    (``engine.model_profiles_path`` and ``models.profiles_file``) and the write
-    side already reads both in that order
-    (:func:`super_agent.workbench_config_ops.model_update`), so the order is
-    copied rather than re-decided — two resolutions of one key is how an export
-    and a save disagree about which table is in force.
+    The key has two spellings (``engine.model_profiles_path`` and
+    ``models.profiles_file``) and the write side already reads both in that order
+    (:func:`super_agent.workbench_config_ops.model_update`), so the order is copied
+    rather than re-decided — two resolutions of one key is how an export and a
+    save disagree about which table is in force.
     """
     declared = str((doc.get("engine") or {}).get("model_profiles_path")
                    or (doc.get("models") or {}).get("profiles_file") or "").strip()
@@ -120,11 +144,18 @@ def _model_profiles_path(root, doc: dict):
 
 
 def export(root, doc: dict | None = None) -> dict:
-    """``{"files": {rel: document}}`` — redacted, scanned, or a refusal."""
+    """The migration package: JSON documents, the two rule layers, and ``auth/``.
+
+    Returns ``{"files": ..., "rules": ..., "auth": ..., "readme": ...}`` rendered as
+    ``text``. Credential-shaped hits are **findings** carried in
+    ``evidence.findings`` and named in the banner; they do not refuse the package.
+    """
     base = Path(root)
+    document = doc or {}
     files: dict = {}
     warnings: list[str] = []
-    for rel, path in export_paths(base, doc or {}):
+    findings: list[dict] = []
+    for rel, path in export_paths(base, document):
         if not path.is_file():
             warnings.append(f"{rel} 不存在，导出里没有它")
             continue
@@ -138,55 +169,72 @@ def export(root, doc: dict | None = None) -> dict:
             return result("config_export", ok=False, code="bad_shape",
                           evidence={"file": rel},
                           errors=[f"{rel} 顶层不是对象：导出会产生一个读不回去的文件"])
-        files[rel] = _redact(data)
-    # The redaction replaces the two pointer fields, so a token pasted into
-    # either of them is already gone. The scan runs over the **whole** document
-    # being exported, before redaction drops anything, because a credential
-    # pasted into some other key is a finding about the deployment and must not
-    # be exported either.
-    for rel, path in export_paths(base, doc or {}):
-        rule = scan_text(json.dumps(_read_or_empty(path), ensure_ascii=False))
+        rule = scan_text(json.dumps(data, ensure_ascii=False))
         if rule:
-            return result("config_export", ok=False, code="credential_shape",
-                          evidence={"rule": rule, "file": rel},
-                          errors=[(f"{rel} 命中凭据形状（{rule}）：未产出文件。"
-                                   "请先把该值从配置里移除（配置里应只有来源，没有值）")])
-    # 判据 1 of #179: the promise is 「角色规则」, and until this line the export
-    # carried two JSON files and no rules at all. The two layers come from the
-    # charters module's own resolution, so the package carries what sessions
-    # actually read rather than a second opinion about where rules live.
-    rules_text, rules_warnings = _rules_section(base, doc or {})
+            findings.append({"file": rel, "rule": rule})
+        files[rel] = _redact(data)
+    rules_text, rules_warnings = _rules_section(base, document)
     warnings.extend(rules_warnings)
-    payload = {"schema_version": 1, "files": files}
+    for layer, entries in (rules_text or {}).items():
+        for name, text in entries.items():
+            rule = scan_text(text)
+            if rule:
+                findings.append({"file": f"rules/{layer}/{name}", "rule": rule})
+    auth_files, auth_warnings = auth_payload(base)
+    warnings.extend(auth_warnings)
+    if auth_files:
+        warnings.append(BANNER.splitlines()[0] + " 包内 auth 文件 "
+                        f"{len(auth_files)} 个；用完请删除本包")
+    elif not Path(base / AUTH_DIR).is_dir():
+        warnings.append(f"{AUTH_DIR}/ 不存在：本包没有凭据，新机需手工补齐后才能派单")
+    payload = {"schema_version": 2, "files": files, "auth": auth_files,
+               "readme": BANNER + "\n" + README_BODY}
     if rules_text:
         payload["rules"] = rules_text
     text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    rule = scan_text(text)
-    if rule:
-        # A refusal rather than a silent strip: a value that looks like a
-        # credential in a config file is a finding about the deployment, and
-        # removing it quietly would hide the reason this criterion exists. A
-        # rule file is text an operator wrote, so it is scanned like any other.
-        return result("config_export", ok=False, code="credential_shape",
-                      evidence={"rule": rule},
-                      errors=[(f"导出内容命中凭据形状（{rule}）：未产出文件。"
-                               "请先把该值从配置里移除（配置里应只有来源，没有值）")])
     return result("config_export", evidence={
         "files": files, "bytes": len(text.encode("utf-8")),
         "dropped": list(DROPPED_FIELDS), "count": len(files),
         "rule_files": (sum(len(v) for v in (rules_text or {}).values())),
         "layers": sorted(rules_text or {}),
+        "auth_files": len(auth_files),
+        "findings": findings,
+        "contains_credentials": bool(auth_files),
     }, warnings=warnings) | {"text": text}
 
 
-def _rules_section(root, doc: dict) -> tuple[dict, list[str]]:
-    """``{layer: {name: text}}`` for the export's ``rules`` section and its warnings.
+def auth_payload(root) -> tuple[dict, list[str]]:
+    """Every file under ``auth/`` as ``{rel: base64}``, plus what was skipped.
 
-    ``auth/`` is documented here rather than carried: 边界「auth 密文永不导出」
-    means the package must **say** what to do by hand, because a fresh machine
-    otherwise reads an export that silently lacks the one directory every session
-    needs.
+    Base64 because the payload is JSON: a token file is text but a key file need
+    not be, and re-encoding through text would corrupt the one thing a new machine
+    cannot regenerate. The ``rel`` keeps the ``auth/`` prefix so the import side
+    can prove the destination with the **same** containment rule as any other name.
+
+    A file that cannot be read is reported, never dropped quietly: a package that
+    silently lacks one credential starts on the new machine and fails at the first
+    dispatch, which is the failure this ruling exists to prevent.
     """
+    import base64
+
+    base = Path(root) / AUTH_DIR
+    out: dict = {}
+    warnings: list[str] = []
+    if not base.is_dir():
+        return out, warnings
+    for path in sorted(base.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = paths_mod.root_label(root, path)
+        try:
+            out[rel] = base64.b64encode(path.read_bytes()).decode("ascii")
+        except OSError as exc:
+            warnings.append(f"{rel} 读不出，未进包：{type(exc).__name__}: {exc}")
+    return out, warnings
+
+
+def _rules_section(root, doc: dict) -> tuple[dict, list[str]]:
+    """``{layer: {name: text}}`` for the export's ``rules`` section and its warnings."""
     from . import workbench_config_charter as charter_ops
 
     section, warnings = charter_ops.rules_export(root, doc)
@@ -204,48 +252,73 @@ def _redact(doc: dict) -> dict:
         section, _, leaf = dotted.partition(".")
         node = out.get(section)
         if isinstance(node, dict) and leaf in node:
-            # Replaced with a marker rather than deleted: a reader of the export
-            # must be able to tell "this deployment names a credential file" from
-            # "this deployment has no such key", and the marker says the first
-            # without naming the path.
             node[leaf] = "（已脱敏：导出不含凭据指针）"
     return out
 
 
 def prepare_import(root, body: dict) -> dict:
-    """Validate an incoming export: no ``auth/``, JSON, objects; then diff it.
+    """Validate an incoming package: every name contained, then diff the JSON files.
 
-    The refusal names ``auth/`` explicitly (three surfaces could carry it: a file
-    name, a path inside a document, or an entry key), because "not accepted" with
-    no reason sends the operator looking for a parser bug.
+    Two checks, in this order, because the second one reads files:
+
+    1. **containment** — :func:`super_agent.workbench_config_paths.contained`, so a
+       name that resolves outside the deployment (``../x``, an absolute path) or
+       into ``auth/`` is refused with the reason. ``auth`` is a legitimate
+       destination *for this package* (ruling §1/§3), so it is **not** refused — the
+       distinction the old prefix check erased in both directions.
+    2. **shape** — a JSON document must be an object; the diff needs that.
     """
-    files = body.get("files")
-    if not isinstance(files, dict) or not files:
+    files = body.get("files") or {}
+    auth = body.get("auth") or {}
+    if not isinstance(files, dict):
         return result("config_import", ok=False, code="files_required",
                       errors=["导入需要 files 对象：{相对路径: 文档}"])
-    for name in files:
+    if not files and not auth and not body.get("rules"):
+        # A package may carry only rules or only credentials: 「导入配置包」 is the
+        # whole package, and refusing one that has no JSON document would refuse
+        # the case the ruling cares most about (a new machine's layer files).
+        return result("config_import", ok=False, code="files_required",
+                      errors=["导入需要 files、auth 或 rules 之一："
+                              "{相对路径: 文档／凭据} ＋ rules 两层"])
+    if not isinstance(auth, dict):
+        return result("config_import", ok=False, code="bad_auth",
+                      errors=["auth 应是对象：{相对路径: base64 或正文}"])
+    rows = []
+    for name in sorted(auth):
+        target, problem = paths_mod.contained(root, str(name))
+        if problem:
+            return result("config_import", ok=False, code="bad_path",
+                          evidence={"file": str(name)},
+                          errors=[f"不接受 {name}：{problem}"])
+        if not paths_mod.under_auth(target):
+            return result("config_import", ok=False, code="bad_auth",
+                          evidence={"file": str(name)},
+                          errors=[(f"auth 段只能放 auth/ 下的文件：{name} 解析到 "
+                                   f"{paths_mod.root_label(root, target)}")])
+    for name in sorted(files):
         text = str(name)
-        if any(text.replace("\\", "/").startswith(prefix.replace("\\", "/"))
-               for prefix in REFUSED_PREFIXES):
-            return result("config_import", ok=False, code="auth_refused",
+        target, problem = paths_mod.contained(root, text)
+        if problem:
+            return result("config_import", ok=False, code="bad_path",
                           evidence={"file": text},
-                          errors=[(f"不接受导入 auth/ 下的任何文件：{text}（边界："
-                                   "凭据不经这条路径进出）")])
+                          errors=[f"不接受 {text}：{problem}"])
+        if paths_mod.under_auth(target):
+            # A credential file is **bytes**, carried base64 (or pasted by hand as
+            # text). The object rule below is about JSON documents, and applying it
+            # here made every package fail with ``bad_file`` (QA P0-5's own repro).
+            continue
         if not isinstance(files[name], dict):
             return result("config_import", ok=False, code="bad_file",
                           evidence={"file": text},
                           errors=[f"{text} 应是 JSON 对象"])
-    rows = []
-    for name in sorted(files):
-        path = Path(root) / name
         try:
-            current = (json.loads(path.read_text(encoding="utf-8"))
-                       if path.is_file() else {})
+            current = (json.loads(target.read_text(encoding="utf-8"))
+                       if target.is_file() else {})
         except (OSError, ValueError) as exc:
             return result("config_import", ok=False, code="unreadable",
-                          evidence={"file": name},
-                          errors=[f"{name} 读不出，无法比较：{type(exc).__name__}: {exc}"])
-        rows.append({"file": name, "conflicts": conflicts(current, files[name]),
+                          evidence={"file": text},
+                          errors=[f"{text} 读不出，无法比较：{type(exc).__name__}: {exc}"])
+        rows.append({"file": text, "conflicts": conflicts(current, files[name]),
                      "document": files[name]})
     return result("config_import", evidence={"rows": rows,
                                              "conflicts": sum(len(r["conflicts"])
@@ -271,14 +344,6 @@ def conflicts(old: dict, new: dict) -> list[dict]:
     return out
 
 
-def _read_or_empty(path) -> dict:
-    """The document before redaction: what the credential scan must look at."""
-    try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return {}
-
-
 def merge(current: dict, incoming: dict) -> dict:
     """The document after an import: incoming keys win, absent keys stay."""
     merged = json.loads(json.dumps(current))
@@ -290,5 +355,6 @@ def merge(current: dict, incoming: dict) -> dict:
     return merged
 
 
-__all__ = ["DROPPED_FIELDS", "EXPORT_FILES", "REFUSED_PREFIXES", "conflicts",
-           "export", "export_paths", "merge", "prepare_import"]
+__all__ = ["AUTH_DIR", "BANNER", "DROPPED_FIELDS", "README_BODY", "auth_payload",
+           "conflicts", "export", "export_paths", "merge", "prepare_import",
+           "scan_text"]

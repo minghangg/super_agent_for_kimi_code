@@ -68,8 +68,28 @@ def render(data: dict) -> str:
         rows, caption="每类角色读哪几个文件", empty="没有可预演的会话名"))
     body.append('<p class="hint">全局层随包分发（git 更新），不进导出包、不经导入写。'
                 '改根用 L1／L2 两个表单。</p>')
+    body.append(inventory(view.get("inventory") or []))
     body.append(_checklist(view.get("migration") or []))
     return "".join(body)
+
+
+def inventory(rows: list) -> str:
+    """判据 3: the twelve configuration items, each with the operations behind it.
+
+    Printed from :mod:`super_agent.workbench_config_inventory`, which generates the
+    table from the live planner list — a typed table would say "covered" about an
+    operation that was renamed (QA P1-5).
+    """
+    if not rows:
+        return ""
+    marks = {"covered": "已覆盖", "read_only": "只读覆盖", "gap": "缺口"}
+    return table(
+        ["配置项", "对应操作", "状态", "说明"],
+        [[html.escape(str(row["item"])),
+          html.escape("、".join(row["operations"]) or "—"),
+          html.escape(marks.get(row["status"], row["status"])),
+          html.escape(str(row.get("note") or "—"))] for row in rows],
+        caption="配置清单核对表（判据 3）", empty="")
 
 
 def _checklist(rows: list) -> str:
@@ -89,4 +109,4 @@ def _checklist(rows: list) -> str:
         caption="迁移检查单（导入后按本机实际核对）", empty="")
 
 
-__all__ = ["render", "view"]
+__all__ = ["inventory", "render", "view"]

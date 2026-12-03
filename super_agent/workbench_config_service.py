@@ -112,10 +112,13 @@ def plan(root, doc: dict, operation: str, body: dict) -> dict:
                       evidence={"target": made.get("target"),
                                 "restart": made.get("restart")},
                       errors=list(made.get("errors") or []))
-    if made.get("rules_files"):
-        # A rule import writes a **directory**, not one document: there is no
+    if made.get("rules_files") and not made.get("extra_files"):
+        # A **rule-only** plan writes a directory, not one document: there is no
         # before/after document to diff, so its "what changes" is the file list
-        # the planner already validated and the count of files whose bytes move.
+        # the planner validated and the count of files whose bytes move. A
+        # package that also carries rules keeps its document diff -- that is
+        # ``config_import``'s shape, and returning early here dropped the rules
+        # (QA cid 7385400228 P0-4).
         made["path"] = made["target"]
         made["rows"] = []
         made["revision_before"] = ""
@@ -188,7 +191,7 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
                          evidence=made.get("evidence") or {}, errors=made["errors"])
         return refusal
     body_plan = made["evidence"]
-    if body_plan.get("rules_files"):
+    if body_plan.get("rules_files") and not body_plan.get("extra_files"):
         return _apply_rules(root, body_plan)
     target = Path(body_plan["path"])
     restart = body_plan["restart"]
@@ -201,7 +204,9 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         else writer.dumps(body_plan["document"])
     made_batch = None
     try:
-        if not appending and body_plan.get("extra_files"):
+        needs_batch = bool(body_plan.get("extra_files")
+                           or body_plan.get("rules_files"))
+        if not appending and needs_batch:
             # #179 第 3 项: a package carries several files. Writing only the one
             # whose diff was rendered is what 「导入配置包」 used to do; the batch is
             # preflighted first, so a package with one unwritable home writes none.
@@ -249,13 +254,8 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         # response is read and screenshotted too (#176).
         "diff": _mask_rows(body_plan.get("rows") or []),
     }
-    # #179 第 4 项: what this machine still has to do, read after the write so the
-    # rows describe the deployment the operator now has. Only an import moves a
-    # deployment, so only it carries the rows — an empty list elsewhere would read
-    # as "checked, nothing needed".
-    migration = charters_ops.migration_after(root, operation)
-    if migration:
-        evidence["migration"] = migration
+    # #179 第 4 项: the post-move checklist, when this operation was a move.
+    charters_ops.attach_migration(evidence, root, operation)
     if appending:
         evidence["appended"] = body_plan.get("appended", 0)
         evidence["duplicates"] = body_plan.get("duplicates", 0)
