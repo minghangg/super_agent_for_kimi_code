@@ -47,15 +47,13 @@ ENV_LWA_STATE = "LWA_STATE_DIR"
 # no-op instead of failing: a newer writer must never break an older reader.
 CREATED = "session.created"
 KEY_CHANGED = "session.key_changed"
-ROTATED = "session.rotated"
-ARCHIVED = "session.archived"
+ROTATED, ARCHIVED = "session.rotated", "session.archived"
 RESTORED = "session.restored"
 PROFILE_CHANGED = "session.profile_changed"
-BOUND = "session.bound"
-
+BOUND, UNBOUND = "session.bound", "session.unbound"
 LOG_ROTATED = "event.log.rotated"   # #160 轮转标记：记账，不是生命周期事件
 KNOWN_TYPES = (CREATED, KEY_CHANGED, ROTATED, ARCHIVED, RESTORED,
-               PROFILE_CHANGED, BOUND)
+               PROFILE_CHANGED, BOUND, UNBOUND)
 
 
 class SessionStreamNotConfigured(FileNotFoundError):
@@ -191,7 +189,6 @@ def read_stream(path: Path) -> tuple[list[dict], bool]:
     rows.sort(key=lambda r: (_seq_of(r), str(r.get("at") or "")))
     return rows, False
 
-
 def load_events(path: Path) -> list[dict]:
     """All segments, ordered by seq (missing seq sorts first, then ``at``).
 
@@ -208,6 +205,7 @@ def _seq_of(rec: dict) -> int:
         return 0
 
 
+
 def _parse_at(text: str) -> datetime | None:
     raw = str(text or "").strip()
     if not raw:
@@ -221,10 +219,6 @@ def _parse_at(text: str) -> datetime | None:
     if stamp.tzinfo is None:
         stamp = stamp.astimezone()
     return stamp
-
-
-def _event_at(rec: dict) -> datetime | None:
-    return _parse_at(rec.get("at") or "")
 
 
 def replay(events: list[dict], at: str | datetime | None = None) -> dict:
@@ -258,7 +252,7 @@ def replay(events: list[dict], at: str | datetime | None = None) -> dict:
                                          "created_key": "", "at": ""})
 
     for event in events:
-        stamp = _event_at(event)
+        stamp = _parse_at(event.get("at") or "")
         if cutoff is not None:
             if stamp is None or stamp > cutoff:
                 skipped += 1
@@ -312,6 +306,7 @@ def replay(events: list[dict], at: str | datetime | None = None) -> dict:
             if sid:
                 rec = rec_for(sid)
                 rec.pop("name_only", None)
+                rec.pop("unbound", None)   # a re-bind is a fresh claim (#196)
                 if event.get("role"):
                     rec["role"] = str(event["role"])
                 if event.get("issue") is not None:
@@ -324,6 +319,10 @@ def replay(events: list[dict], at: str | datetime | None = None) -> dict:
                     rec["assignment"] = key
                     rec["key"] = key
                     released.discard(key)
+        elif kind == UNBOUND and sid:
+            # The claim ended, the session did not: role/issue stay as the
+            # audit, and a later BOUND undoes this (#196).
+            rec_for(sid)["unbound"] = True
         else:
             continue
         # role travels on several event types; the newest non-empty wins.

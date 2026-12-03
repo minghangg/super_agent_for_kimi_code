@@ -170,6 +170,18 @@ def close_session(thread: str, cfg: dict | None = None) -> dict:
     return session_broker.close_thread(thread, cfg=cfg)
 
 
+def unbind_session(thread: str, roles, cfg: dict | None = None) -> dict:
+    """Drop the named role bindings of one thread, keeping the others (#196).
+
+    Forwarder, for the same reason as :func:`close_session`: the write belongs
+    to :mod:`super_agent.session_broker`, so it cannot race the engine's
+    reader. The PM entry is filtered out there, not here.
+    """
+    from . import session_broker
+
+    return session_broker.unbind_role(thread, roles, cfg=cfg)
+
+
 def fixed_session_ids(is_fixed, cfg: dict | None = None) -> dict:
     """``{sid: name}`` for registered long-lived sessions.
 

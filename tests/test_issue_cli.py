@@ -215,6 +215,93 @@ class Close(CliCase):
         self.assertEqual(config.DEFAULTS["engine"]["session_archive_cmd"],
                          "{python} -m super_agent.cli recycle archive {sid}")
 
+    def test_a_closed_issue_unbinds_worker_and_qa_but_keeps_the_pm(self):
+        """#196: the close is the writer that owns this registration.
+
+        Leaving it behind is what kept ``binding_cleared`` false forever: seven
+        threads sat in ``close_reconcile`` with 182-606 ``blocked`` rounds each,
+        every one naming ``binding still registered``. The PM entry stays -
+        one PM covers every issue, so its binding is not this issue's to end.
+        """
+        sid = "session_" + "0" * 8 + "-0000-0000-0000-" + "0" * 12
+        pm_sid = "session_" + "9" * 8 + "-9999-9999-9999-" + "9" * 12
+        db = {"demo#7": {"qa": {"session": sid},
+                         "worker": {"session": sid},
+                         "pm": {"session": pm_sid}}}
+        (self.state / "issue_sessions.json").write_text(json.dumps(db), encoding="utf-8")
+
+        original_qa = issue_cli._has_qa_comment
+        original_call = issue_cli._call
+        original_archive = issue_cli._archive_session
+        issue_cli._has_qa_comment = lambda *_a, **_kw: True
+        issue_cli._call = lambda *_a, **_kw: {}
+        issue_cli._archive_session = lambda *_a, **_kw: True
+        try:
+            code, out, err = self.run_cli("close", "--role", "supervisor",
+                                          "--project", "demo", "--issue", "7",
+                                          *self.base())
+        finally:
+            issue_cli._has_qa_comment = original_qa
+            issue_cli._call = original_call
+            issue_cli._archive_session = original_archive
+        self.assertEqual(code, 0, err)
+        kept = json.loads((self.state / "issue_sessions.json").read_text("utf-8"))
+        self.assertEqual(sorted(kept["demo#7"]), ["pm"],
+                         "worker/qa 随单结束，pm 留在原处")
+        self.assertIn("解绑", out)
+        events = (self.state / "events.jsonl").read_text("utf-8")
+        self.assertEqual(events.count("session.unbound"), 2,
+                         "每个被解绑的角色一条事件")
+
+    def test_a_failed_archive_keeps_the_registration_it_could_not_retire(self):
+        """A registration is the only record that a live session holds the
+        thread. Dropping it because the archive failed would lose that fact."""
+        sid = "session_" + "0" * 8 + "-0000-0000-0000-" + "0" * 12
+        db = {"demo#7": {"qa": {"session": sid}}}
+        (self.state / "issue_sessions.json").write_text(json.dumps(db), encoding="utf-8")
+
+        original_qa = issue_cli._has_qa_comment
+        original_call = issue_cli._call
+        original_archive = issue_cli._archive_session
+        issue_cli._has_qa_comment = lambda *_a, **_kw: True
+        issue_cli._call = lambda *_a, **_kw: {}
+        issue_cli._archive_session = lambda *_a, **_kw: False
+        try:
+            code, _out, _err = self.run_cli("close", "--role", "supervisor",
+                                            "--project", "demo", "--issue", "7",
+                                            *self.base())
+        finally:
+            issue_cli._has_qa_comment = original_qa
+            issue_cli._call = original_call
+            issue_cli._archive_session = original_archive
+        self.assertEqual(code, 0)
+        kept = json.loads((self.state / "issue_sessions.json").read_text("utf-8"))
+        self.assertIn("qa", kept["demo#7"], "归档失败时登记保留，等重试")
+
+    def test_an_entry_without_a_session_is_still_unbound(self):
+        """#186's worker row had an empty ``name`` and no usable session.
+
+        Nothing to archive, but it is still a registered role to the reconciler
+        - and that alone is enough to hold the thread.
+        """
+        db = {"demo#7": {"worker": {"session": "", "name": ""}}}
+        (self.state / "issue_sessions.json").write_text(json.dumps(db), encoding="utf-8")
+
+        original_qa = issue_cli._has_qa_comment
+        original_call = issue_cli._call
+        issue_cli._has_qa_comment = lambda *_a, **_kw: True
+        issue_cli._call = lambda *_a, **_kw: {}
+        try:
+            code, _out, err = self.run_cli("close", "--role", "supervisor",
+                                           "--project", "demo", "--issue", "7",
+                                           *self.base())
+        finally:
+            issue_cli._has_qa_comment = original_qa
+            issue_cli._call = original_call
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(
+            (self.state / "issue_sessions.json").read_text("utf-8")), {})
+
 
 class Binding(CliCase):
     def test_a_truncated_sid_is_refused(self):

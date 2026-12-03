@@ -49,7 +49,14 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from . import agent_config, issue_prefix, issue_transport, issuekey, markers
+from . import (
+    agent_config,
+    close_unbind,
+    issue_prefix,
+    issue_transport,
+    issuekey,
+    markers,
+)
 from . import allowlist as allowlist_mod
 from . import config as config_mod
 from . import flow as flow_mod
@@ -706,6 +713,10 @@ def cmd_close(args, ctx) -> int:
         fixed = ledger_mod.fixed_session_ids(ctx.roles.fixed_session_key, cfg=ctx.cfg)
         failed: list[tuple[str, str, str]] = []
         skipped = 0
+        # Roles that must keep their registration: no session to archive (still
+        # a claim the reconciler reads), a long-lived key, a failed archive, or
+        # no archive command configured. Everything else leaves with the issue.
+        kept: dict[str, list[str]] = {}
         for key, rec in found:
             for bind_role, item in sorted((rec or {}).items()):
                 sid = str((item or {}).get("session") or "")
@@ -713,15 +724,18 @@ def cmd_close(args, ctx) -> int:
                     continue
                 if sid in fixed:
                     print(f"跳过在册固定会话 {fixed[sid]}（{bind_role} {sid[:12]}…，不归档）")
+                    kept.setdefault(key, []).append(bind_role)
                     continue
                 print(f"归档本单 {bind_role}：{(item or {}).get('name') or sid[:12]}")
                 done = _archive_session(sid, ctx.engine)
                 if done is None:
                     skipped += 1
+                    kept.setdefault(key, []).append(bind_role)
                     continue
                 if not done:
                     failed.append((bind_role, sid,
                                    str((item or {}).get("name") or "")))
+                    kept.setdefault(key, []).append(bind_role)
         if failed:
             print("归档失败（登记**保留**，可重试）：", file=sys.stderr)
             for bind_role, sid, name in failed:
@@ -735,8 +749,7 @@ def cmd_close(args, ctx) -> int:
             # that these sessions still hold the thread.
             print(f"（{skipped} 个会话未归档：归档命令未配置，登记保留）")
         else:
-            for key, _rec in found:
-                ledger_mod.close_session(key, cfg=ctx.cfg)
+            ctx.unbind_closed_roles(found, kept)
     elif found and args.dry_run:
         print(f"（dry-run：本单登记 {[key for key, _ in found]} 共 "
               f"{sum(len(rec) for _, rec in found)} 个会话，未归档、未删登记）")
@@ -907,6 +920,31 @@ class _Ctx:
                       "default_roles": DEFAULT_ROLES}
         for warning in self.roles.warnings():
             print(f"[警告] {warning}", file=sys.stderr)
+
+    def unbind_closed_roles(self, found: list, kept: dict) -> None:
+        """End the role bindings a close retired, and record each one.
+
+        The ending lives in :mod:`super_agent.close_unbind`, shared with the
+        one-time ``cli closeout`` cleanup. What belongs here is the part only
+        this command has: the ``session.unbound`` row, written through the
+        session ledger because that is the stream the engine replays - clearing
+        the map alone would be re-read from the stream on the next round (#196).
+
+        A row that cannot be written is a warning, not a refusal: the map is the
+        fact the reconciler reads, and the archive already happened and cannot be
+        undone. Saying so keeps it from being the silent failure
+        ``fail_loud.md`` §2.3 forbids.
+        """
+        for thread, role, record in close_unbind.unbind_after_close(
+                found, kept, cfg=self.cfg):
+            print(f"解绑 {thread} {role}（归档后契约结束）")
+            try:
+                ledger_mod.emit("session.unbound", cfg=self.cfg,
+                                issue=int(thread.rsplit("#", 1)[-1]) if "#" in thread else None,
+                                role=role, sid=str((record or {}).get("session") or ""),
+                                **({"key": record["name"]} if (record or {}).get("name") else {}))
+            except (ledger_mod.SessionLedgerError, ValueError) as exc:
+                print(f"[警告] session.unbound 未落盘（{role}）：{exc}", file=sys.stderr)
 
 
 def _apply_state_dir(argv: list[str]) -> tuple[list[str], str | None]:

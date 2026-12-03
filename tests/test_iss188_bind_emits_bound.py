@@ -20,9 +20,10 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -290,6 +291,64 @@ class BindEmitsSessionBound(unittest.TestCase):
              self.assertRaises(pd.Refused) as ctx:
             pd.cmd_bind(args)
         self.assertIn("--dry-run", str(ctx.exception))
+
+
+class BackUnbindsTheRole(unittest.TestCase):
+    """#196: ``back`` is the other place a session leaves, so it unbinds too.
+
+    ``issue_cli close`` and this step are the only two exits. A ``back`` that
+    archived the session and kept the row left the thread looking live with
+    nothing that could ever clear it - the measured shape was seven threads
+    stuck in ``close_reconcile`` naming ``binding still registered``.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self._env = dict(os.environ)
+        os.environ["SESS_EVENTS_STATE_DIR"] = str(self.state)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._env)
+        self.tmp.cleanup()
+
+    def bindings(self) -> dict:
+        from super_agent.session_map_store import ISSUE_SESSIONS_NAME
+
+        path = self.state / ISSUE_SESSIONS_NAME
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def run_back(self, *, dry_run: bool = False):
+        rec = state.new_record("demo", 51, "worker")
+        rec.update(step="bound", session=SID, session_created_here=True,
+                   history=["created", "checked", "bound"])
+        path = state.state_path(self.root, "demo", 51, "worker")
+        state.save(path, rec)
+        session_ledger.bind_session(THREAD, "worker", SID, name=KEY)
+        argv = ["back", "--project", "demo", "--issue", "51", "--role", "worker",
+                "--to", "checked"] + (["--dry-run"] if dry_run else [])
+        args = pd.build_parser().parse_args(argv)
+        table = mock.Mock()
+        table.project.return_value = {"repo": "owner/repo"}
+        with mock.patch.object(pd, "_load_record", return_value=(rec, path)), \
+             mock.patch.object(pd, "_runtime_root", return_value=self.root), \
+             mock.patch.object(pd, "_allowlist", return_value=table), \
+             mock.patch.object(pd.ops, "archive"), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            pd.cmd_back(args)
+        return state.load(path)
+
+    def test_an_archived_back_unbinds_this_role(self):
+        self.run_back()
+        self.assertEqual(self.bindings(), {},
+                         "归档之后这条绑定必须一起结束")
+
+    def test_a_dry_run_back_keeps_the_binding_it_did_not_archive(self):
+        self.run_back(dry_run=True)
+        self.assertIn("worker", self.bindings()[THREAD])
 
 
 if __name__ == "__main__":

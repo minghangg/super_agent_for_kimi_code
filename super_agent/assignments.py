@@ -253,9 +253,9 @@ def live_bindings(state: dict, thread: str, issue: int | None = None,
     engine asks the server (one cached answer per sid per round) and passes the
     confirmed sids here. This function stays pure: it never calls out.
 
-    Matching uses the **issue number**, not the event's ``key``: ``bind`` puts
-    the worker's *name* (``wk-probe-1``) in ``key`` and the issue number in
-    ``issue``, so comparing keys would never match a real binding.
+    ``rec["unbound"]`` is the same exclusion one level up: the claim ended when
+    the issue closed, and this list is rebuilt from the stream every round, so
+    the map cleanup alone would not keep the session out (#196).
     """
     sessions = state.get("sessions") or {}
     keys = session_events_active(state)
@@ -263,7 +263,7 @@ def live_bindings(state: dict, thread: str, issue: int | None = None,
     known_archived = set(archived or ())
     out = []
     for sid, rec in sessions.items():
-        if rec.get("archived") or sid in known_archived:
+        if rec.get("archived") or rec.get("unbound") or sid in known_archived:
             continue
         role = str(rec.get("role") or "")
         if role not in PARTICIPANT_ROLES:

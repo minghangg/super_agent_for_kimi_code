@@ -52,7 +52,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from super_agent import agent_config, pm_dispatch_cli, session_ledger
+from super_agent import agent_config, close_unbind, pm_dispatch_cli, session_ledger
 from super_agent import pm_dispatch_ops as ops
 from super_agent import pm_dispatch_probe as probe
 from super_agent import pm_dispatch_session as session_ops
@@ -322,7 +322,15 @@ def _send_frame(record: dict, sid: str, args, body: str, marker: str = "") -> st
 
 
 def cmd_back(args) -> int:
-    """Walk back one or more steps, archiving only what this tool created."""
+    """Walk back one or more steps, archiving only what this tool created.
+
+    An archive also ends this role's claim on the thread (``close_unbind``).
+    ``close`` and this step are the only two places a session leaves, so they
+    are the only two that can end a binding; leaving it here was measured - a
+    ``back`` after a failed dispatch archived the session and kept the row, and
+    the thread then looked live forever with nothing that could clear it
+    (``binding still registered``, #196).
+    """
     record, path = _load_record(args)
     plan = state.back_plan(record, args.to)
     print(f"回退 {record['step']} → {args.to}：{plan['reason']}")
@@ -334,6 +342,14 @@ def cmd_back(args) -> int:
         # and forgetting it first would lose the only handle on it (#188 r3).
         _op(ops.archive, sid)
         state.forget_session(record)
+        # Report, never raise: the archive cannot be undone, so refusing here
+        # would leave the map and the archive disagreeing about what happened.
+        try:
+            thread = probe.thread_key(_allowlist(), record["project"], record["issue"])
+            if close_unbind.unbind_one(thread, record["role"]):
+                print(f"  已解绑 {thread} {record['role']}")
+        except (LookupError, Refused) as exc:
+            print(f"  [警告] 未解绑（线程键读不出：{exc}）", file=sys.stderr)
         print(f"  已归档 {sid[:16]}…（可 restore；未删除任何文件）")
     if not args.dry_run:
         record["step"] = args.to

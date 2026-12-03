@@ -218,5 +218,62 @@ class Counterexample4DirectWrite(_StateDir):
         self.assertEqual(session_broker.read_sessions()["pm-proj"]["id"], FULL_SID)
 
 
+class Counterexample5UnbindRole(_StateDir):
+    """#196: ending one role must not end the thread, and never the PM.
+
+    ``close_thread`` drops the whole thread. That is the wrong statement at a
+    close: the PM binding outlives the issue, and a thread with a live session
+    on it would lose that session's registration. These pin the four answers
+    the close path depends on.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from super_agent import session_broker
+
+        session_broker.bind_role("proj#7", "worker", FULL_SID, name="wk-proj-7")
+        session_broker.bind_role("proj#7", "qa", FULL_SID, name="qa-proj-7")
+        session_broker.bind_role("proj#7", "pm", FULL_SID, name="pm-proj")
+
+    def test_only_the_named_roles_leave(self):
+        from super_agent import session_broker
+
+        result = session_broker.unbind_role("proj#7", ["worker"], cfg=None)
+        self.assertEqual(sorted(result["removed"]), ["worker"])
+        kept = {key: sorted(val) for key, val in self.read("issue_sessions.json").items()}
+        self.assertEqual(kept, {"proj#7": ["pm", "qa"]},
+                         "解绑一个角色不许带走其余角色")
+
+    def test_the_pm_binding_is_never_unbound(self):
+        """The rule lives in the broker, so no caller can forget it."""
+        from super_agent import session_broker
+
+        result = session_broker.unbind_role("proj#7", ["worker", "qa", "pm"])
+        self.assertNotIn("pm", result["removed"])
+        self.assertIn("pm", self.read("issue_sessions.json")["proj#7"])
+
+    def test_naming_only_the_pm_is_a_refusal_not_a_silent_no_op(self):
+        from super_agent import session_broker
+
+        with self.assertRaises(session_broker.BrokerError):
+            session_broker.unbind_role("proj#7", ["pm"])
+
+    def test_the_last_role_leaves_no_empty_thread(self):
+        """An empty dict still reads as "registered" to ``binding_roles``."""
+        from super_agent import session_broker
+
+        session_broker.bind_role("proj#8", "worker", FULL_SID, name="wk-proj-8")
+        session_broker.unbind_role("proj#8", ["worker"])
+        self.assertNotIn("proj#8", self.read("issue_sessions.json"),
+                         "最后一个角色删完必须整条移除")
+
+    def test_an_unregistered_role_is_absent_from_the_result(self):
+        from super_agent import session_broker
+
+        result = session_broker.unbind_role("proj#7", ["at"])
+        self.assertEqual(result["removed"], {})
+        self.assertIn("proj#7", self.read("issue_sessions.json"))
+
+
 if __name__ == "__main__":
     unittest.main()

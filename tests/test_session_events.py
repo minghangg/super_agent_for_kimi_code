@@ -448,6 +448,42 @@ class ActiveKeyUnion(unittest.TestCase):
         self.assertIn("o/r#1", session_events.active_keys(state))
         self.assertNotIn("o/r#1", state["released"])
 
+    def test_an_unbound_session_is_no_longer_a_thread_participant(self):
+        """#196: closing an issue ends the claim, and the stream must say so.
+
+        Clearing ``issue_sessions.json`` removes the cross-check only; the
+        participant list is rebuilt from this stream every round, so without
+        this event an archived session is re-synced into a fresh assignment.
+        """
+        from super_agent import assignments as asg
+
+        rows = self.stream() + [
+            {"seq": 8, "at": "2026-11-09T10:00:07+00:00",
+             "type": session_events.UNBOUND, "sid": "s1",
+             "role": "worker", "issue": 1}]
+        state = session_events.replay(rows)
+        rec = state["sessions"]["s1"]
+        self.assertTrue(rec.get("unbound"))
+        self.assertEqual(rec.get("role"), "worker",
+                         "解绑是「不再主张」，不是抹掉这个会话做过这张单")
+        self.assertEqual([b["sid"] for b in asg.live_bindings(state, "o/r#1", 1)], [])
+
+    def test_a_rebind_undoes_an_earlier_unbind(self):
+        """A repaired issue reuses its QA session; that must revive the claim."""
+        from super_agent import assignments as asg
+
+        rows = self.stream() + [
+            {"seq": 8, "at": "2026-11-09T10:00:07+00:00",
+             "type": session_events.UNBOUND, "sid": "s1",
+             "role": "worker", "issue": 1},
+            {"seq": 9, "at": "2026-11-09T10:00:08+00:00",
+             "type": session_events.BOUND, "sid": "s1",
+             "role": "worker", "issue": 1}]
+        state = session_events.replay(rows)
+        self.assertFalse(state["sessions"]["s1"].get("unbound"))
+        self.assertEqual([b["sid"] for b in asg.live_bindings(state, "o/r#1", 1)],
+                         ["s1"])
+
     def test_session_level_binding_absent_from_ledger_is_a_note_not_drift(self):
         state = session_events.replay(self.stream())
         events = Path(self._tmp.name) / "events.jsonl"

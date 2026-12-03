@@ -32,9 +32,10 @@ from __future__ import annotations
 import datetime as dt
 import sys
 
-from . import issuekey
+from . import close_unbind, issuekey
 from .engine_parts import closeout as closeout_mod
 from .pidlock import LockError, PidLock
+from .session_map_store import BrokerError
 
 
 def _now() -> str:
@@ -67,12 +68,12 @@ def cmd_closeout(args) -> int:
               "a round's rows get dropped", file=sys.stderr)
         return 4
     try:
-        return _run(args, store, _wanted(getattr(args, "thread", "")))
+        return _run(args, store, _wanted(getattr(args, "thread", "")), cfg=_cfg)
     finally:
         lock.release()
 
 
-def _run(args, store, wanted: list[str]) -> int:
+def _run(args, store, wanted: list[str], *, cfg=None) -> int:
     from . import assignments as asg
     from . import direct
 
@@ -130,16 +131,49 @@ def _run(args, store, wanted: list[str]) -> int:
         skipped += len(result["skipped"])
     if dry:
         return 0
-    if not stamped:
+    cleared = _unbind_closed(cfg, [thread for thread, _issue in candidates])
+    if not stamped and not cleared:
         print(f"closeout: nothing stamped ({skipped} rows unproved or held)")
         return 0
     store.save_index(index)
     store.log_event({"type": "index.closeout", "at": _now(),
                      "threads": len(candidates), "archived": len(stamped),
-                     "skipped": skipped})
+                     "skipped": skipped, "unbound": len(cleared)})
     print(f"closeout: stamped {len(stamped)} rows across {len(candidates)} "
-          f"threads; {skipped} left unproved or held")
+          f"threads; {skipped} left unproved or held"
+          + (f"; unbound {len(cleared)} bindings" if cleared else ""))
     return 0
+
+
+def _unbind_closed(cfg, threads: list[str]) -> list[str]:
+    """Clear the role bindings of threads whose Issue is proved closed.
+
+    The one-time half of #196. ``issue_cli close`` unbinds as it closes now, but
+    a ledger that predates that fix keeps every row: ``binding_cleared`` stays
+    false, the thread never reaches ``completed``, and each round adds another
+    ``close_reconcile.blocked``. Measured 2026-12-03: seven threads, ``#175``
+    at 606 attempts, all failing on this condition alone.
+
+    Runs under the caller's ``engine.pid`` lock, in the same process that will
+    ``save_index``: the map has one writer (``session_map.lock``) and the ledger
+    has another, and taking both here is what keeps them from disagreeing while
+    the engine is stopped.
+
+    A thread that cannot be unbound is reported and skipped - the stamp it would
+    have unblocked simply waits for the next run.
+    """
+    cleared: list[str] = []
+    for thread in sorted(set(threads)):
+        try:
+            removed = close_unbind.unbind_thread(thread, cfg=cfg)
+        except (BrokerError, OSError) as exc:
+            print(f"closeout: 未解绑 {thread}（{type(exc).__name__}: {exc}）",
+                  file=sys.stderr)
+            continue
+        if removed:
+            cleared.append(f"{thread}:{','.join(removed)}")
+            print(f"closeout: unbind {thread} {removed}")
+    return cleared
 
 
 def _issue_state(args, store):

@@ -154,3 +154,52 @@ class Stamp(Base):
         rc, text = self.run_cli(["--thread", "not-a-thread"])
         self.assertEqual(rc, 2)
         self.assertIn("cannot read an issue number", text)
+
+
+class Unbind(Base):
+    """#196: the one-time cleanup of registrations that outlived their issue.
+
+    ``issue_cli close`` unbinds as it closes now, but a ledger that predates
+    that fix keeps every row, ``binding_cleared`` never becomes true, and each
+    round writes another ``close_reconcile.blocked``. Measured 2026-12-03: seven
+    threads, #175 at 606 attempts.
+    """
+
+    def seed_bindings(self, bindings: dict) -> None:
+        import json
+        (self.state / "issue_sessions.json").write_text(
+            json.dumps(bindings, ensure_ascii=False), encoding="utf-8")
+
+    def bindings(self) -> dict:
+        import json
+        path = self.state / "issue_sessions.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def test_the_session_roles_leave_and_the_pm_stays(self):
+        self.seed(row("asg_175_qa_1"))
+        self.seed_bindings({THREAD: {"qa": {"session": "session_q"},
+                                     "worker": {"session": "session_w"},
+                                     "pm": {"session": "session_p"}}})
+        rc, text = self.run_cli(["--thread", THREAD])
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(sorted(self.bindings()[THREAD]), ["pm"],
+                         "worker/qa 随单清掉，pm 跨单存活")
+        self.assertIn("unbind", text)
+
+    def test_a_dry_run_unbinds_nothing(self):
+        self.seed(row("asg_175_qa_1"))
+        self.seed_bindings({THREAD: {"qa": {"session": "session_q"}}})
+        rc, text = self.run_cli(["--thread", THREAD, "--dry-run"])
+        self.assertEqual(rc, 0, text)
+        self.assertIn("qa", self.bindings()[THREAD], "演练不许改绑定")
+
+    def test_the_unbind_is_counted_in_the_closeout_event(self):
+        self.seed(row("asg_175_qa_1"))
+        self.seed_bindings({THREAD: {"qa": {"session": "session_q"}}})
+        rc, _text = self.run_cli(["--thread", THREAD])
+        self.assertEqual(rc, 0)
+        rows = [line for line in
+                (self.state / "events.jsonl").read_text("utf-8").splitlines()
+                if "index.closeout" in line]
+        self.assertEqual(len(rows), 1)
+        self.assertIn('"unbound": 1', rows[0])

@@ -35,15 +35,22 @@ from .session_migration import (LEGACY_WRITERS, MigrationRefused,
                                 live_writers, replace_all_for_migration)
 
 __all__ = [
-    "BrokerError", "LEGACY_WRITERS", "MigrationRefused", "SessionWriterBroker",
-    "bind_role", "close_thread", "live_writers", "lock_path", "paths",
-    "read_issue_sessions", "read_sessions", "register_key", "remove_key",
-    "replace_all_for_migration", "retire", "set_key",
+    "BrokerError", "KEPT_ROLES", "LEGACY_WRITERS", "MigrationRefused",
+    "SessionWriterBroker", "bind_role", "close_thread", "live_writers",
+    "lock_path", "paths", "read_issue_sessions", "read_sessions",
+    "register_key", "remove_key", "replace_all_for_migration", "retire",
+    "set_key", "unbind_role",
 ]
 
 
 def _stamp() -> str:
     return dt.datetime.now().strftime("%Y-%m-%dT%H:%M")
+
+
+#: Roles this module refuses to unbind. A PM covers every issue in the project;
+#: its binding is a standing appointment, not a claim on one thread, so closing
+#: an issue must not end it (#196).
+KEPT_ROLES = ("pm",)
 
 
 # --------------------------------------------------------------------- reads
@@ -142,6 +149,54 @@ def close_thread(thread: str, cfg: dict | None = None) -> dict:
     return transact(mutate, cfg)
 
 
+def unbind_role(thread: str, roles, cfg: dict | None = None) -> dict:
+    """Drop the named ``issue_sessions[thread][role]`` entries; keep the rest.
+
+    ``close_thread`` answers "this issue is over", which is the wrong question
+    for a close: the PM binding outlives the issue (one PM covers every issue),
+    and clearing it would make the next round ask "who owns this thread" and
+    get "nobody". ``binding_cleared`` asks the *other* question - "does any
+    session still claim this thread" - so the ending needs a per-role delete.
+
+    :data:`KEPT_ROLES` is filtered out here rather than at each caller: the
+    rule is "a PM binding is never ended by an issue closing", and a caller
+    that has to remember it is a caller that will forget (#196).
+
+    The write goes through :func:`transact` like every other, so it takes the
+    same ``session_map.lock``: a close running beside the engine cannot drop a
+    bind that landed one instant earlier. Returns the removed records by role;
+    roles that were not registered are absent from it, and a thread whose last
+    role is removed leaves no empty dict behind.
+    """
+    thread = str(thread or "").strip()
+    if not thread:
+        raise BrokerError("unbind_role: thread 不能为空")
+    wanted = [str(role or "").strip() for role in (roles or ())]
+    wanted = [role for role in dict.fromkeys(wanted) if role and role not in KEPT_ROLES]
+    if not wanted:
+        raise BrokerError(
+            f"unbind_role: 没有可解绑的角色（保留 {list(KEPT_ROLES)}；"
+            f"整条 thread 归 close_thread）")
+
+    def mutate(_sessions, issues):
+        entry = issues.get(thread)
+        if not isinstance(entry, dict):
+            return {"thread": thread, "removed": {}}
+        entry = dict(entry)
+        removed: dict[str, dict] = {}
+        for role in wanted:
+            if role in entry:
+                removed[role] = entry.pop(role)
+        if removed:
+            if entry:
+                issues[thread] = entry
+            else:
+                issues.pop(thread, None)
+        return {"thread": thread, "removed": removed}
+
+    return transact(mutate, cfg)
+
+
 def retire(old_sid: str, new_sid: str, stamp: str | None = None,
            cfg: dict | None = None) -> dict:
     """Repoint every position that names ``old_sid``, in both maps.
@@ -227,6 +282,9 @@ class SessionWriterBroker:
 
     def close_thread(self, thread: str) -> dict:
         return close_thread(thread, cfg=self.cfg)
+
+    def unbind_role(self, thread: str, roles) -> dict:
+        return unbind_role(thread, roles, cfg=self.cfg)
 
     def retire(self, old_sid: str, new_sid: str, stamp: str | None = None) -> dict:
         return retire(old_sid, new_sid, stamp=stamp, cfg=self.cfg)
