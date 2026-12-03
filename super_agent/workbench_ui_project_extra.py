@@ -137,10 +137,12 @@ def _grouped(ctx: dict, data: dict, row: dict, now: datetime | None) -> dict:
     if issues is None:
         out["notes"].append(issues_problem or "index.json 没有 issues 表")
         return out
-    # The label cache names no repository, so every number it holds is joined to
-    # one through the ledger before this page may claim it. Same join as the
-    # overview's held block; a second implementation is how the two pages start
-    # attributing one number differently (QA 7382519374 P0-1).
+    # The cache names a repository (or, for an older snapshot, the deployment
+    # polls exactly one); the ledger only supplements it. A held ticket is never
+    # triaged, so the ledger cannot place exactly the tickets this page exists
+    # for — letting it veto them deleted seven of eleven live rows (QA 7383222403).
+    labels = dict(labels, project_repo=repo,
+                  polled=sources_mod.polled_repo(root, _listed(ctx)))
     threads, unattributed = sources_mod.threads(raw, repo, labels, index_doc)
     out["held"]["unattributed"] = (
         None if not labels["ok"] else len(unattributed))
@@ -158,11 +160,16 @@ def _grouped(ctx: dict, data: dict, row: dict, now: datetime | None) -> dict:
         out["held"]["count"] = len([r for r in leftovers if r["held"]])
     if unattributed:
         out["notes"].append(
-            f"{len(unattributed)} 张挂起单的号在台账里找不到仓库归属"
-            f"（{ '、'.join('#' + str(n) for n in unattributed[:8]) }"
-            f"{'…' if len(unattributed) > 8 else ''}），未计入本页；"
-            "按 overview 页同一口径记为「未归属」。")
+            f"{len(unattributed)} 张挂起单的来源仓无法确定（缓存没有记录来源仓，"
+            f"且本部署轮询多个项目）："
+            f"{'、'.join('#' + str(n) for n in unattributed[:8])}"
+            f"{'…' if len(unattributed) > 8 else ''}，未计入本页。")
     return out
+
+
+def _listed(ctx: dict) -> dict:
+    """The allowlist's answer: ``{ok, path, problem, rows}``, from the context."""
+    return ctx.get("listed") or {}
 
 
 # ------------------------------------------------------------------- readers
@@ -245,10 +252,12 @@ def _leftovers(threads: dict[str, dict], live: list[dict], closed: list[dict],
 
     * the reconcile's ``completed`` record — the engine's own statement that the
       close conditions held;
-    * the label cache, **when its listing covered every open issue** — those are
-      the threads closed before ``close_reconcile`` existed, which is 15 of 19
-      rows the live deployment measured. A one-page listing cannot answer this,
-      so incompleteness leaves the reconcile as the only evidence.
+    * the label cache, **when its listing covered every open issue and came from
+      this repository** — those are the threads closed before
+      ``close_reconcile`` existed, which is 15 of 19 rows the live deployment
+      measured. All three conditions are needed: a one-page listing cannot
+      answer the question, and another repository's listing answers it about
+      the wrong issues (QA 7383222403 P1-1).
     """
     busy = {row["thread"] for row in live}
     # Only a **recent** close rules out a leftover. ``close_reconcile`` keeps a
@@ -257,16 +266,29 @@ def _leftovers(threads: dict[str, dict], live: list[dict], closed: list[dict],
     # previously closed — would be excluded by an all-time set.
     ended = {row["thread"] for row in closed if row["recent"]}
     known_open = cache.get("open_numbers") or set()
-    trust_cache = bool(cache.get("ok")) and bool(cache.get("complete"))
+    # The bare numbers are this project's only when the cache came from this
+    # project's repository. Without this the listing silently closed another
+    # repository's issues: `beta`'s 32-day-old ticket vanished because the
+    # engine polls `alpha` (QA 7383222403 P1-1).
+    source = str(cache.get("repo") or cache.get("polled") or "").strip().lower()
+    mine = str(cache.get("project_repo") or "").lower()
+    ours = source == mine
+    # The held set is as attributable as the listing it came from. A number being
+    # in it says nothing about *this* project unless the cache is this project's:
+    # `beta#3` was reported held because `alpha`'s snapshot lists a 「3」 (QA
+    # 7383222403 P0-2). `threads()` already refused to synthesise a thread for
+    # another repository's numbers, so what survives to here is this project's.
+    held_here = (cache.get("numbers") or set()) if ours else set()
+    trust_open = ours and bool(cache.get("complete"))
     out = []
     for thread, rec in threads.items():
         if thread in busy or thread in ended:
             continue
         number = issuekey.issue_number(thread)
-        if trust_cache and number not in known_open:
+        if trust_open and number not in known_open:
             continue
         quiet = _idle_days(thread, rec, witnesses, now)
-        is_held = number in (cache.get("numbers") or set())
+        is_held = number in held_here
         if not is_held and (quiet is None or quiet <= days):
             continue
         out.append({"thread": thread, "issue": number,

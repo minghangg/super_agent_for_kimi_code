@@ -77,7 +77,7 @@ def read_issues(root: Path | None = None) -> list | None:
 
 def write_issues(rows: list, *, labels: dict | None = None,
                  etags: dict | None = None, root: Path | None = None,
-                 complete: bool = True) -> None:
+                 complete: bool = True, repo: str = "") -> None:
     """Store the **full** issues listing after a successful network read.
 
     Callers must pass the whole listing, never a ``limit``-truncated answer:
@@ -93,14 +93,27 @@ def write_issues(rows: list, *, labels: dict | None = None,
     that a reader cannot conclude 「不在这张表里 ⇒ 已关」 — and #178 measured the
     cost of trying: 15 closed issues reported as leftovers. ``meta.json`` keeps
     the flag so the reader asks the question the file can answer.
+
+    ``count`` is left as the number of **rows** (open, non-held) for every
+    existing reader, and ``page`` is added beside it: that is how many issues
+    the page actually carried, held ones included. A reader deciding
+    completeness compares ``page`` with the page size — ``count`` would answer
+    about the wrong set the moment a deployment holds tickets (QA 7383222403).
+    ``repo`` is the repository the listing came from, and it is what makes the
+    snapshot attributable at all: ``labels.json`` is keyed by bare issue number,
+    so two repositories that both use 「#3」 are indistinguishable without it
+    (#178 QA 7383222403 P0-2). An older snapshot without this field answers
+    ``""`` — the reader then treats the numbers as unattributable rather than
+    guessing a repository.
     """
     base = root or cache_root()
     _write(base / "issues.json", list(rows))
     _write(base / "labels.json", {str(k): list(v or [])
                                  for k, v in (labels or {}).items()})
     _write(base / "meta.json", {
-        "fetched_at": time.time(), "count": len(rows), "etags": dict(etags or {}),
-        "complete": bool(complete),
+        "fetched_at": time.time(), "count": len(rows),
+        "page": len(labels or {}), "etags": dict(etags or {}),
+        "complete": bool(complete), "repo": str(repo or ""),
     })
 
 

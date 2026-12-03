@@ -112,14 +112,21 @@ class _Workbench(unittest.TestCase):
     def write_json(self, rel: str, payload) -> None:
         (self.root / rel).write_text(json.dumps(payload), encoding="utf-8")
 
-    def labels(self, mapping: dict, *, meta: dict | None = None) -> None:
-        """Write the label cache: ``mapping`` is every **open** issue's labels."""
+    def labels(self, mapping: dict, *, meta: dict | None = None,
+               repo: str = "owner/alpha") -> None:
+        """Write the label cache: ``mapping`` is every **open** issue's labels.
+
+        ``repo`` is the repository the listing came from — what the engine now
+        records, and the only thing that tells two repositories' 「#3」 apart
+        (QA 7383222403 P0-2). A case that wants the pre-r2 shape passes ``""``.
+        """
         cache = self.root / "data" / "github_cache"
         cache.mkdir(exist_ok=True)
         (cache / "labels.json").write_text(json.dumps(mapping), encoding="utf-8")
         (cache / "meta.json").write_text(
-            json.dumps(meta or {"fetched_at": 1796300000,
-                                "count": len(mapping), "complete": True}),
+            json.dumps(meta or {"fetched_at": 1796300000, "repo": repo,
+                                "count": len(mapping), "page": len(mapping),
+                                "complete": True}),
             encoding="utf-8")
 
     def ui_config(self, payload) -> None:
@@ -307,9 +314,13 @@ class TestClosureEvidence(_Workbench):
 
     def test_a_meta_without_the_flag_is_judged_by_its_count(self):
         """Files written before the flag existed: a short page is the last one."""
+        # No ``page`` and no ``complete``: the count is the only evidence, and a
+        # short page is the last one. ``repo`` is present because a snapshot that
+        # cannot name its source is not attributable in a two-project deployment.
         self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}]},
-                    meta={"fetched_at": 1796300000, "count": 3})
-        self.assertEqual(self.view()["leftovers"][0]["issue"], 3)
+                    meta={"fetched_at": 1796300000, "count": 3,
+                          "repo": "owner/alpha"})
+        self.assertIn(3, {row["issue"] for row in self.view()["leftovers"]})
 
 
     def test_an_issue_reopened_after_an_old_close_is_still_a_leftover(self):
@@ -329,20 +340,21 @@ class TestClosureEvidence(_Workbench):
                      "7": [{"name": extra.HOLD_LABEL}]})
         self.assertIn("owner/alpha#7", self.threads("leftovers"))
 
-    def test_a_held_ticket_with_no_ledger_record_is_unattributed_not_guessed(self):
-        """The label cache names no repository; a number alone proves nothing.
+    def test_a_held_ticket_with_no_ledger_record_is_still_listed(self):
+        """The cache's own repository is what places a ticket the ledger never saw.
 
-        This used to be listed under whichever project rendered the page, which
-        is what put ``lwa``'s seven held tickets on ``superagent``'s page. The
-        honest answer is 「未归属」: the ticket exists, and this page cannot say
-        whose it is (QA cid 7382519374 P0-1).
+        The engine skips ``stage:on-hold`` entirely, so the most typical leftover
+        has no ``issues`` record at all. Attributing it therefore cannot depend on
+        the ledger: the snapshot names the repository it was read from, and that
+        repository owns its own numbers (QA 7383222403 P0-1).
         """
         self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
                      "8": [{"name": extra.HOLD_LABEL}]})
         view = self.view()
-        self.assertNotIn("owner/alpha#8", self.threads("leftovers"))
-        self.assertEqual(view["held"]["unattributed"], 1)
-        self.assertTrue(any("未归属" in note for note in view["notes"]), view)
+        self.assertIn("owner/alpha#8", self.threads("leftovers"))
+        self.assertEqual(view["held"]["unattributed"], 0)
+        row = next(r for r in view["leftovers"] if r["issue"] == 8)
+        self.assertIsNone(row["idle_days"], "台账没记录时不许编时间")
 
 class TestAttribution(_Workbench):
     """P0-1: one project's held tickets must not appear on another's page.
@@ -384,21 +396,37 @@ class TestAttribution(_Workbench):
         self.assertEqual([row["thread"] for row in view["leftovers"]],
                          ["owner/beta#7"])
 
-    def test_a_number_nobody_can_place_is_reported_not_printed_under_this_project(self):
-        """A held number with no ledger record is 「未归属」, like the overview."""
-        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
-                     "999": [{"name": extra.HOLD_LABEL}]})
-        view = self.view()
-        self.assertIn("owner/alpha#3", self.threads("leftovers"))
-        self.assertNotIn("owner/alpha#999", self.threads("leftovers"))
-        self.assertEqual(view["held"]["unattributed"], 1)
-        self.assertTrue(any("未归属" in note for note in view["notes"]), view)
+    def test_a_snapshot_without_a_repository_reports_what_it_could_not_place(self):
+        """The pre-r2 snapshot shape: no source recorded, several projects listed.
 
-    def test_the_page_says_what_was_left_out(self):
+        Nothing here may be guessed. The page names the numbers it could not
+        place and why, so 「少了几张」 is visible instead of silent.
+        """
         self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
-                     "999": [{"name": extra.HOLD_LABEL}]})
+                     "999": [{"name": extra.HOLD_LABEL}]}, repo="")
+        view = self.view()
+        # #3 is held **and** placed by the ledger; #999 is held with no record
+        # anywhere. Without a source repository the second cannot be placed.
+        self.assertEqual(view["held"]["unattributed"], 1)
+        self.assertTrue(any("来源仓" in note for note in view["notes"]), view)
         page = self.page()
-        self.assertIn("找不到仓库归属", page)
+        self.assertIn("来源仓无法确定", page)
+
+    def test_a_single_project_deployment_places_the_numbers_anyway(self):
+        """One project means one possible writer, so the snapshot is conclusive.
+
+        This is the live deployment's shape while ``meta.repo`` is still absent:
+        the engine polls one repository, so numbers it cached cannot be another
+        project's.
+        """
+        allowlist = json.loads(json.dumps(ALLOWLIST))
+        allowlist["projects"] = {"alpha": allowlist["projects"]["alpha"]}
+        self.write_json("allowlist.json", allowlist)
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}]},
+                    repo="")
+        view = self.view()
+        self.assertEqual(view["held"]["unattributed"], 0)
+        self.assertIn("owner/alpha#3", self.threads("leftovers"))
 
 
 class TestTimelineOrder(_Workbench):
@@ -428,7 +456,8 @@ class TestPageSizeConstant(_Workbench):
     """P1-2: one page size, asked from the place that issues the request."""
 
     def test_the_cache_reader_asks_the_source(self):
-        from super_agent.github import cache as cache_mod, source as source_mod
+        from super_agent.github import cache as cache_mod
+        from super_agent.github import source as source_mod
 
         self.assertEqual(cache_mod.list_page_size(), source_mod.PER_PAGE)
 
@@ -441,6 +470,92 @@ class TestPageSizeConstant(_Workbench):
         body = inspect.getsource(source_mod.LiveSource._get_listing)
         self.assertIn("PER_PAGE", body)
         self.assertNotIn("< 100", body, "complete 判据不许再写死数字")
+
+
+class TestSourceRepository(_Workbench):
+    """QA 7383222403 复验点 2／3：来源仓决定归属，台账不作否决项。
+
+    Three cases, one per failure the reviewer reproduced:
+
+    * a held ticket the ledger never saw still belongs to the repository the
+      snapshot came from (r2 dropped it);
+    * the same number in two repositories is claimed only by the snapshot's
+      repository (r2 claimed it twice);
+    * another repository's quiet ticket is not closed by this repository's
+      listing (r2's ``open_numbers`` was a bare set).
+    """
+
+    def test_a_held_ticket_outside_the_ledger_belongs_to_the_snapshot_repository(self):
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}]},
+                    repo="owner/alpha")
+        self.assertIn("owner/alpha#3", self.threads("leftovers"))
+
+    def test_the_same_number_in_two_repositories_is_claimed_once(self):
+        """``beta#3`` is known only through the cache, which came from ``alpha``.
+
+        The ledger records nothing about ``beta#3`` here, so the cache is the
+        only possible source — and it belongs to ``alpha``. r2's bare set let
+        both projects claim it (QA 7383222403 P0-2).
+        """
+        self.labels({"3": [{"name": extra.HOLD_LABEL}]}, repo="owner/alpha")
+        self.assertIn("owner/alpha#3", self.threads("leftovers"))
+        beta = extra.page_view(self.inspection(), "beta", now=NOW)
+        self.assertNotIn("owner/beta#3",
+                         {row["thread"] for row in beta["leftovers"]},
+                         "缓存是 alpha 写的，beta 不许认领同一个号")
+
+    def test_a_ledger_record_places_a_number_the_cache_belongs_elsewhere(self):
+        """The opposite direction: the ledger still speaks for its own rows.
+
+        ``beta#3`` has a ledger record, so the page lists it whatever the cache
+        says — the cache is evidence about a repository, never a veto on the
+        ledger's own threads.
+        """
+        ledger = json.loads(json.dumps(LEDGER))
+        ledger["issues"]["owner/beta#3"] = issue(
+            title="beta three", last="2026-10-01T00:00:00+00:00")
+        self.write_json("data/index.json", ledger)
+        self.labels({"3": [{"name": extra.HOLD_LABEL}]}, repo="owner/alpha")
+        beta = extra.page_view(self.inspection(), "beta", now=NOW)
+        self.assertIn("owner/beta#3",
+                      {row["thread"] for row in beta["leftovers"]},
+                      "台账有记录的单仍在列；缓存不是否决项")
+
+    def test_another_repository_quiet_ticket_survives_this_listing(self):
+        """``beta#7`` is quiet; the cache lists only alpha's open issues."""
+        ledger = json.loads(json.dumps(LEDGER))
+        ledger["issues"]["owner/beta#7"] = issue(
+            title="beta quiet", last="2026-11-01T00:00:00+00:00")
+        self.write_json("data/index.json", ledger)
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}]},
+                    repo="owner/alpha")
+        beta = extra.page_view(self.inspection(), "beta", now=NOW)
+        self.assertIn("owner/beta#7",
+                      {row["thread"] for row in beta["leftovers"]},
+                      "别的仓的列表不能把这张单判成已关")
+
+    def test_the_snapshot_records_its_repository(self):
+        """The writer half: ``meta.json`` carries who read the listing.
+
+        Read through :func:`super_agent.workbench_ui_project_sources.source_repo`,
+        the same reader the page uses, so the two halves cannot disagree about
+        where the field lives.
+        """
+        from super_agent.github import cached
+        from super_agent.workbench_ui_project_sources import source_repo
+
+        class _Backend:
+            repo = "owner/alpha"
+
+            def issues_with_labels(self, _limit):
+                return [1], {1: []}
+
+            def listing_complete(self):
+                return True
+
+        target = self.root / "data" / "github_cache"
+        cached.CachedLiveSource(_Backend(), root=target).issues(limit=10)
+        self.assertEqual(source_repo(target), "owner/alpha")
 
 
 class TestPage(_Workbench):

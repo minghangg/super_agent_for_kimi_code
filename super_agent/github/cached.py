@@ -46,9 +46,19 @@ class CachedLiveSource:
         """
         rows, labels = self._read_listing()
         cache.write_issues(rows, labels=labels, root=self._cache_root(),
-                           complete=self._read_complete())
+                           complete=self._read_complete(),
+                           repo=self._read_repo())
         self._labels = labels
         return [int(x) for x in rows[:max(0, int(limit))]]
+
+    def _read_repo(self) -> str:
+        """The repository this listing came from, or ``""`` for a backend without one.
+
+        Written into the snapshot so a reader can tell two repositories' 「#3」
+        apart. A backend that does not name a repository leaves the field empty,
+        which the reader treats as unattributed rather than as "any repository".
+        """
+        return str(getattr(self.backend, "repo", "") or "")
 
     def _read_complete(self) -> bool:
         """Whether the backend's listing covered every open issue.
