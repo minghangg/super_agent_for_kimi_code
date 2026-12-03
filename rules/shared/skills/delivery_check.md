@@ -1,4 +1,12 @@
 ---
+name: delivery-check
+description: |
+  Worker 交付前自检。写完本地交付评论草稿后，用这个跑一遍，确认交付声明与仓库事实一致，
+  再发 issue 评论。抓的是「QA 能秒级反驳、但 worker 没自查」的形态：纯函数写进超线文件、
+  超线文件行数增长、改了源文件没改测试、交付缺必需字段、引用的反例脚本不存在或过期、
+  改了 Issue 边界明写「不改」的文件、隐私门禁红。
+  Use whenever you are a worker about to post a 完工 delivery comment, or a PM/QA
+  wanting to know what the pre-delivery check would say about someone's delivery.
 适用范围: wk（交付前自检）/ QA（复核参照）
 版本: 2026-12-03
 ---
@@ -13,8 +21,8 @@
 
 | 单 | 退回原因 | QA 耗时 | 修复耗时 |
 |---|---|---|---|
-| #148 | 新增纯函数写进已超 300 行的文件 | 17 分 | 2 分 |
-| #146 | 交付声称「反例成立」，实际不成立 | 16 分 | 5 分 |
+| A | 新增纯函数写进已超 300 行的文件 | 17 分 | 2 分 |
+| B | 交付声称「反例成立」，实际不成立 | 16 分 | 5 分 |
 
 **QA 花的时间是修复的 3–8 倍。** 这个 skill 把这些检查前置到交付前。
 

@@ -97,13 +97,25 @@
   ⇒ `project_layer.md` §3／§4 的表格，由各项目仓按本项目事实填写。
 
 **逐条处置清单**见本单交付评论的映射表：每个原行号对应一条新位置，
-一条不丢。判据核对命令：
+一条不丢。**判据分三条，各自独立、互不包含**（上一版把「基准时间戳」和
+「用户 20xx-」绑在一句上，写错了，以此为准）：
 
 ```bash
-grep -rn "用户 20[0-9][0-9]-" rules/charters rules/shared    # 只应剩 6 处基准时间戳
-grep -rn "现取" rules/charters rules/shared                  # 这 6 处
-grep -rn "owner/repo#123" rules/charters rules/shared          # 3 处占位符
+# ① 出处日期：全量扫任何日期，排除版本行与基准时间戳；期望 0 行
+grep -rn "20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]" rules/charters rules/shared --include="*.md" \
+  | grep -v "版本:" | grep -v "现取"
+# ② 出处单号：期望只剩 owner/repo#123 这 3 个格式占位符
+grep -rnoE "#[0-9]{2,4}" rules/charters rules/shared --include="*.md" | grep -v "repo#123"
+# ③ 基准时间戳：日期后紧跟「现取」，期望是基准行本身
+grep -rn "20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] 现取" rules/charters rules/shared
+# ④ 格式占位符：3 个文件各 1 处（requirement marker 范例）
+grep -rc "owner/repo#123" rules/charters/*.md | grep -v ":0"
 ```
+
+**① 与 ③ 是互补的，不是子集关系**：① 抓「日期作来历」，③ 抓「日期作计量时刻」。
+`现取` 一词还出现在 `pm.md`／`scout.md` 的其它句式里（「现取两个值」「当轮现取」），
+那些不是基准时间戳，别用 ③ 的数字当语法计数器。
+
 
 ## 6. 维护
 

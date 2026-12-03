@@ -50,7 +50,7 @@ python -m super_agent.dispatch_cli --session <新sid> --detach --no-activate \
 
 **为什么分两遍**：两轮各拿各的 `--timeout` 预算。合成一条时 warmup 占掉一轮，主任务赶不上就报 `round did not start within 120s`，而 warmup 其实成功了。
 
-**warmup 期间会打进度（2026-11-21 加）**：每 15 秒一行 `[dispatch] warm-up still running (Ns)` 到 stderr，结束打 `[dispatch] activated (warm-up turn completed in X.Xs)`。**没有这两行时才该怀疑卡住**——实测一次 warmup 只花 5 秒，而外围空等 2 分 17 秒，静默让「在跑」看起来像「卡死」。
+**warmup 期间会打进度**：每 15 秒一行 `[dispatch] warm-up still running (Ns)` 到 stderr，结束打 `[dispatch] activated (warm-up turn completed in X.Xs)`。**没有这两行时才该怀疑卡住**——实测一次 warmup 只花 5 秒，而外围空等 2 分 17 秒，静默让「在跑」看起来像「卡死」。
 
 **判据**：
 - 第一遍后 wire 有 `Read done.`，`context.append_message` 首条含 `session_contract.md` 与角色章程路径；
@@ -63,7 +63,7 @@ python -m super_agent.dispatch_cli --session <新sid> --detach --no-activate \
 - 判据写法：换血前后各读一次 `usage.record.model`，**必须相同**。
 - 模型别名以 `GET /api/v1/models` 返回的 `provider/model` 为准；`provider` 的正确写法是 `provider/model-alias`（**不是**双写 `provider/provider/...`，后者报 `40001 not configured`）。
 
-**改模型只有一个入口：`console profile`（2026-12-01，#166）。** 第 4 步以前写的是直接 `POST /sessions/<sid>/profile`，那句话缺两样东西：谁改的（事件流里查不到），以及用哪个命令（照抄 `curl` 的人各写一份）。`console profile` 会记 `session.profile_changed`，参数是 `--model`／`--effort`／`--permission`。
+**改模型只有一个入口：`console profile`。** 第 4 步以前写的是直接 `POST /sessions/<sid>/profile`，那句话缺两样东西：谁改的（事件流里查不到），以及用哪个命令（照抄 `curl` 的人各写一份）。`console profile` 会记 `session.profile_changed`，参数是 `--model`／`--effort`／`--permission`。
 
 **不要用 `dispatch_cli --session <sid> --model <别名>` 改模型。** 那条命令缺 `--task` 时是参数错（`--task is required`），给了 `--task` 则等于顺手投一轮，不是「只改模型」——它会把一次换血变成一次多余的任务轮次。见 `pm.md` §3.4。
 - `profile` 只改登记，**要发一轮才生效**——不验 wire 等于没改。

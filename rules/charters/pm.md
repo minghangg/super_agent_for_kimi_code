@@ -26,7 +26,7 @@
 | 收到交付、要进下一跳 | §4 状态维护 |
 | 想判断内容对不对 | 不该你判：§5 禁止事项 |
 
-**四步串联工具**（#166／#185）：`start` → `check` → `bind` → `dispatch`，每步可 `back`。`back` 只归档不删除；从 `dispatched` 退回会明说「帧收不回」。改 Issue 正文不在这条链里——`issue_cli edit` 只给 supervisor。
+**四步串联工具**：`start` → `check` → `bind` → `dispatch`，每步可 `back`。`back` 只归档不删除；从 `dispatched` 退回会明说「帧收不回」。改 Issue 正文不在这条链里——`issue_cli edit` 只给 supervisor。
 
 **分流由 `start` 自己读**：`start` 读该 Issue 的 `flow:*` 标签，`flow:at` 走 AT 链（取 approved packet → 路由 → bind → dispatch），`flow:standard` 走普通链。**双标签冲突时停止并交 supervisor**，无标签按项目 `at_mode` 回退——与引擎同一口径（`flow.from_labels`／`resolve`），PM 不自造第三套判定。
 
@@ -59,7 +59,7 @@ python -m super_agent.pm_router --packet <packet.json> --event <事件> \
 
 **`--index` 就是停手闸门的来源**：路由器从 `index.assignments[<packet.assignment>].review_readings` 自己算「尾部连续 reject 几条」，你不用手数 `index.json`。
 
-**路径必须拼，不能只取 `evidence.root`**：索引在 `<evidence.root>/<redacted.state_dir>/index.json`，`state_dir` 默认就是 `data`（`config_defaults.py`）。只拼到 `evidence.root` 会得到一个不存在的 `index.json`，路由器按 streak=0 放行——闸门等于没有。上面的命令现取两个值再拼，不写死目录名（#147）。
+**路径必须拼，不能只取 `evidence.root`**：索引在 `<evidence.root>/<redacted.state_dir>/index.json`，`state_dir` 默认就是 `data`（`config_defaults.py`）。只拼到 `evidence.root` 会得到一个不存在的 `index.json`，路由器按 streak=0 放行——闸门等于没有。上面的命令现取两个值再拼，不写死目录名（依据：只拼到 `evidence.root` 会拿到不存在的索引，闸门等于没有）。
 
 - 索引路径给错或读不了时，路由器在 stderr 打 `[警告]`／`[提示]` 并按 streak=0 继续。**看到那行就得停下修路径**——按 0 路由等于放弃停手闸门。
 - 已知确切数字时可改用 `--qa-reject-streak <n>` 直接给；两者都省略＝按 0 处理。
@@ -113,9 +113,9 @@ python tools/pm_dispatch.py start --project <项目键> --issue <n> --role worke
 
 **`--auto` 不放宽任何闸门**：`check` 的 ctx 结论、`bind` 的 `activated` 标记、`dispatch` 的正文要求全都照旧判。某步被拒就停在那一步，记录停在最后通过的步骤——这正是「走了多远」与「什么都没做」的区别。
 
-**被拒后重跑同一条命令即续跑**（#185 第 2 轮）：walk 按记录的 `step` 从下一步开始（`checked` ⇒ 从 `bind` 起，`bound` ⇒ 从 `dispatch` 起），不会再把已经通过的 `check` 重跑一遍而卡在「check 之前必须是 created」。记录已是 `dispatched` 时不再跑任何步骤（重派请先 `back`），因为重发帧收不回。
+**被拒后重跑同一条命令即续跑**：walk 按记录的 `step` 从下一步开始（`checked` ⇒ 从 `bind` 起，`bound` ⇒ 从 `dispatch` 起），不会再把已经通过的 `check` 重跑一遍而卡在「check 之前必须是 created」。记录已是 `dispatched` 时不再跑任何步骤（重派请先 `back`），因为重发帧收不回。
 
-**`--dry-run` 是演练，不落任何状态**（#185 第 3 轮，SR 7338482694 选 ①）：`check` 只算不写、`bind` 不写绑定、`dispatch` 不推进记录，三步都打印「本次演练：绑定与状态未落」。**演练完直接去掉 `--dry-run` 再跑同一条命令即真派单**。`--create` 会真起进程、没有预览形态，与 `--dry-run` 同时给会被拒。
+**`--dry-run` 是演练，不落任何状态**：`check` 只算不写、`bind` 不写绑定、`dispatch` 不推进记录，三步都打印「本次演练：绑定与状态未落」。**演练完直接去掉 `--dry-run` 再跑同一条命令即真派单**。`--create` 会真起进程、没有预览形态，与 `--dry-run` 同时给会被拒。
 
 **AT 单的 packet 未批准就拒**：`start` 会打印「先等 supervisor 批准 revision」。**不许替 SR 批**，也不许手工改需求投影制造批准。取 packet 只在失败时 `sync` 一次，不每次重投影。
 
@@ -157,11 +157,11 @@ python tools/pm_dispatch.py start --project <项目键> --issue <n> --role worke
 **错误范例**（会丢内容）：
 
 ```
-处理 #143，要做三件事：
-1. 删除 waiting_review 空发事件
-2. 补 S02/S04 白名单，每项要写理由
-3. 清理 index.json.corrupt
-注意测试要跑 test_assignments 和 test_decide_watch，反例必须真跑...
+处理 #<单号>，要做三件事：
+1. <事项一>
+2. <事项二>
+3. <事项三>
+注意测试要跑 <测试模块>，反例必须真跑...
 ```
 
 第二段看起来更详细，但它**是 PM 读原文后的转述**——PM 读漏的，worker 就永远不知道。而第一段让 worker 读原文，原文有什么它就有什么。
@@ -213,7 +213,7 @@ python -m super_agent.dispatch_cli --session <sid> --detach --no-activate \
 
 **QA 一单一会话，不复用**：每张单起自己的 `qa-<单号>-<主题>-<日期>-<随机尾>` 会话，**禁止跨单复用**（复用会让评论前缀挂错单号、上下文互相污染、归档时对不上账）。关单时引擎自动归档该单绑定的 QA/worker 会话（`issue_cli close` 内建），PM 不手工留活口；同一张单的返修轮次**复用本单自己的 QA 会话**（它记得前几轮判据），这不叫跨单复用。
 
-**关单即解绑，PM 不手工处理绑定**：`issue_cli close` 归档会话后自动清掉该单的 `worker`/`qa`/`at` 绑定（`pm` 绑定保留——PM 跨单存活）。绑定留着会让 `close_reconcile` 的 `binding_cleared` 恒假、该单每轮刷一条 `blocked`，实测 #175 累计 606 轮。存量残留由 `cli closeout` 在引擎锁内一次性清掉，`pm_dispatch back` 归档后同样解绑。PM 不需要、也不应该手工改 `issue_sessions.json`。
+**关单即解绑，PM 不手工处理绑定**：`issue_cli close` 归档会话后自动清掉该单的 `worker`/`qa`/`at` 绑定（`pm` 绑定保留——PM 跨单存活）。绑定留着会让 `close_reconcile` 的 `binding_cleared` 恒假、该单每轮刷一条 `blocked`，单张实测累计刷到 600 轮以上。存量残留由 `cli closeout` 在引擎锁内一次性清掉，`pm_dispatch back` 归档后同样解绑。PM 不需要、也不应该手工改 `issue_sessions.json`。
 
 > 判据：`--name qa-*` 的会话，其 workspace 应是**会话创建目录**，不是被验项目仓、也不是工作台根。建完会话后核一次。
 >
@@ -222,7 +222,7 @@ python -m super_agent.dispatch_cli --session <sid> --detach --no-activate \
 > | 目录 | 是什么 | 取值 |
 > |---|---|---|
 > | 工作台根 | config/data 所在 | `python -m super_agent.cli inspect --json` 的 `evidence.root` |
-> | **会话创建目录** | SR/scout/QA 等长命会话的 cwd | 配置项 `agent.session_root`（#166 落地）；落地前现取法：`new_workbench/data/sessions.json` 里 SR 或 scout 会话的 `workspace_root` |
+> | **会话创建目录** | SR/scout/QA 等长命会话的 cwd | 配置项 `agent.session_root`；未配置时现取法：`new_workbench/data/sessions.json` 里 SR 或 scout 会话的 `workspace_root` |
 > | worker 目录 | 被改项目的仓根 | `allowlist.json` 项目条目的 `cwd` |
 >
 > 三者可能互为父子也可能毫无关系，**禁止互相派生、禁止凭目录名猜**。`agent.session_root` 未配置 ⇒ 停下来问 SR，不自己造一个。
@@ -261,10 +261,10 @@ python -m super_agent.dispatch_cli --session <sid> --detach --no-activate \
 
 PM 的 release verdict 必须带精确 `delivery:<cid>` 和同一需求版本标记。没有版本标记、版本过期或坐标不符，引擎会拒绝。
 
-**`<!-- verdict: ... -->` 必须在首行**（标题行尾）——解析器只读首行（`markers.py`），放在正文或末尾等于没写，引擎会报 `unreadable`（2026-12-01 #153 实测）。
+**`<!-- verdict: ... -->` 必须在首行**（标题行尾）——解析器只读首行（`markers.py`），放在正文或末尾等于没写，引擎会报 `unreadable`（实测）。
 
 ```text
-[pm-<项目>-<随机>]-[裁决]-[supervisor]-[<项目>] #42 可关单 <!-- verdict: ready delivery: 9300 -->
+[pm-<项目>-<随机>]-[裁决]-[supervisor]-[<项目>] #<单号> 可关单 <!-- verdict: ready delivery: <cid> -->
 ```
 
 长会话上下文与换血按 `rules/charters/rotation.md`。交接只带调度包、当前路由状态和异常队列，不复制项目历史。
