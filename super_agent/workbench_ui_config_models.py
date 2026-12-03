@@ -4,7 +4,7 @@ Why this module exists
 ----------------------
 #180 asks the page to answer two questions side by side: 「每个角色现在跑什么模型」
 and 「每个项目的这个角色覆盖了没有」. The answer is
-:func:`super_agent.workbench_config_models.matrix` — one computation, shared with
+:func:`super_agent.workbench_config_table.matrix` — one computation, shared with
 nothing else — and this module only escapes it. It lives beside
 :mod:`super_agent.workbench_ui_config_layers` for the same reason that one does:
 #179 pushed :mod:`super_agent.workbench_ui_config_page` past the 300-logic-line
@@ -15,7 +15,11 @@ Two rendering rules:
 * **「继承全局」 is printed as words, not as the inherited value.** Copying the
   value into the cell would look identical to an override and would hide the one
   fact the operator needs: whether changing the global row moves this project.
-* **The dropdowns come from one catalog.** :func:`super_agent.workbench_config_models.catalog_problem`
+* **「未登记」 is a third state, not a flavour of inheritance.** A project the
+  allowlist names but the profile table never declares answers ``UnknownProject``
+  on an explicit ``--project`` (#162 判据 5), so its cell must not read as a
+  promise (QA r2 P1-1).
+* **The dropdowns come from one catalog.** :func:`super_agent.workbench_config_table.catalog_problem`
   and this module both read ``dispatch_cli.load_catalog()`` — the reader the
   dispatcher validates against — so the page cannot offer a model the dispatcher
   would refuse. A catalog that cannot be read prints its reason and the fields
@@ -28,7 +32,7 @@ from __future__ import annotations
 
 import html
 
-from . import workbench_config_models as models
+from . import workbench_config_table as models
 from .workbench_ui_page import kv, table, warnings
 
 #: The three layers as the words the page prints. ``builtin`` is the only one
@@ -37,6 +41,9 @@ LAYER_WORDS = {
     "override": "项目覆盖",
     "global": "继承全局",
     "builtin": "内置默认",
+    # Not one of the three layers: the project is not declared, so an explicit
+    # ``--project`` is refused rather than answered from any layer.
+    "undeclared": "未登记",
 }
 
 
@@ -96,7 +103,7 @@ def _project_names(root, doc: dict) -> tuple[list[str], str]:
     Read through the write half's reader rather than the page's, because the
     matrix has to show the projects this page can write overrides for; a project
     visible only in ``model_profiles.json`` is unioned in by
-    :func:`super_agent.workbench_config_models.matrix` itself.
+    :func:`super_agent.workbench_config_table.matrix` itself.
     """
     from . import workbench_config_projects as projects
 
@@ -153,10 +160,7 @@ def render(data: dict) -> str:
                              level="项目覆盖"))
     else:
         rows = [[html.escape(row["project"]), html.escape(row["role"]),
-                 ("（继承全局）" if row["layer"] != "override"
-                  else html.escape(row["model"])),
-                 ("" if row["layer"] != "override" else html.escape(row["effort"])),
-                 html.escape(LAYER_WORDS.get(row["layer"], row["layer"]))]
+                 _model_cell(row), _effort_cell(row), _layer_cell(row)]
                 for row in data.get("project_rows") or []]
         body.append(table(["项目", "角色", "model（项目）", "effort", "层"], rows,
                           caption=f"{len(projects)} 个项目的角色模型",
@@ -165,6 +169,36 @@ def render(data: dict) -> str:
     body.append('<p class="hint">改后生效：模型在**会话创建时**确定，'
                 '所以是「下次派单起生效」，在飞会话不变。</p>')
     return "".join(body)
+
+
+def _model_cell(row: dict) -> str:
+    """The model column for one (project, role) cell.
+
+    「未登记」 is not 「继承全局」 (QA r2 P1-1): an explicit ``--project`` asking
+    for a project the table never declares raises ``UnknownProject``, so this cell
+    would be a promise the dispatcher breaks. The value is still printed — the
+    operator needs to know what inheritance *would* give — but the label says the
+    dispatch will not land until the project is declared.
+    """
+    if row["layer"] == "override":
+        return html.escape(row["model"])
+    if row["layer"] == "undeclared":
+        source = row.get("inherits_from")
+        word = "继承全局" if source == "global" else "内置默认"
+        return f"（未登记；将{word}）"
+    return "（继承全局）"
+
+
+def _effort_cell(row: dict) -> str:
+    """Only an override carries its own effort; an inherited row has none of its own."""
+    return html.escape(row["effort"]) if row["layer"] == "override" else ""
+
+
+def _layer_cell(row: dict) -> str:
+    """The 层 column, with the dispatcher's verdict for an undeclared project."""
+    if row["layer"] == "undeclared":
+        return html.escape("未登记：--project 会拒")
+    return html.escape(LAYER_WORDS.get(row["layer"], row["layer"]))
 
 
 __all__ = ["LAYER_WORDS", "choices", "render", "view"]

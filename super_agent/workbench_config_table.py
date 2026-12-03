@@ -147,6 +147,22 @@ def matrix(root, doc: dict, project_names=()) -> dict:
                 continue
             cell = effective(table, role, name)
             cell["declared"] = name in declared
+            if not cell["declared"] and cell["layer"] != "override":
+                # #162 判据 5: an **explicit** ``--project <p>`` must be declared
+                # in the table or it raises ``UnknownProject``. So "this project
+                # inherits" is true only for the key the dispatcher *infers* from
+                # the session directory; for the flag the PM actually types, this
+                # project does not resolve at all. Saying 「继承全局」 here was the
+                # same "page says A, dispatcher does B" defect as the r1 P0, one
+                # level down (QA r2 P1-1).
+                #
+                # The condition is **whether the project is declared**, not which
+                # global layer answered: a role with no global profile falls to
+                # ``builtin``, and that row fails on an explicit ``--project`` for
+                # exactly the same reason.
+                cell["layer_note"] = "--project 会被拒（UnknownProject）：表里没登记这个项目"
+                cell["inherits_from"] = cell["layer"]
+                cell["layer"] = "undeclared"
             project_rows.append(cell)
     return {"ok": got["ok"], "path": got["path"], "exists": got["exists"],
             "problem": got["problem"], "accepted": got["accepted"],

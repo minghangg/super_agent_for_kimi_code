@@ -31,7 +31,8 @@ import unittest
 import urllib.error
 import urllib.request
 
-from super_agent import workbench_config_models as models
+from super_agent import workbench_config_models as models_mod
+from super_agent import workbench_config_table as models
 from super_agent import workbench_ui_config_models as section
 from super_agent import workbench_ui_config_page as page_mod
 from super_agent import workbench_ui_serve as serve
@@ -247,8 +248,14 @@ class InheritanceIsALayer(_Base):
     def test_an_undeclared_role_reads_as_builtin(self):
         data = models.matrix(self.root, self.doc(), ["alpha"])
         cells = {(row["project"], row["role"]): row for row in data["project_rows"]}
-        self.assertEqual(cells[("alpha", "steward")]["layer"], "builtin")
-        self.assertTrue(cells[("alpha", "steward")]["model"])
+        cell = cells[("alpha", "steward")]
+        self.assertTrue(cell["model"])
+        # ``alpha`` is in the allowlist but not declared in the table, so the
+        # cell reports **both** facts: which layer would answer, and that the
+        # explicit flag is refused until the project is declared (QA r2 P1-1).
+        self.assertEqual(cell["layer"], "undeclared")
+        self.assertEqual(cell["inherits_from"], "builtin")
+        self.assertFalse(cell["declared"])
 
     def test_a_project_only_in_the_table_is_still_shown(self):
         self.profiles.write_text(json.dumps({
@@ -469,6 +476,117 @@ class OneVerdictPerFact(_Base):
     def test_the_verdict_is_about_the_dispatcher(self):
         page = page_mod.render(page_mod.view(view.inspect(self.root)))
         self.assertIn("派单器是否采纳", page)
+
+
+class UndeclaredProjectIsNotInheritance(_Base):
+    """QA r2 P1-1: a project the table never declares is refused, not inherited.
+
+    The fresh-deployment shape is the one that matters: an allowlist with
+    projects, a profile table with no ``projects`` key at all. There the page used
+    to print 「（继承全局）」 for every cell while ``--project alpha`` raised
+    ``UnknownProject`` — the r1 P0 one level down.
+    """
+
+    def setUp(self):
+        super().setUp()
+        table = json.loads(self.profiles.read_text("utf-8"))
+        table.pop("projects", None)
+        table["schema_version"] = 1
+        self.profiles.write_text(json.dumps(table), encoding="utf-8")
+
+    def cells(self) -> dict:
+        data = models.matrix(self.root, self.doc(), ["alpha", "beta"])
+        return {(row["project"], row["role"]): row
+                for row in data["project_rows"]}
+
+    def test_the_cell_is_marked_undeclared(self):
+        cell = self.cells()[("alpha", "qa")]
+        self.assertFalse(cell["declared"])
+        self.assertEqual(cell["layer"], "undeclared")
+        self.assertEqual(cell["inherits_from"], "global")
+
+    def test_a_builtin_fallback_is_also_undeclared(self):
+        """Which global layer answers does not matter; being unregistered does."""
+        cell = self.cells()[("alpha", "steward")]
+        self.assertEqual(cell["layer"], "undeclared")
+        self.assertEqual(cell["inherits_from"], "builtin")
+
+    def test_the_page_does_not_say_inherit(self):
+        page = section.render(models.matrix(self.root, self.doc(), ["alpha"]))
+        row = next(line for line in page.split("<tr>")
+                   if ">alpha<" in line and ">qa<" in line)
+        self.assertIn("未登记", row)
+        self.assertIn("--project 会拒", row)
+        self.assertNotIn("（继承全局）", row)
+
+    def test_the_claim_matches_the_dispatcher(self):
+        """The cell says 「会拒」; the dispatcher must actually refuse."""
+        from iss162_support import cmd, isolated_table
+
+        with isolated_table(self.table()):
+            rc, _raw, _err = cmd("--profile", "qa", "--project", "alpha", "--json")
+        self.assertEqual(rc, 2, "派单器没拒，页面却说会拒——两边又分叉了")
+
+    def test_declaring_the_project_clears_the_mark(self):
+        self.apply("model_update",
+                   {"role": "qa", "project": "alpha", "model": "a-qa",
+                    "effort": "low", "confirm": True})
+        cells = self.cells()
+        self.assertTrue(cells[("alpha", "qa")]["declared"])
+        self.assertEqual(cells[("alpha", "qa")]["layer"], "override")
+        # ``beta`` was declared alongside (the write declares every allowlist
+        # project), so it now inherits for real instead of being refused.
+        self.assertTrue(cells[("beta", "qa")]["declared"])
+        self.assertEqual(cells[("beta", "qa")]["layer"], "global")
+
+
+class UnreadableAllowlistRefusesTheWrite(_Base):
+    """QA r2 P1-2: writing the project layer must not narrow the declared set.
+
+    ``allowlist_projects`` used to answer ``[]`` for "cannot be read", so a write
+    that meant to declare *every* project declared only the one in the body —
+    and every other project went from dispatchable to ``UnknownProject``.
+    """
+
+    def test_an_unreadable_project_table_refuses_the_write(self):
+        from unittest import mock
+
+        from super_agent import workbench_config_projects as projects
+
+        before = self.profiles.read_bytes()
+        with mock.patch.object(projects, "read_project_table",
+                               side_effect=OSError("项目表炸了")):
+            status, out = self.apply("model_update",
+                                     {"role": "qa", "project": "alpha",
+                                      "model": "a-qa", "effort": "low",
+                                      "confirm": True})
+        self.assertEqual(status, 400, out)
+        self.assertEqual(out["code"], "project_table_unreadable")
+        self.assertIn("项目表炸了", " ".join(out["errors"]))
+        self.assertEqual(before, self.profiles.read_bytes(), "被拒的写入改了文件")
+
+    def test_the_reading_side_reports_the_same_failure(self):
+        """Both sides answer with a sentence, not with an empty list (fail_loud)."""
+        from unittest import mock
+
+        from super_agent import workbench_config_projects as projects
+        from super_agent import workbench_ui_config_models as section
+
+        with mock.patch.object(projects, "read_project_table",
+                               side_effect=OSError("项目表炸了")):
+            names, problem = models_mod.allowlist_projects(self.root, self.doc())
+            data = section.view(self.doc(), self.root)
+        self.assertEqual(names, [])
+        self.assertIn("项目表炸了", problem)
+        self.assertIn("项目表炸了", data["project_problem"])
+
+    def test_a_readable_allowlist_declares_every_project(self):
+        self.apply("model_update",
+                   {"role": "qa", "project": "alpha", "model": "a-qa",
+                    "effort": "low", "confirm": True})
+        declared = models_mod.table_mod.projects_of(self.table())
+        self.assertEqual(sorted(declared), ["alpha", "beta"],
+                         "写一个项目时没有把 allowlist 的全部项目一起声明")
 
 
 if __name__ == "__main__":

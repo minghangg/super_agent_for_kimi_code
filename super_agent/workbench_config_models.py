@@ -47,11 +47,6 @@ from .workbench_config_table import (  # re-exported: the page imports one name
     read,
 )
 
-#: Roles this page may write. ``worker`` is excluded on purpose: its model comes
-#: from ``rotation`` (a list, not a profile), so a ``profiles.worker`` entry would
-#: have no reader -- see the module docstring.
-WRITABLE_ROLES = tuple(r for r in role_config.BUILTIN_ROLES if r != "worker")
-
 #: The class every model edit belongs to. A profile is read when the next session
 #: is dispatched; nothing in flight changes (the model is fixed at creation).
 RESTART = NEXT_DISPATCH
@@ -66,22 +61,30 @@ def _spec(body: dict, current: dict) -> dict:
     return spec
 
 
-def allowlist_projects(root, doc: dict) -> list[str]:
-    """The allowlist's project names, or ``[]`` when it cannot be read.
+def allowlist_projects(root, doc: dict) -> tuple[list[str], str]:
+    """``(names, problem)``: the allowlist's projects, or why they are unknown.
 
     A project that is *declared* in the profile table resolves under an explicit
     ``--project``; one that is not raises ``UnknownProject`` (#162 判据 5: a typo
     must not run silently on the global model). So a page that shows an
     「继承全局」 row for a project has to declare it, or the row would promise
     something the dispatcher refuses.
+
+    ``problem`` exists because the empty list was two different facts (QA r2
+    P1-2): "this deployment has no projects" and "the table could not be read".
+    Collapsing them meant a write that meant to declare *all* of them declared
+    only the one named in the body — and every other project silently went from
+    dispatching to ``UnknownProject``. The read side
+    (:func:`super_agent.workbench_ui_config_models._project_names`) already
+    returns the reason; this is the same answer on the write side.
     """
     from . import workbench_config_projects as projects
 
     try:
         table = projects.read_project_table(root, doc)
-    except (OSError, ValueError):
-        return []
-    return sorted(str(name) for name in (table.get("projects") or {}))
+    except (OSError, ValueError) as exc:
+        return [], f"项目表读不出，无法确定该声明哪些项目：{type(exc).__name__}: {exc}"
+    return sorted(str(name) for name in (table.get("projects") or {})), ""
 
 
 def _declare(current: dict, names) -> None:
@@ -149,7 +152,16 @@ def model_update(root, doc: dict, body: dict) -> dict:
         # Every allowlist project is declared here, not only ``project``: the page
         # shows them all as 「继承全局」, and a row that the dispatcher would
         # refuse (``UnknownProject``) would be a promise the page cannot keep.
-        _declare(current, [*allowlist_projects(root, doc), project])
+        # A table that could not be read means that set is unknown, so writing
+        # would *narrow* it (QA r2 P1-2) — refused rather than guessed.
+        known, problem = allowlist_projects(root, doc)
+        if problem:
+            return plan(target=target, document=got["table"], restart=RESTART,
+                        code="project_table_unreadable",
+                        errors=[problem,
+                                ("本操作写项目层时要把所有项目一起声明；读不出就会漏掉其它项目，"
+                                 "它们会从可派单变成 UnknownProject。先修项目表")])
+        _declare(current, [*known, project])
         profiles = entry.setdefault("profiles", {})
         # A table that gains a project layer is a schema 2 table. Writing the
         # layer into a file that still says 1 is a lie about its own shape.
@@ -236,5 +248,5 @@ def model_project_clear(root, doc: dict, body: dict) -> dict:
                        "inherited": inherited})
 
 
-__all__ = ["RESTART", "WRITABLE_ROLES", "catalog_problem", "effective", "matrix",
+__all__ = ["RESTART", "catalog_problem", "effective", "matrix",
            "model_project_clear", "model_update", "profiles_path", "read"]
