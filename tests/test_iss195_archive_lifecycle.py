@@ -35,7 +35,7 @@ from super_agent.engine import Engine
 from super_agent.engine_parts import closeout
 from super_agent.store import Store
 
-THREAD = "minghangg/demo#175"
+THREAD = "owner/demo#175"
 SHORT = "demo#175"
 NOW = "2026-12-03T01:00:00+00:00"
 
@@ -43,7 +43,7 @@ GOOD = {
     "schema_version": 1,
     "defaults": {"mode": "observe", "creation_mode": "pm_created"},
     "projects": {
-        "demo": {"repo": "minghangg/demo", "cwd": ".", "mode": "assist",
+        "demo": {"repo": "owner/demo", "cwd": ".", "mode": "assist",
                  "creation_mode": "pm_created", "issues": [175],
                  "actions": ["bus_inject", "collect", "reconcile", "archive"],
                  "max_active_writers": 1, "roles": ["worker", "qa"]},
@@ -68,13 +68,13 @@ class KeySpellings(unittest.TestCase):
 
     def test_both_spellings_are_produced_for_a_short_key(self):
         keys = issuekey.thread_spellings(
-            SHORT, repo="minghangg/demo", project="demo")
+            SHORT, repo="owner/demo", project="demo")
         self.assertEqual(keys[0], SHORT, "the key given stays first")
         self.assertIn(THREAD, keys)
 
     def test_a_qualified_key_also_offers_the_short_form(self):
         keys = issuekey.thread_spellings(
-            THREAD, repo="minghangg/demo", project="demo")
+            THREAD, repo="owner/demo", project="demo")
         self.assertIn(SHORT, keys)
 
     def test_a_bare_number_yields_no_invented_repository(self):
@@ -188,7 +188,7 @@ class Due(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_the_limit_bounds_probes_and_stops(self):
-        rows = [row(f"r{n}", issue=n, thread=f"minghangg/demo#{n}")
+        rows = [row(f"r{n}", issue=n, thread=f"owner/demo#{n}")
                 for n in range(1, 6)]
         seen = []
 
@@ -242,7 +242,7 @@ class EngineCloseout(unittest.TestCase):
     def engine(self, *, issue_state="closed"):
         cfg = config.load(None, {
             "mode": "assist",
-            "github": {"source": "none", "repo": "minghangg/demo"},
+            "github": {"source": "none", "repo": "owner/demo"},
             "engine": {"allowlist": ["issue_comment.created"]},
         })
         engine = Engine(cfg, Store(self.state), _NoSource(), self.bus,
