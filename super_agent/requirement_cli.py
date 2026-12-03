@@ -6,12 +6,19 @@ import json
 import sys
 from pathlib import Path
 
+# ``session_ledger`` is imported for the callers that patch through this module's
+# name: ``tests/test_requirement_cli.py`` asserts publishing resolves the AT
+# binding via ``mock.patch.object(requirement_cli.session_ledger, …)``. The filing
+# moved to :mod:`super_agent.requirement_questions` in #181, so nothing here calls
+# it any more -- and a linter that reads "unused" deletes it, which broke that
+# test once.
 from . import (
     agent_config,
     issue_cli,
     requirement_approval,
     requirement_auth,
     requirement_questions,
+    session_ledger,  # noqa: F401
 )
 from . import config as config_mod
 from . import flow as flow_mod
