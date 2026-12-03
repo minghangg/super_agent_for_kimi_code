@@ -25,13 +25,10 @@ import asyncio
 import json
 import os
 import unittest
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from page_support import free_port, wait_file
+from page_support import form_value, free_port, get_text, post_form, wait_file
 
 from super_agent import agent_config, at_serve, at_store, launcher, workbench_root
 from super_agent import workbench_ui_questions as questions_mod
@@ -57,36 +54,6 @@ PACKAGE = {"requirement_id": "owner/alpha#1", "revision": 2,
            "interaction": {"options": [{"id": "a", "label": "先做 A"},
                                        {"id": "b", "label": "先做 B"}],
                            "choice_mode": "single", "allow_custom": True}}
-
-
-def _url(port: int, path: str, token: str) -> str:
-    return f"http://127.0.0.1:{port}{path}" + ("&" if "?" in path else "?") + f"t={token}"
-
-
-def _get(port: int, path: str, token: str = "t"):
-    try:
-        with urllib.request.urlopen(_url(port, path, token), timeout=10) as response:
-            return response.status, response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8")
-
-
-def _post(port: int, path: str, fields: dict, token: str = "t"):
-    body = urllib.parse.urlencode(fields).encode("utf-8")
-    request = urllib.request.Request(_url(port, path, token), data=body,
-                                     method="POST")
-    request.add_header("Content-Type", "application/x-www-form-urlencoded")
-    try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            return response.status, response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8")
-
-
-def _csrf(page: str) -> str:
-    marker = 'name="csrf" value="'
-    start = page.index(marker) + len(marker)
-    return page[start:page.index('"', start)]
 
 
 class _Page(unittest.TestCase):
@@ -271,10 +238,10 @@ class TestTheAnswerActuallyLands(_Page):
             # The token is the one the leg published; a request without it gets
             # the token form, not the question.
             token = self.url_of().split("?t=", 1)[1]
-            status, page = _get(port, f"/questions/{qid}", token)
+            status, page = get_text(port, f"/questions/{qid}", token)
             self.assertEqual(status, 200, page[:600])
-            status, body = _post(port, f"/questions/{qid}",
-                                 {"choice": "a", "csrf": _csrf(page)}, token)
+            status, body = post_form(port, f"/questions/{qid}",
+                                 {"choice": "a", "csrf": form_value(page, "csrf")}, token)
             self.assertEqual(status, 200, body[:400])
             self.assertEqual([item[0] for item in sent], ["at-alpha-1"])
             self.assertIn("#1", sent[0][1])

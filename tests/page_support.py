@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -218,6 +219,54 @@ def assert_m3_guards(case, server, paths, *, token, get, secret="",
             case.assertEqual(exc.code, 405)
 
 
+def token_url(port: int, path: str, token: str = "t") -> str:
+    """``http://127.0.0.1:<port><path>?t=<token>``, with ``&`` when a query exists."""
+    return (f"http://127.0.0.1:{port}{path}"
+            + ("&" if "?" in path else "?") + f"t={token}")
+
+
+def get_text(port: int, path: str, token: str = "t",
+             *, timeout: float = 10.0) -> tuple[int, str]:
+    """``(status, body)`` as **text**; an HTTP error status is returned, not raised.
+
+    Same shape as :func:`get`, which returns bytes: a case that asserts on markup
+    wants the decoded string, and decoding it at four call sites is where one of
+    them forgets ``utf-8``.
+    """
+    try:
+        with urllib.request.urlopen(token_url(port, path, token),
+                                    timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8")
+
+
+def post_form(port: int, path: str, fields: dict, token: str = "t",
+              *, timeout: float = 10.0) -> tuple[int, str]:
+    """POST one urlencoded form; ``(status, text)``, an error status returned."""
+    body = urllib.parse.urlencode(fields).encode("utf-8")
+    request = urllib.request.Request(token_url(port, path, token), data=body,
+                                     method="POST")
+    request.add_header("Content-Type", "application/x-www-form-urlencoded")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8")
+
+
+def form_value(page: str, name: str) -> str:
+    """The ``value`` a hidden input named ``name`` carries, or ``KeyError``.
+
+    Used by the answer-form cases: the value is not a constant (it is derived per
+    request), so the only way to submit the form is to read it out of the page.
+    """
+    marker = f'name="{name}" value="'
+    start = page.index(marker) + len(marker)
+    return page[start:page.index('"', start)]
+
+
 __all__ = ["TEMPTING", "assert_m3_guards", "assert_page_invariants", "block",
-           "free_port", "get", "get_quiet", "hammer", "page_modules",
-           "third_party_imports", "tree", "wait_file", "wait_until"]
+           "form_value", "free_port", "get", "get_quiet", "get_text", "hammer",
+           "page_modules", "post_form", "third_party_imports", "token_url",
+           "tree", "wait_file", "wait_until"]
