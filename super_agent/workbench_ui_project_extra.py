@@ -137,7 +137,13 @@ def _grouped(ctx: dict, data: dict, row: dict, now: datetime | None) -> dict:
     if issues is None:
         out["notes"].append(issues_problem or "index.json 没有 issues 表")
         return out
-    threads = _threads(raw, repo, labels)
+    # The label cache names no repository, so every number it holds is joined to
+    # one through the ledger before this page may claim it. Same join as the
+    # overview's held block; a second implementation is how the two pages start
+    # attributing one number differently (QA 7382519374 P0-1).
+    threads, unattributed = sources_mod.threads(raw, repo, labels, index_doc)
+    out["held"]["unattributed"] = (
+        None if not labels["ok"] else len(unattributed))
     witnesses = backlog_mod.witnesses_of(raw)
     in_flight = _in_flight(raw, repo, moment, witnesses)
     closed = _closed(raw, repo, moment)
@@ -150,6 +156,12 @@ def _grouped(ctx: dict, data: dict, row: dict, now: datetime | None) -> dict:
                                 witnesses)
     if labels["ok"]:
         out["held"]["count"] = len([r for r in leftovers if r["held"]])
+    if unattributed:
+        out["notes"].append(
+            f"{len(unattributed)} 张挂起单的号在台账里找不到仓库归属"
+            f"（{ '、'.join('#' + str(n) for n in unattributed[:8]) }"
+            f"{'…' if len(unattributed) > 8 else ''}），未计入本页；"
+            "按 overview 页同一口径记为「未归属」。")
     return out
 
 
@@ -161,35 +173,9 @@ def state_label(status) -> str:
     on two pages, which is the drift :data:`workbench_ui_projects.STAGES` was
     introduced to stop.
     """
-    from . import workbench_ui_overview as overview_mod
+    from .workbench_ui_overview import status_label
 
-    return overview_mod._status_label(status)
-
-
-def _threads(raw: dict, repo: str, cache: dict) -> dict[str, dict]:
-    """``thread -> issue record`` for one repository, keyed by the full thread.
-
-    Two sources, and the second one is not optional. The ledger's ``issues``
-    table only holds issues the engine has **triaged**, and the engine skips a
-    ``stage:on-hold`` issue entirely — so the most typical leftover, a held
-    ticket nobody has started, has no record there at all. The live deployment
-    had seven of them (#170／179／180／181／182／189／193). A record synthesised
-    from the label cache carries no title and no timestamps, which the page
-    prints as 「—」 rather than inventing activity.
-    """
-    table, _problem = index_mod.table(raw, "issues")
-    out = {}
-    for key, rec in sorted((table or {}).items()):
-        thread = index_mod.thread_of(key)
-        if not thread or not isinstance(rec, dict):
-            continue
-        if issuekey.split_key(thread)[0].lower() != repo.lower():
-            continue
-        out[thread] = rec
-    for number in sorted(cache.get("numbers") or set()):
-        thread = issuekey.thread_key(repo, number)
-        out.setdefault(thread, {"state": "", "title": "", "needs_person": []})
-    return out
+    return status_label(status)
 
 
 def _in_flight(raw: dict, repo: str, now: datetime,
@@ -313,7 +299,11 @@ def _timeline(live: list[dict], leftovers: list[dict], closed: list[dict],
                             "at": newest["at"], "at_local": newest["at_local"],
                             "cid": newest["cid"]}
     rows = list(seen.values())
-    rows.sort(key=lambda item: (not item["at_local"], item["at"] or ""), reverse=True)
+    # Newest first, and an unknown time sorts **last**: `reverse=True` on a
+    # `not at_local` flag would sort the blanks to the top, which is how nine
+    # 「—」 rows took the first screen of the live page (QA 7382519374 P1-1).
+    rows.sort(key=lambda item: item["at"] or "", reverse=True)
+    rows.sort(key=lambda item: not item["at_local"])
     return rows
 
 

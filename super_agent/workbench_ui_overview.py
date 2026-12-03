@@ -149,7 +149,7 @@ def _inflight_row(rec: dict, now: datetime) -> dict:
         "repo": issuekey.split_key(thread)[0],
         "role": str(rec.get("role") or ""),
         "status": str(rec.get("status") or ""),
-        "state_label": _status_label(rec.get("status")),
+        "state_label": status_label(rec.get("status")),
         "session_key": str(rec.get("session_key") or ""),
         "updated_at": str(rec.get("updated_at") or ""),
         "updated_local": timefmt.local(rec.get("updated_at")),
@@ -157,8 +157,13 @@ def _inflight_row(rec: dict, now: datetime) -> dict:
     }
 
 
-def _status_label(status) -> str:
-    """The stage in words: the project table's four, then this module's four."""
+def status_label(status) -> str:
+    """The stage in words: the project table's four, then this module's four.
+
+    Public because the per-project page (#178) labels the same states, and two
+    spellings of 「等 QA」 on two pages is the drift
+    :data:`workbench_ui_projects.STAGES` exists to prevent.
+    """
     text = str(status or "")
     known = dict(projects_mod.STAGES)
     return known.get(text) or EXTRA_STATUS_LABELS.get(text) or (text or "—")
@@ -267,11 +272,38 @@ def _held(book: dict, labels: dict, index: dict, listed: dict) -> dict:
             "unattributed": unattributed, "total": len(held)}
 
 
+def issue_repos(index_doc: dict) -> dict[int, set[str]]:
+    """``issue number -> repositories`` from one ``index.json`` document.
+
+    Public because two pages now ask the same question: which project does this
+    bare issue number belong to? ``labels.json`` is keyed by number alone, so a
+    page that claims a held ticket must answer it through the ledger — and a
+    second implementation is how two pages start attributing one number
+    differently (QA cid 7382519374 P0-1).
+
+    ``index_doc`` is :func:`super_agent.workbench_index.document`'s answer. An
+    unreadable document answers ``None`` rather than ``{}``: an empty map would
+    turn every held ticket into an unattributed one, which reads as a fact.
+    """
+    if not index_doc.get("ok"):
+        return None
+    from . import workbench_index as index_mod
+
+    out: dict[int, set[str]] = {}
+    for name in ("assignments", "issues"):
+        records, _problem = index_mod.table(index_doc["raw"], name)
+        values = (index_mod.records(records or {}) if name == "assignments"
+                  else [{"thread": key} for key in (records or {})])
+        _absorb(out, [rec.get("thread") for rec in values])
+    return out
+
+
 def _issue_repos(book: dict, index: dict) -> dict[int, set[str]] | None:
     """``issue number -> repositories`` from the ledger and its issues table.
 
-    ``None`` when the ledger could not be read: an empty map would turn every
-    held ticket into an unattributed one and read as a fact.
+    Kept for :func:`_held`, which already holds the ledger rows and the index
+    document separately; :func:`issue_repos` is the same join for a caller that
+    owns only the document.
     """
     if not book["ok"]:
         return None

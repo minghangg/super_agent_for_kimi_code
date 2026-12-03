@@ -329,20 +329,118 @@ class TestClosureEvidence(_Workbench):
                      "7": [{"name": extra.HOLD_LABEL}]})
         self.assertIn("owner/alpha#7", self.threads("leftovers"))
 
-    def test_a_held_ticket_absent_from_the_ledger_is_still_listed(self):
-        """A held issue is never triaged, so ``issues`` has no record of it.
+    def test_a_held_ticket_with_no_ledger_record_is_unattributed_not_guessed(self):
+        """The label cache names no repository; a number alone proves nothing.
 
-        Seven of the live deployment's eleven held tickets were in this state;
-        a reader that walked ``index.json`` alone would report them as nothing.
+        This used to be listed under whichever project rendered the page, which
+        is what put ``lwa``'s seven held tickets on ``superagent``'s page. The
+        honest answer is 「未归属」: the ticket exists, and this page cannot say
+        whose it is (QA cid 7382519374 P0-1).
         """
         self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
                      "8": [{"name": extra.HOLD_LABEL}]})
-        rows = {r["thread"] for r in self.view()["leftovers"]}
-        self.assertIn("owner/alpha#8", rows)
-        row = next(r for r in self.view()["leftovers"]
-                   if r["thread"] == "owner/alpha#8")
-        self.assertIsNone(row["idle_days"], "台账没记录时不许编时间")
-        self.assertEqual(row["last"]["kind"], "", "没有见证就不给事件")
+        view = self.view()
+        self.assertNotIn("owner/alpha#8", self.threads("leftovers"))
+        self.assertEqual(view["held"]["unattributed"], 1)
+        self.assertTrue(any("未归属" in note for note in view["notes"]), view)
+
+class TestAttribution(_Workbench):
+    """P0-1: one project's held tickets must not appear on another's page.
+
+    ``github_cache/labels.json`` is keyed by **bare issue number** and names no
+    repository, so a page that claims a held ticket has to answer 「这是哪个仓
+    的」 through the ledger. Skipping that join gave every project the same
+    eleven rows, and ``superagent`` listed the ``lwa`` repository's tickets —
+    numbers that do not exist in its own repository at all (QA 7382519374).
+    """
+
+    def test_another_projects_held_ticket_is_not_listed_here(self):
+        """``beta#5`` is held; ``alpha`` must not show it."""
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
+                     "5": [{"name": extra.HOLD_LABEL}]})
+        self.assertIn("owner/alpha#3", self.threads("leftovers"))
+        self.assertNotIn("owner/beta#5", self.threads("leftovers"))
+
+    def test_every_leftover_thread_belongs_to_this_project(self):
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
+                     "5": [{"name": extra.HOLD_LABEL}]})
+        for row in self.view()["leftovers"]:
+            self.assertTrue(row["thread"].startswith("owner/alpha#"), row)
+
+    def test_the_other_project_keeps_its_own_leftover(self):
+        """The mirror of P0-1: a quiet issue of ``beta`` must still be found.
+
+        Trusting a cache that names no repository dropped ``beta``'s quiet
+        ticket from ``beta``'s own page — the same root cause, the opposite
+        direction.
+        """
+        ledger = json.loads(json.dumps(LEDGER))
+        ledger["issues"]["owner/beta#7"] = issue(
+            title="beta quiet", last="2026-10-01T00:00:00+00:00")
+        self.write_json("data/index.json", ledger)
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
+                     "5": [], "7": []})
+        view = extra.page_view(self.inspection(), "beta", now=NOW)
+        self.assertEqual([row["thread"] for row in view["leftovers"]],
+                         ["owner/beta#7"])
+
+    def test_a_number_nobody_can_place_is_reported_not_printed_under_this_project(self):
+        """A held number with no ledger record is 「未归属」, like the overview."""
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
+                     "999": [{"name": extra.HOLD_LABEL}]})
+        view = self.view()
+        self.assertIn("owner/alpha#3", self.threads("leftovers"))
+        self.assertNotIn("owner/alpha#999", self.threads("leftovers"))
+        self.assertEqual(view["held"]["unattributed"], 1)
+        self.assertTrue(any("未归属" in note for note in view["notes"]), view)
+
+    def test_the_page_says_what_was_left_out(self):
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
+                     "999": [{"name": extra.HOLD_LABEL}]})
+        page = self.page()
+        self.assertIn("找不到仓库归属", page)
+
+
+class TestTimelineOrder(_Workbench):
+    """P1-1: an unknown time sorts last, not first."""
+
+    def test_blank_times_are_not_at_the_top(self):
+        # A held ticket the ledger knows but never stamped: its time is unknown.
+        ledger = json.loads(json.dumps(LEDGER))
+        ledger["issues"]["owner/alpha#8"] = {"state": "idle", "title": "",
+                                            "last_event_ts": "",
+                                            "needs_person": []}
+        self.write_json("data/index.json", ledger)
+        self.labels({"1": [], "2": [], "3": [{"name": extra.HOLD_LABEL}],
+                     "8": [{"name": extra.HOLD_LABEL}]})
+        rows = self.view()["timeline"]
+        self.assertGreaterEqual(sum(1 for r in rows if not r["at_local"]), 1)
+        self.assertTrue(rows[0]["at_local"], f"首行不该是空时间：{rows[0]}")
+        self.assertFalse(rows[-1]["at_local"], f"末行应是空时间：{rows[-1]}")
+
+    def test_the_newest_event_comes_first(self):
+        rows = self.view()["timeline"]
+        stamps = [r["at"] for r in rows if r["at"]]
+        self.assertEqual(stamps, sorted(stamps, reverse=True))
+
+
+class TestPageSizeConstant(_Workbench):
+    """P1-2: one page size, asked from the place that issues the request."""
+
+    def test_the_cache_reader_asks_the_source(self):
+        from super_agent.github import cache as cache_mod, source as source_mod
+
+        self.assertEqual(cache_mod.list_page_size(), source_mod.PER_PAGE)
+
+    def test_the_listing_uses_the_named_page_size(self):
+        """A page size that is not ``PER_PAGE`` would make ``complete`` wrong."""
+        import inspect
+
+        from super_agent.github import source as source_mod
+
+        body = inspect.getsource(source_mod.LiveSource._get_listing)
+        self.assertIn("PER_PAGE", body)
+        self.assertNotIn("< 100", body, "complete 判据不许再写死数字")
 
 
 class TestPage(_Workbench):

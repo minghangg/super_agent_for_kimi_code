@@ -144,16 +144,16 @@ class LiveSource:
     def _get_listing(self) -> tuple[list, bool]:
         """``(rows, complete)`` for the open-issues page.
 
-        ``complete`` is ``len(rows) < 100``: the request asks for one page, so a
-        full page means there may be more. It travels with the rows because the
+        ``complete`` is ``len(rows) < PER_PAGE``: the request asks for one page, so
+        a full page means there may be more. It travels with the rows because the
         snapshot writer needs it, and a caller that had to re-derive it would be
         a second reader of the same page size.
         """
         rows = self._get(f"/repos/{self.repo}/issues",
-                         {"state": "open", "per_page": 100})
+                         {"state": "open", "per_page": PER_PAGE})
         if not isinstance(rows, list):
             raise SourceError("unexpected issues payload")
-        return rows, len(rows) < 100
+        return rows, len(rows) < PER_PAGE
 
     def listing_complete(self) -> bool:
         """Whether the last :meth:`issues_with_labels` covered every open issue.

@@ -30,10 +30,19 @@ from ..session_map_store import write_atomic
 
 CACHE_DIR = "github_cache"
 
-#: How many open issues one listing page holds. The reader of the snapshot uses
-#: it to answer 「这张表完整吗」: a page that came back short is the last page, so
-#: an issue absent from it is closed; a full page may be followed by more.
-LIST_PAGE_SIZE = 100
+
+def list_page_size() -> int:
+    """How many open issues one listing page holds, from the one place that says it.
+
+    Asked rather than restated: the reader uses this number to decide whether the
+    snapshot covers every open issue, and two copies drift the moment either
+    moves (QA cid 7382519374 P1-2). Imported inside the call because
+    ``github.source`` imports this module's sibling ``github.cached`` at module
+    level, so a top-level import here is a cycle.
+    """
+    from .source import PER_PAGE
+
+    return PER_PAGE
 
 
 def cache_root() -> Path:
