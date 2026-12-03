@@ -125,6 +125,26 @@ def _rule_text_names(tree: ast.AST, src: str) -> set[str]:
 
     out: set[str] = set()
 
+    #: ``with open("rules/…") as f:`` -- ``f`` is a rule-file handle, and
+    #: ``t = f.read()`` gives rule text. Track the alias, not just the binds.
+    file_handles: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.With):
+            continue
+        for item in node.items:
+            call = item.context_expr
+            if not isinstance(call, ast.Call):
+                continue
+            if getattr(call.func, "id", None) != "open":
+                continue
+            rooted_open = any(
+                _names_rule_root(ast.get_source_segment(src, a) or "")
+                or (isinstance(a, ast.Name) and a.id in rooted)
+                for a in call.args)
+            target = item.optional_vars
+            if rooted_open and isinstance(target, ast.Name):
+                file_handles.add(target.id)
+
     def reads_rule_text(value: ast.expr) -> bool:
         seg = ast.get_source_segment(src, value) or ""
         for sub in ast.walk(value):
@@ -134,6 +154,11 @@ def _rule_text_names(tree: ast.AST, src: str) -> set[str]:
             # ``Path(...).read_text()`` directly on a rule path
             if fname == "read_text" and (_names_rule_root(seg)
                                          or any(n in seg for n in rooted)):
+                return True
+            # ``t = f.read()`` where ``f`` came from ``with open("rules/…")``
+            receiver = getattr(sub.func, "value", None)
+            if fname == "read" and isinstance(receiver, ast.Name) \
+                    and receiver.id in file_handles:
                 return True
             # ``body = _prose(DIR / "worker.md")``: the argument is rooted
             if fname in readers:
@@ -171,31 +196,125 @@ def _reads_rule_text_inline(expr: ast.expr, src: str,
                             tainted: set[str] | None = None) -> bool:
     """Is this expression itself a read of a rule file?
 
-    Covers ``f.read_text()`` where ``f`` is a rooted or already-tainted name,
-    and the direct ``Path("rules/...").read_text()`` spelling. Without the name
-    case, the most straightforward wording assertion --
-    ``assertIn(lit, f.read_text())`` with no intermediate variable -- slips
-    past a check that only looks for the literal path.
+    Three spellings, all seen in real tests: ``f.read_text()``, ``open(p).read()``
+    and the ``with open(p) as f: f.read()`` form. The receiver may be a rooted
+    name, an already-tainted name, or a literal path. Without the name case the
+    most straightforward wording assertion -- ``assertIn(lit, f.read_text())``
+    with no intermediate variable -- slips past a check that only looks for the
+    literal path (QA #197 P1-B).
     """
     rooted = rooted or set()
     tainted = tainted or set()
-    seg = ast.get_source_segment(src, expr) or ""
-    if "read_text" in seg and _names_rule_root(seg):
-        return True
+
+    def _n(params: set[str], node: ast.expr | None) -> bool:
+        return isinstance(node, ast.Name) and node.id in params
+
     for sub in ast.walk(expr):
         if not isinstance(sub, ast.Call):
             continue
         fname = getattr(sub.func, "attr", None) or getattr(sub.func, "id", None)
-        if fname != "read_text":
+        if fname == "open":
+            # ``open("rules/…")``: the rule root is the argument, not the
+            # receiver, so the receiver check above would miss it.
+            for arg in sub.args:
+                arg_seg = ast.get_source_segment(src, arg) or ""
+                if _names_rule_root(arg_seg):
+                    return True
+                if isinstance(arg, ast.Name) and (
+                        arg.id in rooted or arg.id in tainted):
+                    return True
             continue
-        receiver = getattr(sub.func, "value", None)
-        if isinstance(receiver, ast.Name) and (
-                receiver.id in rooted or receiver.id in tainted):
+        if fname not in ("read_text", "read"):
+            continue
+        seg = ast.get_source_segment(src, sub.func) or ""
+        if _names_rule_root(seg):
             return True
-        inner = ast.get_source_segment(src, sub.func) or ""
-        if _names_rule_root(inner) or _names_rule_root(seg):
+        receiver = getattr(sub.func, "value", None)
+        if _n(rooted, receiver) or _n(tainted, receiver):
             return True
     return False
+
+
+def _is_needle_in(hay: ast.expr, needle: ast.expr, src: str,
+                  rooted: set[str], tainted: set[str]) -> bool:
+    """Does ``hay`` hold rule text -- by name, or by an inline read?
+
+    ``hay`` is a name for the variable forms and an expression for the inline
+    ones; both are accepted here so the caller does not branch.
+    """
+    if isinstance(hay, ast.Name):
+        return hay.id in tainted or hay.id in rooted
+    if _reads_rule_text_inline(hay, src, rooted, tainted):
+        return True
+    # ``re.search(lit, text)``: the real haystack is the second argument.
+    for sub in ast.walk(hay):
+        if isinstance(sub, ast.Call) and len(sub.args) >= 2:
+            fn = getattr(sub.func, "attr", None) or getattr(sub.func, "id", None)
+            if fn in ("search", "match", "findall"):
+                second = sub.args[1]
+                if isinstance(second, ast.Name):
+                    return second.id in tainted or second.id in rooted
+                if _reads_rule_text_inline(second, src, rooted, tainted):
+                    return True
+    return False
+
+
+def _is_prose_expr(node: ast.expr) -> str | None:
+    """The prose literal inside an assertion argument, if there is one.
+
+    Handles the literal itself, a loop variable bound by a tuple of literals
+    (``for bad in ("…",): assertNotIn(bad, text)``), and ``re.search(lit, …)``
+    where the needle sits one level down.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value if _is_prose(node.value) else None
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            for arg in sub.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    if _is_prose(arg.value):
+                        return arg.value
+    return None
+
+
+def _contains_rule_text(node: ast.expr, src: str, rooted: set[str],
+                        tainted: set[str], loop_vars: dict[str, str]) -> str | None:
+    """If this expression says "prose is in rule text", return the prose.
+
+    Two shapes: the comparison ``lit in text`` (bare ``assert`` and
+    ``assertIn``/``assertNotIn``), and ``re.search(lit, text)`` under
+    ``assertTrue`` where there is no comparison at all.
+    """
+    if isinstance(node, ast.Compare):
+        ops = {type(op) for op in node.ops}
+        if not ops & {ast.In, ast.NotIn}:
+            return None
+        left, rights = node.left, node.comparators
+        if not rights:
+            return None
+        hay = rights[0]
+        if _is_needle_in(hay, left, src, rooted, tainted):
+            if isinstance(left, ast.Name) and left.id in loop_vars:
+                return loop_vars[left.id]
+            prose = _is_prose_expr(left)
+            if prose:
+                return prose
+            if isinstance(left, ast.Call):
+                for arg in left.args:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str) \
+                            and _is_prose(arg.value):
+                        return arg.value
+        return None
+    # ``self.assertTrue(re.search("…", text))`` -- the call is the assertion.
+    if isinstance(node, ast.Call):
+        fn = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+        if fn in ("search", "match", "findall") and len(node.args) >= 2:
+            needle, hay = node.args[0], node.args[1]
+            if isinstance(needle, ast.Constant) and isinstance(needle.value, str) \
+                    and _is_prose(needle.value) \
+                    and _is_needle_in(hay, needle, src, rooted, tainted):
+                return needle.value
+    return None
 
 
 def wording_assertions(source: str, filename: str = "<test>") -> list[tuple[int, str]]:
@@ -210,31 +329,65 @@ def wording_assertions(source: str, filename: str = "<test>") -> list[tuple[int,
     assigns = _collect_assigns(tree)
     root_names = {n for n in assigns
                   if _rule_rooted(n, assigns, source, set())}
-    hits: list[tuple[int, str]] = []
+
+    #: ``for bad in ("…",): assertNotIn(bad, text)`` -- the needle is the loop
+    #: variable, so the literal has to be carried alongside it.
+    loop_vars: dict[str, str] = {}
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.For):
             continue
-        name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-        if name not in _ASSERT_NAMES:
-            continue
-        args = list(node.args)
-        if len(args) < 2:
-            continue
-        # assertIn(needle, hay) / assertEqual(a, b): try both orders
-        for needle, hay in ((args[0], args[1]), (args[1], args[0])):
-            if not isinstance(needle, ast.Constant) or not isinstance(needle.value, str):
-                continue
-            holds_rule_text = (
-                (isinstance(hay, ast.Name) and (hay.id in tainted
-                                                or hay.id in root_names))
-                or _reads_rule_text_inline(hay, source, root_names, tainted)
-            )
-            if not holds_rule_text:
-                continue
-            if not _is_prose(needle.value):
-                continue
-            hits.append((node.lineno, needle.value))
-            break
+        literals = [e.value for e in getattr(node.iter, "elts", [])
+                    if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                    and _is_prose(e.value)]
+        targets = [t for t in ast.walk(node.target) if isinstance(t, ast.Name)]
+        if len(literals) == 1 and len(targets) == 1:
+            loop_vars[targets[0].id] = literals[0]
+
+    hits: list[tuple[int, str]] = []
+
+    def _record(lineno: int, prose: str | None) -> None:
+        if prose:
+            hits.append((lineno, prose))
+
+    for node in ast.walk(tree):
+        # Form 1: ``self.assertIn(lit, rule_text)`` and friends. Both argument
+        # orders are tried because ``assertEqual`` is symmetric.
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if name in _ASSERT_NAMES:
+                # ``assertTrue(x)`` has one argument, so this must not require
+                # two: gating on ``len(args) >= 2`` skipped the unwrap below
+                # (QA #197 P1-B, the ``re.search`` form).
+                if len(node.args) >= 2:
+                    a, b = node.args[0], node.args[1]
+                    for needle, hay in ((a, b), (b, a)):
+                        if isinstance(needle, ast.Constant) and isinstance(
+                                needle.value, str) and _is_prose(needle.value) \
+                                and _is_needle_in(hay, needle, source, root_names,
+                                                  tainted):
+                            _record(node.lineno, needle.value)
+                            break
+                # ``assertTrue(re.search(lit, text))``: the compare lives one
+                # call down, so unwrap it.
+                for arg in node.args:
+                    _record(node.lineno,
+                            _contains_rule_text(arg, source, root_names,
+                                                tainted, loop_vars))
+                # ``for bad in ("…",): assertNotIn(bad, text)`` -- the needle is
+                # a loop variable, so the two-argument form has to consult the
+                # loop table directly; ``assertNotIn`` is not a Compare node.
+                if len(node.args) >= 2:
+                    needle = node.args[0]
+                    if isinstance(needle, ast.Name) and needle.id in loop_vars \
+                            and _is_needle_in(node.args[1], needle, source,
+                                              root_names, tainted):
+                        _record(node.lineno, loop_vars[needle.id])
+        # Form 2: a bare ``assert lit in text`` -- the repo's dominant style,
+        # and the one a name-based check cannot see at all (QA #197 P1-B).
+        elif isinstance(node, ast.Assert):
+            _record(node.lineno,
+                    _contains_rule_text(node.test, source, root_names,
+                                        tainted, loop_vars))
     return hits
 
 
@@ -350,6 +503,74 @@ class Guard(unittest.TestCase):
             'def test_x(self):\n'
             '    body = _prose(DIR / "worker.md")\n'
             '    self.assertIn("工人必须先接单再开发", body)\n'
+        )
+        self.assertEqual(len(wording_assertions(source)), 1)
+
+    def test_the_guard_fires_on_a_bare_assert(self):
+        """The repo's dominant style (QA #197 P1-B): no ``self.``, no method.
+
+        ``test_full_suite_guard.py`` writes 13 assertions this way. A guard that
+        only knows ``assertIn``/``assertEqual`` cannot see any of them, so a new
+        wording assertion in the house style would pass silently.
+        """
+        source = (
+            'from pathlib import Path\n'
+            'def test_x():\n'
+            '    text = Path("rules/charters/qa.md").read_text(encoding="utf-8")\n'
+            '    assert "退回必须附 fix packet" in text\n'
+        )
+        self.assertEqual(len(wording_assertions(source)), 1)
+
+    def test_the_guard_fires_on_a_bare_assert_with_an_inline_read(self):
+        source = (
+            'from pathlib import Path\n'
+            'def test_x():\n'
+            '    assert "退回必须附 fix packet" in '
+            'Path("rules/charters/qa.md").read_text(encoding="utf-8")\n'
+        )
+        self.assertEqual(len(wording_assertions(source)), 1)
+
+    def test_the_guard_fires_on_open_read(self):
+        """``with open(p) as f: t = f.read()`` -- the handle carries the taint.
+
+        ``f`` is a plain local name, so the rule path is two steps back. Tracking
+        only ``read_text`` misses every test written with ``open``.
+        """
+        source = (
+            'def test_x():\n'
+            '    with open("rules/charters/qa.md", encoding="utf-8") as f:\n'
+            '        text = f.read()\n'
+            '    assert "退回必须附 fix packet" in text\n'
+        )
+        self.assertEqual(len(wording_assertions(source)), 1)
+
+    def test_the_guard_fires_on_assert_true_with_re_search(self):
+        """``assertTrue(re.search(lit, text))``: one argument, one call down.
+
+        The comparison lives inside ``re.search``, so there is no ``Compare``
+        node at the assertion level. Gating the unwrap on two arguments skipped
+        this form entirely (QA #197 P1-B).
+        """
+        source = (
+            'from pathlib import Path\n'
+            'def test_x(self):\n'
+            '    text = Path("rules/charters/qa.md").read_text(encoding="utf-8")\n'
+            '    self.assertTrue(re.search("退回必须附 fix packet", text))\n'
+        )
+        self.assertEqual(len(wording_assertions(source)), 1)
+
+    def test_the_guard_fires_on_a_loop_variable_needle(self):
+        """``for bad in ("…",): assertNotIn(bad, text)``: the needle is indirect.
+
+        The literal binds to a loop variable, and ``assertNotIn`` is a call, not
+        a comparison -- both facts have to be handled or the form is invisible.
+        """
+        source = (
+            'from pathlib import Path\n'
+            'def test_x(self):\n'
+            '    text = Path("rules/charters/qa.md").read_text(encoding="utf-8")\n'
+            '    for bad in ("退回必须附 fix packet",):\n'
+            '        self.assertNotIn(bad, text)\n'
         )
         self.assertEqual(len(wording_assertions(source)), 1)
 

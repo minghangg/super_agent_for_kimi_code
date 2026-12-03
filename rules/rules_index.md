@@ -45,7 +45,7 @@ PY
 | 文件 | 角色／用途 | 关键条款 | 强制点（谁判、判什么） |
 |---|---|---|---|
 | `rules/charters/session_contract.md` | 全会话契约，所有角色适用 | §1 思考英文／输出精准；§2 写码前检查顺序；§3 一个真源；§3.1 派令≤3行；§4 AT 分支协议；§6 只用自己的身份；§8 等待用事件；§9 执行者通用规范 | `warmup` 注入；`markers.py` 解析评论首行；`keyname_scan.py` 查键名 |
-| `rules/charters/worker.md` | 一次性执行者 | §1 接单门禁；§3 实现纪律（交付必须本地 commit）；§3.0.1 超时不得替代定位；§3.0.2 测试等待要经济；§3.1 文件规模；§3.1.0 公共抽象；§3.1.0b 命名与注释；§3.1.1 超线文件边改边打扫；§4 交付评论顺序 | `tools/module_size.py` 行数闸；`tools/delivery_check.py` 交付自检；`full_suite_guard.py` 拒 `wk-*` 跑全量 |
+| `rules/charters/worker.md` | 一次性执行者 | §1 接单门禁；§3 实现纪律（交付必须本地 commit）；§3.0.1 超时不得替代定位；§3.0.2 测试等待要经济；§3.1 文件规模；§3.1.0 公共抽象；§3.1.0b 命名与注释；§3.1.1 超线文件边改边打扫；§4 交付评论顺序 | `tools/module_size.py` 行数闸；`tools/delivery_check.py` 交付自检；`full_suite_guard.py` **放行** `wk-*` 跑全量（交付前必跑，2026-12-01 令），只拒 `pm-*` |
 | `rules/charters/qa.md` | 独立验证 | §3 验证顺序与全量时机；§3.1 文件规模审计；§4/§5 结论格式与 fix packet；§5.2 只验本单范围 | `markers.py` 读 `fix_needed`；`tools/module_size.py`；`tools/delivery_check.py` |
 | `rules/charters/pm.md` | 弱 PM · 确定性调度 | §1 唯一输入；§2 下一跳由路由器给出；§2.1 第二次退回必须停手；§3 派单唯一入口；§3.1 短令只写坐标；§3.4 建会话三目录 | `super_agent.pm_router` 出 `target_role`；`tools/pm_dispatch.py` 四步链；`markers.py` 读 `verdict` |
 | `rules/charters/supervisor.md` | 建单、批准、裁决、关单 | §0 每单先选分支；§2 用户交互；§2.1 评论不等于送达；§2.2 重启引擎三判据；§3 批准；§5 最终关单与小单 L3 欠账 | `requirements approve` 绑 hash；`cli unblock` 恢复分支切换；`ctx_gate` 看 `busy=` |
@@ -83,7 +83,7 @@ PY
 | `pm.md` §3 派单唯一入口 | 一律走 `pm_dispatch`，禁止直调 `dispatch_cli` 派工 | `tools/pm_dispatch.py` | 链上状态 `created→checked→bound→dispatched` |
 | `pm.md` §3.1 短令只写坐标 | 短令 ≤3 行、无「验收/边界/反例」小节标题 | `session_contract.md` §3.1 判据 | `grep -c "验收\|边界\|反例"` 命中即违规 |
 | `qa.md` §5.1 退回必附 fix packet | 精确 `file:line` ＋ 可复制命令 ＋ 期望/实际 | `markers.py` 读 `fix_needed` | 缺三项 ⇒ SR 打回该结论 |
-| `qa.md` §3 全量归属与时机 | QA 起手后台起全量；同机只许一套 | `super_agent/full_suite_guard.py` | 撞锁拒绝启动 |
+| `qa.md` §3 全量归属与时机 | QA 起手后台起全量；同机只许一套 | `super_agent/full_suite_guard.py` | 撞锁拒绝启动；`pm-*` 一律拒绝 |
 | `supervisor.md` §3 批准绑 hash | 批准必须绑 cid＋revision＋hash | `requirements approve` | `requirements.json` 无 `source_unverified` |
 | `supervisor.md` §2.1 评论不等于送达 | 评论不产生帧，须另跑 dispatch | `ctx_gate` 的 `busy=`；`events.jsonl` 的 `task` 事件 | 两者之一为证 |
 | `analyst.md` §4 需求包硬性内容 | `open_questions=[]` 才 READY；验收与反例不得为空 | `requirements validate/publish` | 非空校验 |
