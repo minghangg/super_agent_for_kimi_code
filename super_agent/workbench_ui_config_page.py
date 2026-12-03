@@ -32,6 +32,8 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
+from . import workbench_ui_config_forms as forms
+from . import workbench_ui_config_layers as layer_section
 from .workbench_ui_page import kv, page, table, warnings
 from .workbench_ui_write import CSRF_HEADER
 
@@ -50,12 +52,20 @@ OPERATION_LABELS = {
     "model_update": ("改角色模型", "M3",
                      {"role": "角色名", "model": "模型", "effort": "effort"}),
     "trash_root_update": ("改回收站地址", "P3", {"trash_root": "绝对路径"}),
+    # #179's two root writes are in this table rather than beside it: both are
+    # 「set one declared path」, which is the subject this table is a list of.
+    "charter_repo_root_update": ("改工作仓层根", "L1", {"repo_root": "绝对路径"}),
+    "charter_project_root_update": ("改项目层根", "L2",
+                                    {"project_root": "绝对路径"}),
 }
 
-#: The two imports, which take a body from a file rather than from fields.
+#: The two imports, which take a body from a file rather than from fields. The
+#: rule import is here with them: its body is an exported ``rules`` object, and a
+#: form of fields would misrepresent a whole directory as one value.
 IMPORT_LABELS = {
     "config_import": ("导入配置", "C2", "粘贴导出的 JSON（files 对象）"),
     "ledger_import": ("导入台账", "G2", "粘贴导出的 JSONL 文本"),
+    "rules_import": ("导入规则层", "C3", "粘贴导出包的 rules 对象（只导两层）"),
 }
 
 
@@ -94,6 +104,7 @@ def view(insp: dict) -> dict:
         "operations": cv.operations(root),
         "writable": OPERATION_LABELS,
         "imports": IMPORT_LABELS,
+        "layers": layer_section.view(doc, root),
         # Ruling B asks every writable field to carry its class **on the page**.
         # The class is a property of the plan, so it is read from the planner
         # rather than typed beside the label: a table of labels cannot drift from
@@ -141,11 +152,12 @@ def render(data: dict) -> str:
     body.append(_paths(data["paths"], data["trash"]))
     body.append(_models(data["models"]))
     body.append(_thresholds(data["thresholds"]))
+    body.append(layer_section.render(data))
     body.append(_charters(data["charters"]))
     body.append(_auth(data["auth"]))
     body.append(_permissions(data["permissions"]))
     body.append(_ledger(data["ledger"], data["operations"]))
-    body.append(_forms(data))
+    body.append(forms.render(data))
     return page("配置与写操作", "".join(body), here="config-write")
 
 
@@ -289,75 +301,4 @@ def _ledger(ledger: dict, operations: dict) -> str:
 
 
 # --------------------------------------------------------------------- forms
-def _forms(data: dict) -> str:
-    """One section per writable operation, plus a copyable confirm command.
-
-    The command is the **contract**: it shows the method, the header and the
-    ``confirm: true`` body in one line, so the operator sees exactly what a write
-    is before running it. A button alone could not carry the CSRF header and would
-    fail with 403, which is why the confirmation is a command rather than a click.
-    """
-    body = ["<h2>写操作（#151）</h2>"]
-    body.append('<p class="hint">每个操作先 <code>preview</code> 看 diff；'
-                '确认后带 <code>"confirm": true</code> 调 <code>apply</code>。</p>')
-    for operation, (title, tag, fields) in data["writable"].items():
-        body.append(_form(operation, title, tag, fields, data["csrf"],
-                          data["restart"].get(operation, "")))
-    for operation, (title, tag, hint) in data["imports"].items():
-        body.append(_form(operation, title, tag,
-                          {"file": hint, "repo": "项目 owner/repo（台账必填）"},
-                          data["csrf"], data["restart"].get(operation, "")))
-    return "".join(body)
-
-
-#: Ruling B's three classes as the words the page prints. The value comes from
-#: the plan (:func:`super_agent.workbench_config_plan.plan`); this table only
-#: names it, so a new class is refused by :func:`_marker` rather than rendered as
-#: an empty badge.
-RESTART_WORDS = {
-    "immediate": "立即生效（引擎每轮读这张表）",
-    "restart": "改后需重启引擎",
-    "next_dispatch": "下次派单起生效",
-}
-
-
-def _marker(restart: str) -> str:
-    """The 「需重启／立即生效」 badge for one operation (裁定 B, 判据 9).
-
-    Every writable field carries one: the page used to leave ``restart`` in the
-    JSON and print nothing beside the input, so 裁定 B's 「每个可写字段旁必须有
-    标记」 was only true for a caller reading the API (QA P1-1). An unknown class
-    is printed verbatim rather than dropped — a badge that vanishes is the failure
-    this check exists for.
-    """
-    text = RESTART_WORDS.get(restart, restart or "未标注（缺陷）")
-    cls = "state--ok" if restart == "immediate" else "state--warn"
-    return f'<span class="state {cls}">{html.escape(text)}</span>'
-
-
-def _form(operation: str, title: str, tag: str, fields: dict, csrf: str,
-          restart: str = "") -> str:
-    ident = f"{operation}-{tag}"
-    inputs = []
-    for name, label in fields.items():
-        inputs.append(
-            f'<label for="{html.escape(ident)}-{html.escape(name)}">'
-            f'{html.escape(label)} {_marker(restart)}</label>'
-            f'<input id="{html.escape(ident)}-{html.escape(name)}" '
-            f'name="{html.escape(name)}" autocomplete="off">')
-    command = (f"curl -X POST 'http://127.0.0.1:58733/api/config/"
-               f"{operation}/preview.json?t=&lt;token&gt;' "
-               f"-H 'Content-Type: application/json' -H '{csrf}: 1' "
-               f"-d '{{...}}'")
-    return (f'<section class="block" aria-labelledby="{html.escape(ident)}">'
-            f'<h3 id="{html.escape(ident)}">{html.escape(title)}'
-            f'<span class="tag">{html.escape(tag)}</span></h3>'
-            '<div class="grid">' + "".join(inputs) + "</div>"
-            f'<p class="hint">preview：<code>{command}</code></p>'
-            f'<p class="hint">确认时把 URL 里的 <code>preview</code> 换成 '
-            f'<code>apply</code>，并在请求体加 <code>"confirm": true</code>。</p>'
-            "</section>")
-
-
-__all__ = ["IMPORT_LABELS", "OPERATION_LABELS", "RESTART_WORDS", "render",
-           "view"]
+__all__ = ["IMPORT_LABELS", "OPERATION_LABELS", "render", "view"]

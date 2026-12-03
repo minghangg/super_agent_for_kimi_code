@@ -26,6 +26,12 @@ BODIES = {
     "trash_root_update": {"trash_root": "recycle"},
     "config_import": {"files": {"config/agent.json": {"paths": {"state_dir": "data"}}}},
     "ledger_import": {"repo": "owner/demo", "text": ""},
+    # #179: the two root writes and the rule import. The paths need not exist --
+    # a planner answers its restart class even when it refuses the body, which is
+    # what the restart criterion asks about.
+    "charter_repo_root_update": {"repo_root": "rules-workbench"},
+    "charter_project_root_update": {"project_root": "rules-project"},
+    "rules_import": {"rules": {"repo": {"worker.md": "# worker\n"}}},
 }
 
 

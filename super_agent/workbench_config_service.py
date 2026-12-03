@@ -26,7 +26,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from . import workbench_config_charter as charters_ops
 from . import workbench_config_diff as diff
+from . import workbench_config_imports as imports_ops
+from . import workbench_config_multiwrite as multiwrite
 from . import workbench_config_ops as ops
 from . import workbench_config_password as password_op
 from . import workbench_config_plan as plan_base
@@ -49,15 +52,18 @@ OPERATIONS = {
     "display_tz_update": ops.display_tz_update,
     "model_update": ops.model_update,
     "trash_root_update": ops.trash_root_update,
-    "config_import": ops.config_import,
-    "ledger_import": ops.ledger_import,
+    "config_import": imports_ops.config_import,
+    "ledger_import": imports_ops.ledger_import,
+    "charter_repo_root_update": charters_ops.charter_repo_root_update,
+    "charter_project_root_update": charters_ops.charter_project_root_update,
+    "rules_import": charters_ops.rules_import,
 }
 
 #: Operations that **produce text** instead of changing a file. They still go
 #: through preview (which is where the text is built and the bad lines are
 #: counted) but an apply would be a second, identical export — so it is refused
 #: with the reason rather than silently repeating a read.
-READ_ONLY_OPERATIONS = ("ledger_export", "config_export")
+READ_ONLY_OPERATIONS = ("ledger_export", "config_export", "charter_layers_view")
 
 #: Operations that are route-visible but **not listed on the configuration page**
 #: (#176). The split is the point: ``password_set`` takes a credential, and the
@@ -106,6 +112,17 @@ def plan(root, doc: dict, operation: str, body: dict) -> dict:
                       evidence={"target": made.get("target"),
                                 "restart": made.get("restart")},
                       errors=list(made.get("errors") or []))
+    if made.get("rules_files"):
+        # A rule import writes a **directory**, not one document: there is no
+        # before/after document to diff, so its "what changes" is the file list
+        # the planner already validated and the count of files whose bytes move.
+        made["path"] = made["target"]
+        made["rows"] = []
+        made["revision_before"] = ""
+        made["revision_after"] = ""
+        made["summary"] = (f"{len(made['rules_files'])} 个文件，"
+                           f"{len(made.get('changed') or [])} 个内容有变化")
+        return result("config_plan", evidence=_public(made), warnings=made["warnings"])
     target = _target_path(root, made["target"])
     made["path"] = str(target)
     current = ({}
@@ -171,6 +188,8 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
                          evidence=made.get("evidence") or {}, errors=made["errors"])
         return refusal
     body_plan = made["evidence"]
+    if body_plan.get("rules_files"):
+        return _apply_rules(root, body_plan)
     target = Path(body_plan["path"])
     restart = body_plan["restart"]
     warnings = list(made.get("warnings") or [])
@@ -221,6 +240,15 @@ def apply(root, doc: dict, operation: str, body: dict) -> dict:
         warnings.append("改动**需重启引擎**才生效（档 B）；当前进程仍按旧值运行")
     return result("config_apply", evidence=evidence, warnings=warnings,
                   operation_id=journal.operation_id)
+
+
+def _apply_rules(root, body_plan: dict) -> dict:
+    """Write the rule files of a ``rules_import`` plan, all or none (#179).
+
+    The transaction is the multiwriter's, because a layer is a directory:
+    per-file rollback would leave half a layer new.
+    """
+    return multiwrite.apply_rules(root, body_plan, restart=plan_base.NEEDS_RESTART)
 
 
 def tree_state(root) -> dict:
@@ -350,6 +378,10 @@ def export(root, doc: dict, operation: str, body: dict) -> dict:
         from . import workbench_config_io as cfg_io
 
         return cfg_io.export(root, doc)
+    if operation == "charter_layers_view":
+        from . import workbench_config_charter as charter_ops
+
+        return charter_ops.read_layers(root, doc)
     return result("config_export", ok=False, code="unknown_operation",
                   errors=[f"没有这个导出操作 {operation!r}"])
 

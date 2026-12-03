@@ -1,0 +1,252 @@
+"""The four rule-layer operations the configuration centre carries (#179).
+
+Why this module exists
+----------------------
+The charter layers already have an owner (:mod:`super_agent.charters`): it
+decides which directories are the workbench and project layers and which session
+name reads how many. What #179 adds is the opposite direction — an operator
+changing those roots **and** carrying the files between machines — and that is a
+different subject from the nine single-field writes in
+:mod:`super_agent.workbench_config_ops`. Two of the four operations answer a
+question (「这个角色读哪几个文件」, 「这个根会用到哪些规则」) and two write one key,
+so they live together rather than inside the file that also owns roles, display
+and the bin.
+
+The scope is the issue's 判据 2, and it is enforced in three places rather than
+documented once: :func:`super_agent.workbench_config_rules.layer_roots` names
+only ``repo``/``project``, :func:`~super_agent.workbench_config_rules.import_problem`
+refuses any other layer name, and :func:`~super_agent.workbench_config_rules.inside_global`
+refuses a root that would land in this package's own ``rules/``.
+
+Every answer is computed from the **document being edited** and the candidate
+value, never from this process's configuration: a page that inspects another
+deployment reports that deployment (the rule
+:func:`super_agent.workbench_config_rules.layer_roots` documents).
+"""
+from __future__ import annotations
+
+from . import workbench_config_rules as rules
+from .workbench_config_plan import IMMEDIATE, NEEDS_RESTART, plan, rel
+from .workbench_result import result
+
+#: The session names the layer view answers for: one per project-bound role plus
+#: the deployment-bound ones, so 「3 层还是 4 层」 is answerable for every shape.
+PREVIEW_NAMES = ("wk-config-centre", "qa-config-centre", "at-config-centre",
+                 "pm-config-centre", "supervisor-config-centre")
+
+
+def _charter_root_problem(path) -> str:
+    """Why ``path`` may not be a charter root the page writes; ``""`` when it may."""
+    if path is None:
+        return ""
+    if not path.is_dir():
+        return f"目录不存在：{path}（先建目录再设根，或导入时由本操作创建）"
+    if rules.inside_global(path):
+        return (f"{path} 是本仓的全局层 rules/：它由 git 更新，"
+                "写在这里会让导入改脏 rules/charters/（判据 2）")
+    return ""
+
+
+def _root_plan(root, doc: dict, body: dict, *, key: str, label: str) -> dict:
+    """The shared shape of the two root writes: validate, then declare one key."""
+    raw = str(body.get(key) or "").strip()
+    edited = {k: v for k, v in (body or {}).items() if k != key}
+    if edited:
+        # Checked before the path: a body carrying a field this operation does
+        # not own is wrong in shape, and answering "that directory is missing"
+        # would send the operator to fix a path for a request to re-send anyway.
+        return plan(target="config/agent.json", document=doc, restart=NEEDS_RESTART,
+                    code="unknown_field",
+                    errors=[f"只改 {key}：收到多余的字段 {sorted(edited)}"])
+    candidate = rules.resolve(raw, root)
+    problem = _charter_root_problem(candidate)
+    if problem:
+        return plan(target="config/agent.json", document=doc, restart=NEEDS_RESTART,
+                    code="bad_root", errors=[problem])
+    updated = _set_charter(doc, key, raw)
+    before = _charter_value(doc, key)
+    if before == raw:
+        return plan(target="config/agent.json", document=doc, restart=NEEDS_RESTART,
+                    code="no_change", errors=[f"{label} 未变化：{raw or '（未配置）'}"])
+    return plan(target="config/agent.json", document=updated, restart=IMMEDIATE,
+                warnings=_root_warnings(root, doc, updated, candidate, key, label),
+                extra={"charter_key": key, "value": raw,
+                       "layers": _layer_rows(root, updated)})
+
+
+def _set_charter(doc: dict, key: str, value: str) -> dict:
+    """``doc`` with ``charter.<key>`` set; an empty value removes the key."""
+    import json
+
+    out = json.loads(json.dumps(doc))
+    charter = out.setdefault("charter", {})
+    if value:
+        charter[key] = value
+    else:
+        charter.pop(key, None)
+    return out
+
+
+def _charter_value(doc: dict, key: str) -> str:
+    charter = (doc or {}).get("charter") if isinstance(doc, dict) else None
+    return str((charter or {}).get(key) or "").strip()
+
+
+def _layer_rows(root, doc: dict) -> list[dict]:
+    """One row per preview name: how many layers it reads, and which files."""
+    from . import charters
+
+    roots = rules.layer_roots(root, doc)
+    rows = []
+    for name in PREVIEW_NAMES:
+        try:
+            layers = charters.charter_layers(
+                name, str(root),
+                repo=str(roots["repo"]) if roots["repo"] else "",
+                project=str(roots["project"]) if roots["project"] else "")
+        except charters.CharterMissing as exc:
+            rows.append({"name": name, "layers": 0, "files": [], "problem": str(exc)})
+            continue
+        rows.append({"name": name, "layers": sum(1 for path in layers if path),
+                     "files": layers, "problem": ""})
+    return rows
+
+
+def _root_warnings(root, doc: dict, updated: dict, candidate, key: str,
+                   label: str) -> list[str]:
+    """What changing a root does that the operator should read before confirming."""
+    warnings = [f"{label} 是派单／会话创建的读取位：改后**新建的会话**按新层读取，"
+                "在飞会话不变"]
+    layer = "project" if key == "project_root" else "repo"
+    current = rules.layer_roots(root, doc).get(layer)
+    if current != candidate:
+        warnings.append(f"旧目录的内容**不迁移**：{current or '（未配置）'} 原地不动")
+    if candidate is not None and not rules.files(candidate):
+        warnings.append(f"{candidate} 下没有 .md：这一层对任何角色都不生效")
+    if layer == "project":
+        rows = _layer_rows(root, updated)
+        if rows and all(not row["files"][3] for row in rows):
+            warnings.append("项目层对所有预演角色都是空的：项目层目录由 "
+                            "charter.project_root 或未配置时的 <项目>/.kimi/rules 决定")
+    return warnings
+
+
+def charter_repo_root_update(root, doc: dict, body: dict) -> dict:
+    """Write ``charter.repo_root`` — the workbench layer every role reads."""
+    return _root_plan(root, doc, body, key="repo_root", label="工作仓层根")
+
+
+def charter_project_root_update(root, doc: dict, body: dict) -> dict:
+    """Write ``charter.project_root`` — the project layer project-bound roles read."""
+    return _root_plan(root, doc, body, key="project_root", label="项目层根")
+
+
+def charter_layers_view(root, doc: dict, body: dict) -> dict:
+    """Read-only: which rule files each role reads under the **current** config.
+
+    A read dressed as a plan, because the page has one shape for every operation:
+    the "would change" answer here is the layer list itself, and ``apply`` is
+    refused (:data:`super_agent.workbench_config_service.READ_ONLY_OPERATIONS`)
+    so the two suffixes keep meaning what they mean elsewhere.
+    """
+    edited = {k: v for k, v in (body or {}).items() if k not in rules.LAYERS}
+    if edited:
+        return plan(target="config/agent.json", document=doc, restart=IMMEDIATE,
+                    code="unknown_field",
+                    errors=[f"charter_layers_view 只读：不接受字段 {sorted(edited)}"])
+    return plan(target="config/agent.json", document=doc, restart=IMMEDIATE,
+                warnings=[("只读：显示当前配置下每个角色读哪几个文件；"
+                           "改根用 charter_repo_root_update／charter_project_root_update")],
+                extra=layer_view(root, doc))
+
+
+def layer_view(root, doc: dict) -> dict:
+    """The layer answer itself: rows per role, the two roots, the files per layer.
+
+    One function for both readers — the operation above and the page — because a
+    page that computed its own list would be the second answer to 「这个角色读
+    什么」 that this whole module exists to prevent.
+    """
+    roots = rules.layer_roots(root, doc)
+    return {"rows": _layer_rows(root, doc),
+            "repo_root": str(roots["repo"] or ""),
+            "project_root": str(roots["project"] or ""),
+            "layer_files": {
+                layer: [name for name, _path in rules.files(path)]
+                for layer, path in roots.items()}}
+
+
+def rules_import(root, doc: dict, body: dict) -> dict:
+    """C3: write the two layers' rule files from an exported package.
+
+    The plan carries the **files** rather than a document, because a rule layer
+    is a directory and the service's replace path writes one file. ``extra``
+    names every target so :func:`super_agent.workbench_config_multiwrite.write_many`
+    can preflight all of them before the first byte moves.
+    """
+    section = body.get("rules")
+    problem = rules.import_problem(section)
+    if problem:
+        return plan(target="rules", document=doc, restart=NEEDS_RESTART,
+                    code="rules_required", errors=[problem])
+    writes, errors = rules.import_writes(root, doc, section)
+    if errors:
+        return plan(target="rules", document=doc, restart=NEEDS_RESTART,
+                    code="bad_rule_file", errors=errors)
+    if not writes:
+        return plan(target="rules", document=doc, restart=NEEDS_RESTART,
+                    code="no_files",
+                    errors=["rules 里没有任何文件：导入需要至少一个 <名字>.md 正文"])
+    dropped = [w for w in writes if rules.inside_global(w["path"])]
+    if dropped:
+        return plan(target="rules", document=doc, restart=NEEDS_RESTART,
+                    code="global_layer_refused",
+                    errors=[f"{w['rel']} 会写进本仓全局层 rules/："
+                            "全局层由 git 更新（判据 2）" for w in dropped])
+    changed = _changed(writes)
+    return plan(target="rules", document=doc, restart=NEEDS_RESTART,
+                warnings=[(f"导入 {len(writes)} 个文件，其中 {len(changed)} 个内容有变化；"
+                           "写前逐个目录备份，任一失败整批回滚"),
+                          "全局层 rules/ 不经这条路径：它由 git pull 更新"],
+                extra={"rules_files": writes, "changed": [w["rel"] for w in changed],
+                       "layers": sorted(section)})
+
+
+def _changed(writes: list[dict]) -> list[dict]:
+    """The writes whose bytes differ from what is on disk now."""
+    from pathlib import Path
+
+    out = []
+    for item in writes:
+        try:
+            current = Path(item["path"]).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            current = None
+        if current != item["text"]:
+            out.append(item)
+    return out
+
+
+def rules_export(root, doc: dict) -> tuple[dict, list[str]]:
+    """The ``rules`` section of a config export, re-exported for one import site."""
+    return rules.export_rules(root, doc)
+
+
+def read_layers(root, doc: dict) -> dict:
+    """The read-only endpoint's answer: which rule files each role reads now.
+
+    A ``result`` rather than a plan, because it goes out on the export route
+    (``READ_ONLY_OPERATIONS``): there is nothing to confirm and nothing to roll
+    back, and answering on ``apply`` would mean the same as an export's apply,
+    which is refused. The body is :func:`layer_view`'s, so the page and this
+    endpoint cannot disagree.
+    """
+    view = layer_view(root, doc)
+    return result("charter_layers_view", evidence=view,
+                  warnings=["只读：显示当前配置下每个角色读哪几个文件；改根用 "
+                            "charter_repo_root_update／charter_project_root_update"])
+
+
+__all__ = ["PREVIEW_NAMES", "charter_layers_view", "charter_project_root_update",
+           "charter_repo_root_update", "layer_view", "read_layers", "rules_export",
+           "rules_import"]

@@ -229,6 +229,11 @@ def charters(doc: dict) -> dict:
     stop being offered. The directory is this checkout's
     (``<checkout>/rules/charters``) because that is where :mod:`super_agent.charters`
     finds the baseline.
+
+    Kept as the baseline inventory the page has always shown; the **layered** view
+    (which of the four a session actually reads) is #179's and lives in
+    :mod:`super_agent.workbench_config_charter`, where the write operations and
+    the page read one answer.
     """
     from . import charters as charter_mod
 

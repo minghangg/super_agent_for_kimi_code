@@ -43,7 +43,6 @@ and the whole reason for two files is that one of them is private.
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 from . import agent_config
@@ -123,7 +122,7 @@ def contract_file() -> str:
     return str(shipped) if shipped.is_file() else ""
 
 
-def repo_root() -> str:
+def repo_root(raw=None) -> str:
     """Where this deployment's own role charters live; ``""`` if none.
 
     ``charter.repo_root`` is the workbench layer under its new name, and its
@@ -131,21 +130,30 @@ def repo_root() -> str:
     deployment that configured only the old key keeps reading exactly what it
     read before (#191 判据 3: factory and legacy configs see the same files).
 
+    ``raw`` is the value to resolve; omitted means "read this process's config".
+    A caller holding a **document** (the configuration page inspects any
+    deployment) passes that document's value, so the answer describes the root
+    it is showing rather than the one this process happens to load (#179).
+
     Relative values are anchored by ``agent_config.anchor`` -- the one rule that
     decides which directory a declared relative path belongs to (#81) -- never
     by joining to the process cwd, because the workbench root is not the git
     root and not where this command happens to run.
     """
-    raw = str(agent_config.get("charter.repo_root") or "").strip()
+    if raw is None:
+        raw = str(agent_config.get("charter.repo_root") or "").strip()
+        if not raw:
+            return supplement_root()
+    raw = str(raw or "").strip()
     if not raw:
-        return supplement_root()
+        return ""
     path = Path(os.path.expanduser(raw))
     if not path.is_absolute():
         path = agent_config.anchor(raw) / path
     return str(path.resolve())
 
 
-def project_root(cwd: str = "") -> str:
+def project_root(cwd: str = "", raw=None) -> str:
     """Where one project's own role charters live; ``""`` if none.
 
     ``charter.project_root`` wins when set. Otherwise the answer is derived from
@@ -154,8 +162,13 @@ def project_root(cwd: str = "") -> str:
     one project has one PM, so the derivation is deterministic rather than a
     guess. No ``cwd`` and no declaration means no project layer: only the roles
     that work inside a project can read one, and they always know where it is.
+
+    ``raw`` is the declared value; omitted means "read this process's config",
+    the same split :func:`repo_root` documents (#179).
     """
-    raw = str(agent_config.get("charter.project_root") or "").strip()
+    if raw is None:
+        raw = str(agent_config.get("charter.project_root") or "").strip()
+    raw = str(raw or "").strip()
     if raw:
         path = Path(os.path.expanduser(raw))
         if not path.is_absolute():
@@ -212,7 +225,7 @@ def _role_file(root: str, leaf: str) -> str:
     return str(candidate) if candidate.is_file() else ""
 
 
-def charter_layers(name: str, cwd: str = "") -> list[str]:
+def charter_layers(name: str, cwd: str = "", *, repo=None, project=None) -> list[str]:
     """Every rule file this session reads, in order, with fixed positions.
 
     ``[contract, baseline, workbench, project]`` -- a layer with nothing to
@@ -223,6 +236,12 @@ def charter_layers(name: str, cwd: str = "") -> list[str]:
     ``cwd`` is the project directory, needed only for the derived
     ``charter.project_root``. A project-bound session always has one; a
     repo-bound session has none and therefore no project layer.
+
+    ``repo``/``project`` are the declared roots when the caller holds a
+    **document** rather than this process's config (the configuration page
+    inspects another deployment); omitted, they are resolved from the config, so
+    every existing caller keeps its answer. This is also how the page answers
+    「this value, if saved, gives this layer list」 before anything is written.
 
     Raises :class:`CharterMissing` for the same reasons
     :func:`charter_files` always did -- an unmapped name, a missing baseline
@@ -245,10 +264,10 @@ def charter_layers(name: str, cwd: str = "") -> list[str]:
     contract = contract_file()
     layers = [contract,
               str(baseline),
-              _role_file(repo_root(), leaf),
+              _role_file(repo_root(repo), leaf),
               ""]
     if _bound_role(name) in PROJECT_BOUND:
-        layers[3] = _role_file(project_root(cwd), leaf)
+        layers[3] = _role_file(project_root(cwd, project), leaf)
     return layers
 
 
@@ -329,43 +348,9 @@ def broken_charters(names) -> dict[str, list[str]]:
     return out
 
 
-#: A private-workbench prefix. A path starting with this can never resolve in a
-#: public clone, so it is a dead pointer by construction, not by absence.
-PRIVATE_PREFIX = "lwa/"
-
-#: Rule references in code spans, Markdown links, or plain prose. Both forms are
-#: collected: a package-relative ``rules/...`` and a private ``lwa/rules/...``.
-#: Absolute paths are excluded by the left boundary -- those are a private-path
-#: defect for the privacy gate, not a missing-reference claim.
-REF_RE = re.compile(
-    r"(?<![A-Za-z0-9_./-])((?:lwa/)?rules/[A-Za-z0-9_./-]+\.md)"
-    r"(?![A-Za-z0-9_./-])"
-)
-
-
-def unresolved_refs(text: str, root: Path | None = None) -> list[str]:
-    """Every rule reference a charter makes that this package cannot answer.
-
-    Two defects, deliberately one function, because a reader who follows a
-    pointer cannot tell them apart -- both are "the file you were told to read
-    is not here":
-
-    * **``rules/...``** -- a package-relative path whose target is absent.
-      This is ISS-107: the charter shipped, the rule it named did not.
-    * **``lwa/...``** -- a pointer into the private workbench. A fresh clone has
-      no such directory, so the reference can never resolve. This is the shape
-      that hid behind prose in ``worker.md``: it read as an ordinary path and
-      no check looked at it.
-    """
-    root = Path(root) if root is not None else Path(__file__).resolve().parents[1]
-    missing = []
-    for ref in REF_RE.findall(text):
-        if ref.startswith(PRIVATE_PREFIX):
-            if ref not in missing:
-                missing.append(ref)
-        elif not (root / ref).is_file() and ref not in missing:
-            missing.append(ref)
-    return missing
+#: Reference health lives in its own module since #179; re-exported here because
+#: ``charters.unresolved_refs`` is what callers and the doctor line already name.
+from .charter_refs import PRIVATE_PREFIX, REF_RE, unresolved_refs  # noqa: F401
 
 
 def describe(name: str) -> dict:

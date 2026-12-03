@@ -44,6 +44,29 @@ DROPPED_FIELDS = ("github.token_file", "github.token_env")
 #: boundary is about the directory, and every file under it is a credential.
 REFUSED_PREFIXES = ("auth/", "auth\\")
 
+#: The one file the package carries **about** ``auth/``. 边界「auth 密文永不导出」
+#: is not satisfied by omitting the directory silently: a fresh machine would
+#: read a package with no credentials and no instructions. This note is the
+#: structure, never a value, and it is refused on import like everything else
+#: under ``auth/`` — a note that could be overwritten by an arbitrary package is
+#: a place to put a path the operator would then trust.
+AUTH_NOTE_NAME = "auth/README.md"
+
+AUTH_NOTE_TEXT = """# auth/ 不在导出包里
+
+导出只带**结构说明**，不带任何凭据内容（本仓红线：密钥不落盘、不回显、不进导出包）。
+
+新机器上手工补齐：
+
+1. 在工作台根下建 `auth/` 目录（它不入库，克隆里没有）。
+2. 按 `docs/auth.md` 的口径放入**指针**，不放入值：
+   - GitHub：`auth/<角色>/github.env`，内容只写来源（令牌文件路径或环境变量名）。
+   - 其他凭据同理：配置文件里只留来源，值由运行环境提供。
+3. 导入完成后打开配置页的「凭据目录」一节，确认已识别；`auth/` 内容永不回显。
+
+导入**拒绝** `auth/` 下的任何文件（含本说明），凭据不经这条路径进出。
+"""
+
 #: 判据 7's check, reused rather than re-expressed.
 scan_text = plan_mod.scan_text
 
@@ -101,13 +124,22 @@ def export(root, doc: dict | None = None) -> dict:
                           evidence={"rule": rule, "file": rel},
                           errors=[(f"{rel} 命中凭据形状（{rule}）：未产出文件。"
                                    "请先把该值从配置里移除（配置里应只有来源，没有值）")])
-    text = json.dumps({"schema_version": 1, "files": files},
-                      ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    # 判据 1 of #179: the promise is 「角色规则」, and until this line the export
+    # carried two JSON files and no rules at all. The two layers come from the
+    # charters module's own resolution, so the package carries what sessions
+    # actually read rather than a second opinion about where rules live.
+    rules_text, rules_warnings = _rules_section(base, doc or {})
+    warnings.extend(rules_warnings)
+    payload = {"schema_version": 1, "files": files}
+    if rules_text:
+        payload["rules"] = rules_text
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     rule = scan_text(text)
     if rule:
         # A refusal rather than a silent strip: a value that looks like a
         # credential in a config file is a finding about the deployment, and
-        # removing it quietly would hide the reason this criterion exists.
+        # removing it quietly would hide the reason this criterion exists. A
+        # rule file is text an operator wrote, so it is scanned like any other.
         return result("config_export", ok=False, code="credential_shape",
                       evidence={"rule": rule},
                       errors=[(f"导出内容命中凭据形状（{rule}）：未产出文件。"
@@ -115,7 +147,27 @@ def export(root, doc: dict | None = None) -> dict:
     return result("config_export", evidence={
         "files": files, "bytes": len(text.encode("utf-8")),
         "dropped": list(DROPPED_FIELDS), "count": len(files),
+        "rule_files": (sum(len(v) for v in (rules_text or {}).values())),
+        "layers": sorted(rules_text or {}),
     }, warnings=warnings) | {"text": text}
+
+
+def _rules_section(root, doc: dict) -> tuple[dict, list[str]]:
+    """``{layer: {name: text}}`` for the export's ``rules`` section and its warnings.
+
+    ``auth/`` is documented here rather than carried: 边界「auth 密文永不导出」
+    means the package must **say** what to do by hand, because a fresh machine
+    otherwise reads an export that silently lacks the one directory every session
+    needs.
+    """
+    from . import workbench_config_charter as charter_ops
+
+    section, warnings = charter_ops.rules_export(root, doc)
+    section = {layer: files for layer, files in section.items() if files}
+    if not section:
+        warnings.append("没有可导出的规则层：charter.repo_root 与 charter.project_root "
+                        "都未配置或目录为空")
+    return section, warnings
 
 
 def _redact(doc: dict) -> dict:
