@@ -116,6 +116,87 @@ class SpecForTests(unittest.TestCase):
         self.assertEqual(spec.entry_note, "")
 
 
+class SiblingAllowlistTests(unittest.TestCase):
+    """#204 r6: a ``null`` engine.project_allowlist still finds the sibling table.
+
+    QA measured the gap: the flag was omitted, the launcher fell back to
+    ``<checkout>/config/allowlist.json`` (zero projects), and the engine reported
+    ``degraded=false`` while dispatching nothing (``fail_loud.md`` §2.3).
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.wb = self.tmp / "new_workbench"
+        (self.wb / "config").mkdir(parents=True)
+        (self.wb / "data").mkdir()
+        (self.wb / "allowlist.json").write_text('{"projects": {}}', encoding="utf-8")
+
+    def _config(self, value) -> Path:
+        cfg = self.wb / "config" / "agent.json"
+        cfg.write_text(json.dumps({"engine": {"project_allowlist": value}}),
+                       encoding="utf-8")
+        return cfg
+
+    def test_null_declaration_falls_back_to_the_sibling_table(self) -> None:
+        cfg = self._config(None)
+        self.assertEqual(autostart_entry.allowlist_for(cfg, self.wb / "data"),
+                         str(self.wb / "allowlist.json"))
+
+    def test_missing_key_falls_back_too(self) -> None:
+        cfg = self.wb / "config" / "agent.json"
+        cfg.write_text(json.dumps({"engine": {}}), encoding="utf-8")
+        self.assertEqual(autostart_entry.allowlist_for(cfg, self.wb / "data"),
+                         str(self.wb / "allowlist.json"))
+
+    def test_state_root_alone_is_enough(self) -> None:
+        """``monitor`` injects no config path; its state root still names the root."""
+        self.assertEqual(autostart_entry.allowlist_for(None, self.wb / "data"),
+                         str(self.wb / "allowlist.json"))
+
+    def test_declared_value_wins_over_the_sibling(self) -> None:
+        cfg = self._config("/declared/allowlist.json")
+        self.assertEqual(autostart_entry.allowlist_for(cfg, self.wb / "data"),
+                         "/declared/allowlist.json")
+
+    def test_no_sibling_anywhere_still_omits_the_flag(self) -> None:
+        """No path is invented: an empty answer stays empty."""
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        lonely = Path(other.name) / "lonely"
+        lonely.mkdir()
+        self.assertEqual(autostart_entry.allowlist_for(None, None), "")
+        self.assertEqual(autostart_entry.allowlist_for(None, lonely), "")
+
+    def test_a_bare_directory_without_workbench_files_is_refused(self) -> None:
+        """The table alone is not evidence of a deployment."""
+        stray = self.tmp / "stray"
+        stray.mkdir()
+        (stray / "allowlist.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(autostart_entry.sibling_allowlist(stray), "")
+
+    def test_unparsable_config_still_raises(self) -> None:
+        """A corrupt config is not "declares nothing" (fail_loud.md §2.3)."""
+        bad = self.wb / "config" / "broken.json"
+        bad.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(autostart_entry.EntryConfigError):
+            autostart_entry.allowlist_for(bad, self.wb / "data")
+
+    def test_render_carries_the_sibling_path(self) -> None:
+        cfg = self._config(None)
+        tmp = self.tmp / "repo"
+        script = tmp / "super_agent" / "decide_watch.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("print('x')\n", encoding="utf-8")
+        spec = autostart_entry.spec_for(
+            Spec(name="KimiDecideWatch", script=script, workdir=tmp),
+            state=self.wb / "data", config_path=cfg)
+        unit = autostart_unit.render_unit(spec, "/usr/bin/python3")
+        self.assertIn("--allowlist", unit)
+        self.assertIn(str(self.wb / "allowlist.json"), unit)
+
+
 class AllowlistDeclaredTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()

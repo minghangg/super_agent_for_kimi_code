@@ -101,7 +101,8 @@ class Autostart:
                               args=self.args, workdir=self.workdir,
                               execute_note=note)
         return autostart_entry.spec_for(
-            spec, state=self.state_root, config_path=self.config_path)
+            spec, state=self.state_root, config_path=self.config_path,
+            workbench=self.workdir)
 
     def _norm_backend(self, backend: str) -> str:
         name, problem = autostart_backend.resolve(backend)

@@ -107,7 +107,8 @@ def _this_spec() -> autostart.Spec:
     spec = autostart.Spec(name=AUTOSTART_NAME(), script=_module_path(),
                           args=[], workdir=_workspace_root(), execute_note=note)
     return autostart_entry.spec_for(
-        spec, state=cfg.state_root, config_path=cfg.config_path)
+        spec, state=cfg.state_root, config_path=cfg.config_path,
+        workbench=_workspace_root())
 
 
 def _norm_backend(backend: str) -> str:
