@@ -834,11 +834,10 @@ DELIVERY_SINK = None                # 自检用：非 None 时只记录不发送
 # 保持可调，因为 `main()` 与自检都按名寻址，workbench 也一样。
 from . import envelope_unknown
 from .decide_watch_parts import breaker_ledger as _breaker_ledger
-from .decide_watch_parts import gates as _gates
-from .decide_watch_parts import state as _state_part
-from .decide_watch_parts import self_fixture as _fixture
-from .decide_watch_parts import self_rows as _rows
 from .decide_watch_parts import calendar as _calendar
+from .decide_watch_parts import gates as _gates
+from .decide_watch_parts import self_rows as _rows
+from .decide_watch_parts import state as _state_part
 from .decide_watch_parts import titles as _titles
 
 DELIVERY_FAKE_PREFIX = _gates.DELIVERY_FAKE_PREFIX
@@ -2085,10 +2084,10 @@ DELIVERY_SELFTEST_SRC = r'''
 
 
 def _self_fixture(root: Path) -> dict:
-    """造一个干净靶场（实现见 `decide_watch_parts.self_fixture.build`）。"""
+    """造一个干净靶场（实现见 `decide_watch_parts.self_rows.build_fixture`）。"""
     cfg = _cfg()
     pm_key = "pm-" + _project_of_repo("owner/neutral_project")
-    return _fixture.build(
+    return _rows.build_fixture(
         root,
         sessions_source=cfg.fixture_sessions_path,
         bind_source=cfg.fixture_bind_path,

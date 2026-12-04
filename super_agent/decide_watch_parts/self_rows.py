@@ -1,14 +1,19 @@
-"""The self-test's ledger rows and its expectation of how many go out at once.
+"""The self-test's ledger rows, its playground, and its expectation of how many
+go out at once.
 
-Why this is a module (ISS-193 边改边打扫): three of these functions are pure -
-they build a row dict, or count rows in a file, and touch no host state. The
-fourth (:func:`reset_playground`) is the one that must know the host's configure
-surface, so it takes the two facts it needs as parameters instead of reaching
-back for them.
+Why this is a module (ISS-193 边改边打扫): these functions are pure - they build
+a row dict, copy a fixture, or count rows in a file, and touch no host state. The
+two that must know the host's configure surface take those facts as parameters
+instead of reaching back for them.
 
-The counting rule is worth its own file because it has to agree with the scanner
-under test, and disagreement is silent: the self-test would pass while proving
-nothing.
+:func:`build_fixture` used to be its own module. It is one function with one
+caller, so it met none of the three ``§3.2`` thresholds and read as debris
+(QA cid 7396398292 P1-B). It belongs beside the rows the self-test writes: both
+exist only to give the self-test a playground, and neither resolves config.
+
+The counting rule is worth its own attention because it has to agree with the
+scanner under test, and disagreement is silent: the self-test would pass while
+proving nothing.
 """
 from __future__ import annotations
 
@@ -25,6 +30,40 @@ RUN_FILES = ("delivery_watch_state.json", "delivery_watch.log",
 
 #: The playground repo every synthetic row names.
 FIXTURE_REPO = "owner/neutral_project"
+
+#: The synthetic sid prefix. Anything matching it is provably not a live session.
+FAKE_SID = "session_5e55a000-0000-4000-8000-"
+
+#: The self-test's stand-in PM identity.
+FIXTURE_PM_KEY = "pm-neutral_project"
+
+
+def build_fixture(root, *, sessions_source, bind_source, wanted) -> dict:
+    """Copy the two session files into ``root`` and fake every id it keeps.
+
+    Returns the rewritten sessions table. ``sessions_source`` / ``bind_source``
+    are required: a caller that cannot name them gets a refusal, never a
+    production read (the fixture's whole point is that it cannot touch one).
+    """
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    for name, source in (("sessions.json", sessions_source),
+                         ("issue_sessions.json", bind_source)):
+        if source is None:
+            raise RuntimeError(f"未注入自检夹具 {name}，拒绝读生产状态")
+        shutil.copyfile(source, root / name)
+    db = json.loads((root / "sessions.json").read_text(encoding="utf-8"))
+    fake = {}
+    for i, (key, value) in enumerate(sorted(db.items()), start=1):
+        if key not in wanted:
+            continue
+        rec = dict(value) if isinstance(value, dict) else {"id": value}
+        rec["id"] = FAKE_SID + f"{i:012d}"
+        fake[key] = rec
+    fake.setdefault(FIXTURE_PM_KEY, {"id": FAKE_SID + "000000000999"})
+    (root / "sessions.json").write_text(
+        json.dumps(fake, ensure_ascii=False, indent=1), encoding="utf-8")
+    return fake
 
 
 def cid_head_count(ledger, *, title_of, is_real_delivery) -> int:

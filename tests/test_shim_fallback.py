@@ -65,6 +65,12 @@ class ShimFallback(Fixture):
         import error does not) still belongs to whatever shim a deployment
         keeps; the sibling case above holds the second half against this
         checkout.
+
+        Known leftover, recorded here so retiring the shim does not also retire
+        the record of it: ``new_workbench/scripts/start_bus_watch.ps1:39`` still
+        launches ``$root\\tools\\decide_watch.py``, and that directory has not
+        existed since the migration. Repointing the rollback script is the
+        workbench repository's decision, not this case's.
         """
         shim = workbench_support.tool("decide_watch")
         if shim is None:

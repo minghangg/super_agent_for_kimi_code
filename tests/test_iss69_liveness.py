@@ -537,8 +537,9 @@ class ReworkP0RecipientChain(LivenessFixture):
     def test_configured_supervisor_key_plane_is_used(self):
         """工作台配置面 `supervisor_key` 指向的键名必须被采用。
 
-        lwa 薄壳把这个值从 `config/decide_watch_iss25_7.json` 注入进来，
-        本仓不该再另起一套收件人配置。
+        部署方把收件人键名注入 `DecideWatchConfig.supervisor_key`（旧薄壳读的
+        `config/decide_watch_iss25_7.json` 已随 legal/ 归档），本仓不该再另起
+        一套收件人配置。
         """
         (self.state / "sessions.json").write_text(json.dumps({
             "supervisor": None,               # 公开角色名没配

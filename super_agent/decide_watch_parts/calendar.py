@@ -1,14 +1,22 @@
 """Ledger timestamps, in the one shape every reader here compares against.
 
-Why this is a module (ISS-193 边改边打扫): two functions, both pure, and both
-carrying a rule that a caller must not re-derive. The naive-time rule in
-particular is the difference between "silently skips 5% of the ledger" and
-"compares correctly" - a rule that belongs next to its reason, not in the middle
-of the consumer.
+Why this is a module (ISS-193 边改边打扫): ``norm_dt`` carries a rule a caller
+must not re-derive - the naive-time rule is the difference between "silently
+skips 5% of the ledger" and "compares correctly" - so it belongs next to its
+reason rather than in the middle of the consumer.
+
+``date_of`` is **not** re-implemented here (QA cid 7396398292 P1-A): the state
+module already owns that one-line bucket function, and a second copy is two
+places to change one thing. It is re-exported so this module still reads as "the
+timestamp helpers", while the definition stays single.
 """
 from __future__ import annotations
 
 from datetime import datetime
+
+from .state import date_of
+
+__all__ = ["date_of", "norm_dt"]
 
 
 def norm_dt(value) -> datetime | None:
@@ -27,8 +35,3 @@ def norm_dt(value) -> datetime | None:
         return datetime.fromisoformat(value.strip()).replace(tzinfo=None)
     except ValueError:
         return None
-
-
-def date_of(ts: float) -> str:
-    """The ``YYYY-MM-DD`` bucket a stamp belongs to."""
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
