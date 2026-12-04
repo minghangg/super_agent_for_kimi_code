@@ -2,7 +2,7 @@
 
 本页只回答一件事：**新人第一份 `allowlist.json` 最少要写几个字段，写完怎么验。**
 
-全量字段说明见 `config/sample.allowlist.json`（带 `_comment`）；调度语义见 `README.md` 的七步第 4 步。这里不重复。
+全量字段说明见 `config/sample.allowlist.json`（带 `_comment`）；调度语义见 `README.md` 的七步第 4 步。这里不重复。启动本身的步骤见 README 的「三步启动」。
 
 ## 一份能跑的最小表
 
@@ -62,13 +62,19 @@ python -m super_agent.cli doctor
 - `projects=[]` ⇒ 文件是空的，合法但什么都不放行；
 - `[FAIL] config-bad: allowlist …` ⇒ 校验失败，冒号后那句就是上表某个键的报错原文。`doctor` 只报这一行，**不看有没有旧副本**；`once`／`run` 的行为见下文「改了文件不必重启」。
 
-`allowlist=` 后面是**实际读的那份文件**。出厂时它是本仓的 `config/allowlist.json`；想让白名单跟着工作台根走，在 `<根>/config/agent.json` 里写绝对路径：
+`allowlist=` 后面是**实际读的那份文件**。出厂时它是本仓的 `config/allowlist.json`；想让白名单跟着工作台根走，**首选设环境变量**（`init` 会把这三行原样打出来，可迁移、不写死机器路径）：
+
+```bash
+export SAFKC_ALLOWLIST=<根>/allowlist.json
+```
+
+也可以在 `<根>/config/agent.json` 里写绝对路径：
 
 ```json
 {"github": {"allowlist_file": "D:/my_workbench/allowlist.json"}}
 ```
 
-相对路径在这里不安全：按进程当前目录解释，实测写成 `"allowlist.json"` 会让 `doctor` 报 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`。`init` 已经在 `<根>/` 下建了一份空的 `allowlist.json`，但**填了它还不生效**：`init` 写的 `config/agent.json` 只有 `{"schema_version":1,"paths":{"state_dir":"data"}}`，没有 `github.allowlist_file`，引擎照旧读本仓那份。实测：填好 `<根>/allowlist.json` 后 `doctor` 仍打 `allowlist ok projects=[]`，`allowlist=` 指向本仓那份——文件填了，指针没接上。要把指针接上，就在 `<根>/config/agent.json` 里加上面那段绝对路径。
+相对路径在这里不安全：按进程当前目录解释，实测写成 `"allowlist.json"` 会让 `doctor` 报 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`。`init` 已经在 `<根>/` 下建了一份空的 `allowlist.json`，**不设变量也不写这个键，它就不生效**：`init` 写的 `config/agent.json` 只有 `{"schema_version":1,"paths":{"state_dir":"data"}}`，引擎照旧读本仓那份。实测：填好 `<根>/allowlist.json` 后 `doctor` 仍打 `allowlist ok projects=[]`，`allowlist=` 指向本仓那份——文件填了，指针没接上。
 
 改了文件不必重启：引擎**每轮开始前**调一次 `poll()` 做热重载（触发条件是 mtime＋大小＋内容哈希，不是只看 mtime），新内容先完整校验再替换。校验不过时分两种情况，**区别只在「之前有没有成功加载过一次」**：
 

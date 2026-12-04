@@ -22,6 +22,8 @@ import os
 import sys
 from pathlib import Path
 
+from . import workbench_onboarding
+
 
 def render_inspect(out: dict, *, as_json: bool = False) -> int:
     """Print one ``inspect`` result and return its exit code."""
@@ -63,7 +65,11 @@ def render_init(out: dict, *, as_json: bool = False) -> int:
     print(f"initialized {ev['root']}  created={len(ev['created'])} entries")
     for name in ev["created"]:
         print(f"  + {name}")
-    print(f"next: 设 $SAFKC_WORKBENCH={ev['root']}，再跑 doctor 核对")
+    lines = workbench_onboarding.shell_lines(ev["root"])
+    print("next: 在同一个 shell 里设这三个变量，再跑 doctor 核对"
+          "（只设根不够：另两个不设时 doctor 描述的是本仓，不是你刚建的根）")
+    for line in lines:
+        print(f"  {line}")
     return 0
 
 
@@ -139,6 +145,17 @@ def workbench_line() -> list[str]:
     for name in workbench_service.REQUIRED_DIRS:
         if not (root / name).is_dir():
             lines.append(f"WARN workbench 缺目录 {name}/：内容缺＝没装好")
+    # A resolved root is not yet "the shell uses this root": ``paths`` above is
+    # read from the private file and the allowlist, and both have their own
+    # variables. Printing the answer here is what turns a root the reader just
+    # built into a root ``doctor`` describes (#205).
+    owed = workbench_onboarding.missing(root, doc)
+    if owed:
+        lines.append("WARN workbench 根已解析，但 shell 还没指向它（缺 "
+                     + "、".join(owed) + "）：下面的 paths 行描述的是本仓，"
+                     "不是这个根。这三个都设上再跑一次")
+        for line in workbench_onboarding.shell_lines(root):
+            lines.append(f"  {line}")
     return lines
 
 

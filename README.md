@@ -81,7 +81,57 @@ python -m pip install -e .
 
 不装会直接停在 `ModuleNotFoundError: No module named 'aiohttp'` —— 它在导入期就要在，不是可选的加速库。
 
-### 从 0 到盯住你的第一个 issue
+### 三步启动
+
+前提只有一步：`python -m pip install -e .`（见上一节）。
+
+**1. 建工作台根，复制启动模板。**
+
+```bash
+python -m super_agent.cli init --root D:/my_workbench
+cp scripts/linux/start_launcher.sh D:/my_workbench/scripts/     # Windows: Copy-Item scripts\windows\start_launcher.ps1 D:\my_workbench\scripts\
+```
+
+`init` 会自己把要设的三个变量打出来，**照抄那三行**，不要只设第一个：
+
+```text
+next: 在同一个 shell 里设这三个变量，再跑 doctor 核对（只设根不够：另两个不设时 doctor 描述的是本仓，不是你刚建的根）
+  export SAFKC_WORKBENCH=D:\my_workbench
+  export SAFKC_AGENT_CONFIG=D:\my_workbench\config\agent.json
+  export SAFKC_ALLOWLIST=D:\my_workbench\allowlist.json
+```
+
+**2. 设这三个变量。** 三个缺一不可：根只回答「这个部署在哪」，另两个决定读哪份私有配置和哪份白名单。少一个，`doctor` 描述的就是本仓而不是你的根（它会打 `WARN workbench 根已解析，但 shell 还没指向它`，把那三行再打一遍）。
+
+**3. 跑。**
+
+```bash
+SAFKC_WORKBENCH=D:/my_workbench bash scripts/linux/start_launcher.sh          # Windows: $env:SAFKC_WORKBENCH='D:\my_workbench'; .\scripts\start_launcher.ps1
+```
+
+没设根时它会直接说「先建根」并 rc=2，不会崩栈。默认 `mode=observe`、`source=none`：只算不写、不读远端，先把环境跑通。
+
+`init` 建的是**两个**配置文件，别混：`config/agent.json` 是私有配置（加载器自动读，键按固定映射表投影），`engine.json` 是引擎配置（模板作为 `--config` 传进去）。**页面端口这类引擎级设置只能写 `engine.json`**，写进 `agent.json` 等于没写：页面腿会静默不起、没有报错、`workbench_ui.url` 也不出现（实测）。
+
+**验证起来了（三判据）**，另开一个终端：
+
+```bash
+python -c "import json,sys; h=json.load(open(sys.argv[1])); print(h.get('pid'), h.get('code_commit'), h.get('degraded'))" D:/my_workbench/data/health.json
+```
+
+`pid` 每次启动都变；`code_commit` 与 `git rev-parse --short HEAD` 一致；`degraded=false`。三项都对＝真起来了。要看页面地址读 `<根>/data/workbench_ui.url`。
+
+**那个文件不存在＝页面没起**，而最常见的原因是端口被占（默认 `58733`）。先查：`netstat -ano | grep 58733`。要换端口就写进 `<根>/engine.json`（不是 `agent.json`）：
+
+```json
+{"workbench_ui": {"port": 58999}}
+```
+
+⚠️ 已知缺陷（属 #204，不在本单修）：端口被占时页面腿**静默缺席**——没有报错、`degraded` 仍为 `false`、`events.jsonl` 里也没有对应记录，只有「`workbench_ui.url` 不存在」这一条能看出问题。核对时请以那个文件为准，不要只看 `degraded=false`。
+
+想让它真读 GitHub，把 `SAFKC_SOURCE=live` 和 token 交给它；想让它真做事，再填白名单、换 `SAFKC_MODE=assist`。下面的七步是每一步的细看版，踩过的坑都在里面。
+
+### 七步细读：每步该看到什么
 
 七步。每步都写了「你应该看到什么」，不符时看括号里指的那一节。第 3 步是新的：2026-11 之后引擎要一个显式的工作台根，不再靠猜。
 
@@ -114,10 +164,15 @@ python -m super_agent.cli doctor
 python -m super_agent.cli init --root D:/my_workbench
 export SAFKC_WORKBENCH=D:/my_workbench              # Windows: set SAFKC_WORKBENCH=D:/my_workbench
 export SAFKC_AGENT_CONFIG=D:/my_workbench/config/agent.json
+export SAFKC_ALLOWLIST=D:/my_workbench/allowlist.json
 python -m super_agent.cli inspect
 ```
 
-`init` 打印 `initialized D:\my_workbench  created=11 entries`，并逐行列出 `config/`、`data/`、`state/`、`handoff/`、`archive/issues/`、`backups/`、`trash/`、`auth/` 与 `config/agent.json`、`engine.json`、`allowlist.json`。对已有的根再跑会被拒：`init: …已存在：init 不覆盖已有配置（确要重建请加 --force）`，rc=1。
+`init` 打印 `initialized D:\my_workbench  created=11 entries`，逐行列出 `config/`、`data/`、`state/`、`handoff/`、`archive/issues/`、`backups/`、`trash/`、`auth/` 与 `config/agent.json`、`engine.json`、`allowlist.json`，然后把上面那三行 `export` 原样打出来。对已有的根再跑会被拒：`init: …已存在：init 不覆盖已有配置（确要重建请加 --force）`，rc=1。
+
+`SAFKC_ALLOWLIST` 那一行是 #205 补的：`init` 在根下建了空的 `allowlist.json`，但 `agent.json` 里没有 `github.allowlist_file`，不设这个变量引擎仍读本仓那份（填了根下的白名单也不生效）。三种接法任选：设 `SAFKC_ALLOWLIST`（可迁移）、在 `<根>/config/agent.json` 里写 `"github": {"allowlist_file": "<绝对路径>"}`（会把机器路径写进配置）、或 `--allowlist`（只对这一次有效）。
+
+**`agent.json` 不是 `--config`。** `init` 生成两个文件：`config/agent.json`（私有配置，加载器 `agent_config` 自动读，键按固定映射表投影）与 `engine.json`（引擎配置，作为 `--config` 传入）。页面端口、`workbench_ui` 这类引擎级段只认后者——写进 `agent.json` 时页面腿会静默不起、无报错、`workbench_ui.url` 也不出现（实测）。模板里的 `SAFKC_ENGINE` 默认就指向 `<根>/engine.json`。
 
 回收站地址可配（`paths.trash_root`，全局共用、不分项目）：不配置就是 `<root>/trash`，改了地址**不迁移已有内容**，旧目录原地不动。`inspect` 的 `evidence.trash` 报实际路径与来源（`config`／`default`），`doctor` 的 `workbench` 行打 `trash=… trash_source=…`。
 
@@ -150,7 +205,7 @@ python -m super_agent.cli doctor
 
 上面那份是九字段的全量写法。新人不该第一次就抄九字段：加载器只强制 `schema_version`、`projects`、每个项目的 `repo` 与 `cwd`，其余都有默认值。最小可跑的一份在 [docs/quickstart.md](docs/quickstart.md)。
 
-读的是哪一份也要看清：`doctor` 的 `paths` 行会打 `allowlist=<路径>`。出厂时它指向本仓的 `config/allowlist.json`；想让白名单跟着工作台根走（而不是留在源码树里），就在 `<根>/config/agent.json` 里加 `"github": {"allowlist_file": "<绝对路径>"}`——相对路径按进程当前目录解释，会把指向悄悄落到别处（实测：写 `"allowlist.json"` 得到 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`）。`init` 已经在本仓外建好一份空的 `<根>/allowlist.json`，但**填了它还不生效**：`init` 写的 `config/agent.json` 里没有 `github.allowlist_file`，引擎仍读本仓那份（实测填完 `doctor` 还是 `projects=[]`）。要让它生效，就在 `<根>/config/agent.json` 里按上面那句指过去。
+读的是哪一份也要看清：`doctor` 的 `paths` 行会打 `allowlist=<路径>`。出厂时它指向本仓的 `config/allowlist.json`；想让白名单跟着工作台根走（而不是留在源码树里），最省事的是设 `SAFKC_ALLOWLIST=<根>/allowlist.json`（`init` 已经把它打印出来了）。也可以在 `<根>/config/agent.json` 里加 `"github": {"allowlist_file": "<绝对路径>"}`——相对路径按进程当前目录解释，会把指向悄悄落到别处（实测：写 `"allowlist.json"` 得到 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`）。`init` 已经在根外建好一份空的 `<根>/allowlist.json`，**不设变量也不填键，它就不生效**：`init` 写的 `config/agent.json` 只有 `{"schema_version":1,"paths":{"state_dir":"data"}}`。
 
 **5. 给它一个真数据源。** 默认 `source=none`，什么都不读。读 GitHub 需要 token 和一份最小引擎配置：
 

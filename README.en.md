@@ -73,7 +73,57 @@ python -m pip install -e .
 
 Skip it and you stop at `ModuleNotFoundError: No module named 'aiohttp'` — it is needed at import time, not an optional accelerator.
 
-### From zero to watching your first issue
+### Three-step start
+
+One prerequisite: `python -m pip install -e .` (previous section).
+
+**1. Build the workbench root, copy the start template.**
+
+```bash
+python -m super_agent.cli init --root D:/my_workbench
+cp scripts/linux/start_launcher.sh D:/my_workbench/scripts/     # Windows: Copy-Item scripts\windows\start_launcher.ps1 D:\my_workbench\scripts\
+```
+
+`init` prints the three variables you need. **Copy all three**, not just the first:
+
+```text
+next: 在同一个 shell 里设这三个变量，再跑 doctor 核对（只设根不够：另两个不设时 doctor 描述的是本仓，不是你刚建的根）
+  export SAFKC_WORKBENCH=D:\my_workbench
+  export SAFKC_AGENT_CONFIG=D:\my_workbench\config\agent.json
+  export SAFKC_ALLOWLIST=D:\my_workbench\allowlist.json
+```
+
+**2. Set those three.** A root alone is not enough: the root answers "which deployment", the other two decide which private config and which allowlist are read. Leave one out and `doctor` describes this checkout instead of your root — it prints `WARN workbench 根已解析，但 shell 还没指向它` with the three lines again.
+
+**3. Run.**
+
+```bash
+SAFKC_WORKBENCH=D:/my_workbench bash scripts/linux/start_launcher.sh          # Windows: $env:SAFKC_WORKBENCH='D:\my_workbench'; .\scripts\start_launcher.ps1
+```
+
+With no root it says "build one first" and exits 2 — no traceback. Defaults are `mode=observe`, `source=none`: compute only, read nothing remote, so the first run proves the environment.
+
+`init` builds **two** config files and they are not interchangeable: `config/agent.json` is the private config (read automatically by the loader, keys projected through a fixed map) and `engine.json` is the engine config (passed to `--config`). **Engine-level settings such as the page port belong in `engine.json` only** — written into `agent.json` they are silently dropped: the page leg never comes up, nothing is reported, and `workbench_ui.url` never appears (measured).
+
+**Check it came up (three criteria)**, in a second terminal:
+
+```bash
+python -c "import json,sys; h=json.load(open(sys.argv[1])); print(h.get('pid'), h.get('code_commit'), h.get('degraded'))" D:/my_workbench/data/health.json
+```
+
+`pid` changes on every start; `code_commit` matches `git rev-parse --short HEAD`; `degraded=false`. All three, or it is not up. The page address is in `<root>/data/workbench_ui.url`.
+
+**No such file means the page did not come up**, and the usual cause is a taken port (default `58733`). Check with `netstat -ano | grep 58733`. To move it, write the setting into `<root>/engine.json` (not `agent.json`):
+
+```json
+{"workbench_ui": {"port": 58999}}
+```
+
+⚠️ Known defect (#204, not fixed here): when the port is taken the page leg is **silently absent** — no error, `degraded` stays `false`, and nothing lands in `events.jsonl`; only "the url file is missing" reveals it. Judge by that file, not by `degraded=false` alone.
+
+To read GitHub for real, set `SAFKC_SOURCE=live` and give it a token; to let it act, fill the allowlist and switch `SAFKC_MODE=assist`. The seven steps below are the detailed view of each one, with the traps they cost.
+
+### Seven steps in detail: what each should show
 
 Seven steps. Each says what you should see and where to look when you don't. Step 3 is new: since 2026-11 the engine wants an explicit workbench root instead of guessing one.
 
@@ -106,10 +156,13 @@ With none of the three, it **fails** (rc=2, `inspect: 工作台根未解析…`)
 python -m super_agent.cli init --root D:/my_workbench
 export SAFKC_WORKBENCH=D:/my_workbench              # Windows: set SAFKC_WORKBENCH=D:/my_workbench
 export SAFKC_AGENT_CONFIG=D:/my_workbench/config/agent.json
+export SAFKC_ALLOWLIST=D:/my_workbench/allowlist.json
 python -m super_agent.cli inspect
 ```
 
-`init` prints `initialized D:\my_workbench  created=11 entries` and lists `config/`, `data/`, `state/`, `handoff/`, `archive/issues/`, `backups/`, `trash/`, `auth/` plus `config/agent.json`, `engine.json`, `allowlist.json`. Running it again on the same root is refused: `init: … 已存在：init 不覆盖已有配置（确要重建请加 --force）`, rc=1.
+`init` prints `initialized D:\my_workbench  created=11 entries`, lists `config/`, `data/`, `state/`, `handoff/`, `archive/issues/`, `backups/`, `trash/`, `auth/` plus `config/agent.json`, `engine.json`, `allowlist.json`, and then prints those three `export` lines. Running it again on the same root is refused: `init: … 已存在：init 不覆盖已有配置（确要重建请加 --force）`, rc=1.
+
+The `SAFKC_ALLOWLIST` line is part of #205: `init` writes an empty `allowlist.json` under the root, but `agent.json` carries no `github.allowlist_file`, so without the variable the engine still reads this checkout's copy — filling in the root's own allowlist has no effect. Three ways to connect it: set `SAFKC_ALLOWLIST` (portable), write `"github": {"allowlist_file": "<absolute>"}` in `<root>/config/agent.json` (bakes a machine path into the config), or pass `--allowlist` (this run only).
 
 `inspect` starts with `workbench  root=D:\my_workbench source=env`, then one `config` line (exists, revision, schema), one `dirs` line (`present=8/8`) and one `token` line giving the **source** only, never the value. **`source=env` is the check for this step**:
 
@@ -140,7 +193,7 @@ The `config` row should read `allowlist ok projects=['my-project']`. A malformed
 
 That is the nine-field shape. A newcomer should not copy nine fields on the first try: the loader only requires `schema_version`, `projects`, and each project's `repo` and `cwd`; everything else has a default. The minimal runnable table is in [docs/quickstart.md](docs/quickstart.md).
 
-Watch which file is actually read: `doctor`'s `paths` row prints `allowlist=<path>`. Shipped, it points at this checkout's `config/allowlist.json`; to make the allowlist follow the workbench root instead of staying in the source tree, add `"github": {"allowlist_file": "<absolute path>"}` to `<root>/config/agent.json` — a relative value resolves against the process's working directory, so the pointer lands somewhere else silently (measured: `"allowlist.json"` gives `config-bad: cannot read allowlist allowlist.json; nothing is allowed`). `init` already created an empty `<root>/allowlist.json`, but **filling it in is not enough**: the `config/agent.json` that `init` writes has no `github.allowlist_file`, so the engine still reads this checkout's copy (measured: after filling it in, `doctor` still says `projects=[]`). Point at it from `<root>/config/agent.json` as above to make it take effect.
+Watch which file is actually read: `doctor`'s `paths` row prints `allowlist=<path>`. Shipped, it points at this checkout's `config/allowlist.json`; to make the allowlist follow the workbench root instead of staying in the source tree, the simplest way is `SAFKC_ALLOWLIST=<root>/allowlist.json` (`init` already printed it). You can also add `"github": {"allowlist_file": "<absolute path>"}` to `<root>/config/agent.json` — a relative value resolves against the process's working directory, so the pointer lands somewhere else silently (measured: `"allowlist.json"` gives `config-bad: cannot read allowlist allowlist.json; nothing is allowed`). `init` has already created an empty `<root>/allowlist.json`, but **it does not take effect until the variable is set or the key is written**: the `config/agent.json` that `init` writes is only `{"schema_version":1,"paths":{"state_dir":"data"}}`.
 
 **5. Give it a real source.** The default is `source=none`, which reads nothing. Reading GitHub needs a token and a minimal engine config:
 
