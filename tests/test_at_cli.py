@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -38,6 +40,34 @@ class ProcessLifecycle(unittest.TestCase):
         self.assertIn("--session", second)
         self.assertIn("--no-activate", second)
         self.assertNotIn("--activate-only", second)
+
+    def test_start_prints_the_key_it_bound_and_exits_zero(self):
+        """#202: the ready line printed an undefined name after binding."""
+        args = SimpleNamespace(role="supervisor", project="demo", issue=202,
+                               cwd="cwd", new=False, dry_run=False, task="",
+                               provider="", model="", effort="",
+                               config=None, state_dir="")
+        ctx = SimpleNamespace(roles=object(), projects={}, allowlist=None, call={})
+        out = io.StringIO()
+        with mock.patch.object(at_cli, "_config", return_value={}), \
+                mock.patch.object(at_cli.issue_cli, "_Ctx", return_value=ctx), \
+                mock.patch.object(at_cli.issue_cli, "_role", return_value="supervisor"), \
+                mock.patch.object(at_cli.issue_cli, "_check"), \
+                mock.patch.object(at_cli.issue_cli, "_repo", return_value="o/r"), \
+                mock.patch.object(at_cli.issue_cli, "_call",
+                                  return_value={"labels": [{"name": "flow:at"}]}), \
+                mock.patch.object(at_cli.session_ledger, "load_sessions", return_value={}), \
+                mock.patch.object(at_cli.session_ledger, "root", return_value="root"), \
+                mock.patch.object(at_cli.session_ledger, "register_session_key"), \
+                mock.patch.object(at_cli.session_ledger, "bind_session"), \
+                mock.patch.object(at_cli.session_ledger, "emit") as emit, \
+                mock.patch.object(at_cli, "_dispatch",
+                                  return_value={"session_id": "session_x"}), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(at_cli.cmd_start(args), 0)
+        key = emit.call_args.kwargs["key"]
+        self.assertTrue(key.startswith("at-demo-"))
+        self.assertIn(f"AT ready: {key} -> {key} (session_x)", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -129,7 +129,7 @@ def cmd_start(args) -> int:
                                 name=name, extra={"awaiting": True}, cfg=cfg)
     session_ledger.emit("session.bound", cfg=cfg, issue=args.issue,
                         role="at", sid=sid, key=name)
-    print(f"AT ready: {key} -> {name} ({sid})")
+    print(f"AT ready: {name} -> {name} ({sid})")
     print("问卷服务：python -m super_agent.at serve start --allow-send")
     return 0
 
