@@ -57,9 +57,10 @@ class ShimFallback(Fixture):
         ``workbench_support.tool`` is the one place that knows the current
         locations, and it only ever answers with a file that exists. So this
         case states its own premise: when the workbench checkout has no shim
-        left (``#193`` retired ``legal/tools/decide_watch.py`` together with its
-        legacy copy), there is no code under test here and the case reports that
-        as a skip -- never as a pass.
+        left, there is no code under test here and the case reports that as a
+        skip -- never as a pass. ``#193`` retired ``legal/tools/decide_watch.py``;
+        its legacy copy ``legal/tools/decide_watch_legacy.py`` is still in the
+        archive and outside that ticket's scope.
 
         The rule it encodes (a missing ``super_agent`` falls back, an inner
         import error does not) still belongs to whatever shim a deployment
