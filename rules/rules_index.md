@@ -73,7 +73,7 @@ PY
 | `rules/shared/rules/issue_template_at.md` | rules | AT 草稿正文与需求包字段模板 | §1 草稿正文；§2 需求包字段；§5 反例 → `requirements validate` |
 | `rules/shared/rules/newtrack_common.md` | rules | safkc 通用纪律（全角色） | §1 真源与临时件；§2 命令时限（>15 秒后台）；§3 先建单再工作；§4 版本与交付；§5 上下文与换血 |
 | `rules/shared/skills/delivery_check.md` | skills | worker 交付前自检 skill | 七条检查 → `tools/delivery_check.py`；页面模块只告警 → `is_page_module()` |
-| `rules/shared/skills/engine_incremental_architecture.md` | skills | `engine.py` 增量维护指引 | §四 四类必须去新模块；§7.1 全量归属；§十一 超线文件净降 → `tools/module_size.py` |
+| `rules/shared/skills/engine_incremental_architecture.md` | skills | `engine.py` 增量维护指引 | §四 四类必须去新模块；§7.1 全量归属（wk 交付前必跑／QA 上手即起／PM 禁跑）；§十一 超线文件净降 → `tools/module_size.py` |
 | `rules/rules_layers.md` | 说明 | 规则三层：全局／工作仓／项目各写什么、角色读几层、指针写法、搬家记录 | §1 判据 A／B → 两层模板；§2 角色表 → `charters.charter_layers`；§5 搬家记录 |
 | `rules/templates/workbench_layer.md` | 模板 | 工作仓层模板（命令、体量判据、基准、自检、cwd）＋跨项目来历表 | §9 来历→工作仓层；语言绑定判据的落点 |
 | `rules/templates/project_layer.md` | 模板 | 项目层模板（单项目命令、边界、专属来历、实测数字） | §3 来历→项目层；§4 实测基准 |
@@ -94,7 +94,7 @@ PY
 | `pm.md` §3 派单唯一入口 | 一律走 `pm_dispatch`，禁止直调 `dispatch_cli` 派工 | `tools/pm_dispatch.py` | 链上状态 `created→checked→bound→dispatched` |
 | `pm.md` §3.1 短令只写坐标 | 短令 ≤3 行、无「验收/边界/反例」小节标题 | `session_contract.md` §3.1 判据 | `grep -c "验收\|边界\|反例"` 命中即违规 |
 | `qa.md` §5.1 退回必附 fix packet | 精确 `file:line` ＋ 可复制命令 ＋ 期望/实际 | `markers.py` 读 `fix_needed` | 缺三项 ⇒ SR 打回该结论 |
-| `qa.md` §3 全量归属与时机 | QA 起手后台起全量；同机只许一套 | `super_agent/full_suite_guard.py` | 撞锁拒绝启动；`pm-*` 一律拒绝 |
+| `worker.md` §3 ＋ `qa.md` §3 全量归属与时机 | worker 交付前必跑全量（欠账小单豁免）；QA 起手后台起全量；PM 禁跑；同机只许一套 | `super_agent/full_suite_guard.py`（`ALLOWED_PREFIXES` 含 `wk-`／`qa-`，`DENIED_PREFIXES` 只含 `pm-`） | 撞锁拒绝启动；`pm-*` 一律拒绝 |
 | `supervisor.md` §3 批准绑 hash | 批准必须绑 cid＋revision＋hash | `requirements approve` | `requirements.json` 无 `source_unverified` |
 | `supervisor.md` §2.1 评论不等于送达 | 评论不产生帧，须另跑 dispatch | `ctx_gate` 的 `busy=`；`events.jsonl` 的 `task` 事件 | 两者之一为证 |
 | `analyst.md` §4 需求包硬性内容 | `open_questions=[]` 才 READY；验收与反例不得为空 | `requirements validate/publish` | 非空校验 |

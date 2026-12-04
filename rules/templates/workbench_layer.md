@@ -80,7 +80,7 @@ grep -rn "time\.sleep([0-9]" tests/    # 命中数应接近 0，命中处须说�
 
 ## 5. 全量归属与并发
 
-- 全量 `pytest tests/` 只有 SR 与 QA 可以跑；worker 的 L3 与 PM 的禁跑见 `rules/charters/worker.md` §3 与 `rules/rules_layers.md`。
+- 全量 `pytest tests/` 的归属：worker 交付前必跑（欠账小单豁免）、QA 上手即后台起、SR 发版前与需要整体回归时跑、PM 禁跑。细则见 `rules/charters/worker.md` §3、`rules/charters/qa.md` §3 与 `rules/shared/skills/engine_incremental_architecture.md` §7.1。
 - **同机同时只允许一套全量**：多套并发争用临时目录与运行态，实测 5 个 pytest 并发时谁都跑不完。闸门 `super_agent/full_suite_guard.py` 装在 `tests/conftest.py`。
 
 ## 6. 交付前自检命令
