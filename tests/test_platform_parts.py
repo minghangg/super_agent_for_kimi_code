@@ -94,7 +94,17 @@ class RefusedHandleIsNotADeadPid(unittest.TestCase):
 
 
 class TasklistKeepsTheThirdAnswer(unittest.TestCase):
-    """QA P1 on #201: the fallback must not turn "could not ask" into "gone"."""
+    """QA P1 on #201: the fallback must not turn "could not ask" into "gone".
+
+    #203 r3: ``test_the_chain_propagates_unknown_from_both_probes`` used to mock
+    only the two Windows probes, so on Linux the assertion read ``False`` and the
+    ubuntu run failed 1 of 59. The *test* was Windows-shaped, not the
+    implementation: ``process_state``'s contract is "``None`` means no probe
+    could tell", and each platform reaches that answer through its own probe. So
+    both branches are asserted here, each one with the probe it actually uses.
+    Neither is skipped -- a skip would satisfy "zero skips" while proving
+    nothing, which is the form #201 §6 forbids.
+    """
 
     def test_a_failed_spawn_is_unknown(self):
         with mock.patch.object(procs.subprocess, "run",
@@ -107,10 +117,36 @@ class TasklistKeepsTheThirdAnswer(unittest.TestCase):
             self.assertIs(procs.tasklist_alive(4321), False)
 
     def test_the_chain_propagates_unknown_from_both_probes(self):
-        with mock.patch.object(procs, "openprocess_alive",
-                               return_value=None), \
+        """Windows: ``openprocess`` cannot tell, ``tasklist`` cannot either."""
+        with mock.patch.object(procs, "is_windows", return_value=True), \
+                mock.patch.object(procs, "openprocess_alive",
+                                  return_value=None), \
                 mock.patch.object(procs, "tasklist_alive", return_value=None):
             self.assertIsNone(procs.process_state(4321))
+
+    def test_the_posix_probe_keeps_the_third_answer(self):
+        """POSIX: ``os.kill`` failing to answer is "unknown", not "gone".
+
+        ``kill_alive`` already maps a bare ``OSError`` to ``None``; this pins the
+        whole path, so a future change that rewrote ``process_state``'s POSIX
+        branch as ``process_state = kill_alive(...) is True`` would turn "could
+        not ask" into "dead" and be caught. ``Error`` rather than
+        ``ProcessLookupError``/``PermissionError`` on purpose: those two already
+        have their own meanings (gone / alive) and are covered in
+        ``tests/test_iss203_posix_locks.py``.
+        """
+        with mock.patch.object(procs, "is_windows", return_value=False), \
+                mock.patch.object(procs.os, "kill",
+                                  side_effect=OSError("probe broke")):
+            self.assertIsNone(procs.process_state(4321))
+            self.assertIsNone(procs.kill_alive(4321))
+
+    def test_the_posix_probe_still_says_gone_for_a_missing_pid(self):
+        """The other side of the same branch, so the pair cannot drift."""
+        with mock.patch.object(procs, "is_windows", return_value=False), \
+                mock.patch.object(procs.os, "kill",
+                                  side_effect=ProcessLookupError):
+            self.assertIs(procs.process_state(4321), False)
 
 
 class Cmdline(unittest.TestCase):
