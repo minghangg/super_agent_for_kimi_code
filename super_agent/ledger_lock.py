@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 from pathlib import Path
 
 from .platform_parts import filelock
@@ -40,7 +39,6 @@ LOCK_NAME = "ledger.lock"
 #: append; anything past a few seconds means another writer is stuck, and
 #: failing loudly beats appending into an unsplit file.
 LOCK_TIMEOUT_S = 15.0
-LOCK_POLL_S = 0.01
 
 
 class LedgerLockError(RuntimeError):
@@ -69,17 +67,12 @@ class LedgerLock:
             raise LedgerLockError(
                 f"台账写锁文件打不开：{self.path}（{type(exc).__name__}: {exc}）；"
                 f"本次未写入") from None
-        deadline = time.monotonic() + self.timeout
-        while True:
-            try:
-                filelock.acquire(fh)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    fh.close()
-                    raise LedgerLockError(
-                        f"台账写锁被占用超过 {self.timeout}s：{self.path}") from None
-                time.sleep(LOCK_POLL_S)
+        try:
+            filelock.acquire_until(fh, self.timeout)
+        except OSError:
+            fh.close()
+            raise LedgerLockError(
+                f"台账写锁被占用超过 {self.timeout}s：{self.path}") from None
         self._fh = fh
         return self
 

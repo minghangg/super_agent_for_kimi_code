@@ -33,7 +33,6 @@ import json
 import os
 import re
 import sys
-import time
 from pathlib import Path
 
 from . import ledger_split, log_rotate, session_events
@@ -253,17 +252,12 @@ class _FileLock:
         if os.path.getsize(self.path) == 0:
             fh.write(b"0")
             fh.flush()
-        deadline = time.time() + self.timeout
-        while True:
-            try:
-                filelock.acquire(fh)
-                break
-            except OSError:
-                if time.time() >= deadline:
-                    fh.close()
-                    raise SessionLedgerError(
-                        f"events lock busy > {self.timeout}s: {self.path}") from None
-                time.sleep(0.01)
+        try:
+            filelock.acquire_until(fh, self.timeout)
+        except OSError:
+            fh.close()
+            raise SessionLedgerError(
+                f"events lock busy > {self.timeout}s: {self.path}") from None
         self._fh = fh
         return self
 

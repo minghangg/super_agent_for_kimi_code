@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from .detect import is_windows, platform_name
 from .filelock import acquire as lock_acquire
+from .filelock import acquire_until as lock_acquire_until
 from .filelock import release as lock_release
 from .memory import total_ram_bytes
 from .procs import (
@@ -50,6 +51,7 @@ __all__ = [
     "is_windows",
     "kill_alive",
     "lock_acquire",
+    "lock_acquire_until",
     "lock_release",
     "platform_name",
     "proc_cmdline",

@@ -149,31 +149,19 @@ def _pid(root: Path) -> int:
         return 0
 
 
-def _windows_alive(pid: int) -> bool:
-    """NT liveness probe. Forwarder to the platform layer (#201 batch 1).
-
-    Kept as a module-level name because ``tests/test_at_cli.py:13`` patches
-    ``at_cli._windows_alive`` directly. The ctypes body it used to carry is the
-    same one ``dev_quota`` and ``pidlock`` had; it now lives once in
-    ``platform_parts.procs.openprocess_alive``.
-    """
-    return platform_parts.procs.openprocess_alive(pid) is True
-
-
 def _alive(pid: int) -> bool:
-    """Is ``pid`` alive?
+    """Is ``pid`` alive? One answer for both platforms (#203).
 
-    The ``nt`` branch is spelled here rather than folded into
-    ``platform_parts.process_alive`` on purpose: ``tests/test_at_cli.py:12``
-    patches ``at_cli.os.name`` and asserts the Windows path never calls
-    ``os.kill``, and a patched module attribute is invisible to the platform
-    layer. Batch 2 of #201 moves the dispatch when it moves the POSIX branch.
+    This used to spell its own nt-only branch so a test could patch
+    ``at_cli.os.name``; that made it the last module keeping a private copy of
+    the platform decision. The dispatch now lives in
+    ``platform_parts.process_state``, which takes ``OpenProcess`` first on
+    Windows and ``os.kill(pid, 0)`` elsewhere -- so the Windows path still never
+    calls ``os.kill``, which is what that test cared about.
     """
     if not pid:
         return False
-    if os.name == "nt":
-        return _windows_alive(pid)
-    return platform_parts.procs.kill_alive(pid) is True
+    return platform_parts.process_alive(pid)
 
 
 def cmd_serve(args) -> int:

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
 from . import session_map_io
@@ -72,17 +71,12 @@ class FileLock:
         if os.path.getsize(self.path) == 0:
             fh.write(b"0")
             fh.flush()
-        deadline = time.time() + self.timeout
-        while True:
-            try:
-                filelock.acquire(fh)
-                break
-            except OSError:
-                if time.time() >= deadline:
-                    fh.close()
-                    raise BrokerError(
-                        f"session map lock busy > {self.timeout}s: {self.path}") from None
-                time.sleep(0.01)
+        try:
+            filelock.acquire_until(fh, self.timeout)
+        except OSError:
+            fh.close()
+            raise BrokerError(
+                f"session map lock busy > {self.timeout}s: {self.path}") from None
         self._fh = fh
         return self
 

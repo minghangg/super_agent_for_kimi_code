@@ -10,12 +10,26 @@ from super_agent import at_cli
 
 
 class ProcessLifecycle(unittest.TestCase):
-    def test_windows_liveness_never_calls_os_kill(self):
-        with mock.patch.object(at_cli.os, "name", "nt"), \
-                mock.patch.object(at_cli, "_windows_alive", return_value=True), \
+    def test_liveness_has_one_platform_decision(self):
+        """#203: ``at_cli`` no longer keeps a private ``os.name`` branch.
+
+        The Windows path still never calls ``os.kill`` -- that is now
+        ``platform_parts.process_state``'s job, and
+        ``tests/test_platform_parts.py`` pins it. What matters here is that the
+        last host-side copy of the platform switch is gone.
+        """
+        with mock.patch.object(at_cli.platform_parts, "process_alive",
+                               return_value=True) as alive, \
                 mock.patch.object(at_cli.os, "kill") as kill:
             self.assertTrue(at_cli._alive(1234))
+        alive.assert_called_once_with(1234)
         kill.assert_not_called()
+        self.assertFalse(hasattr(at_cli, "_windows_alive"))
+
+    def test_a_zero_pid_is_not_alive_and_is_never_probed(self):
+        with mock.patch.object(at_cli.platform_parts, "process_alive") as alive:
+            self.assertFalse(at_cli._alive(0))
+        alive.assert_not_called()
 
     def test_start_delegates_lifetime_to_the_real_foreground_service(self):
         args = SimpleNamespace(action="start", config=None, state_dir="",

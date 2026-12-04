@@ -229,14 +229,20 @@ class PidLock:
             except FileNotFoundError:
                 pass
             except OSError as exc:
-                # Windows keeps a file locked while a handle is open
-                # (``[WinError 32]``), so a stale lock can sit there and refuse
-                # to be removed. Starting without the lock would break the
-                # single-instance guarantee, so this is a refusal, not a crash:
-                # the caller reports it and exits with the lock error code.
+                # A stale lock that cannot be unlinked is a refusal, not a crash:
+                # starting without the lock would break the single-instance
+                # guarantee, so the caller reports it and exits with the lock
+                # error code.
+                #
+                # The cause differs by platform -- Windows refuses to unlink a
+                # file some handle still holds (``[WinError 32]``); POSIX unlinks
+                # held files happily and refuses only when the directory itself
+                # does (read-only mount, another owner's state dir). The message
+                # names both because the *outcome* is identical on both and the
+                # caller must not see a Windows-only story on Linux (#203).
                 self.refusal = (f"stale lock {self.path.name} cannot be removed "
-                                f"({type(exc).__name__}: {exc}); stop the process "
-                                f"holding it open, then retry")
+                                f"({type(exc).__name__}: {exc}); it is held open or "
+                                f"its directory is not writable -- clear it, then retry")
                 return False, info
             try:
                 self.info = self._create()

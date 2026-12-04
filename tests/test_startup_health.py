@@ -42,9 +42,6 @@ GOOD = {
     },
 }
 
-WINDOWS = unittest.skipUnless(os.name == "nt",
-                             "an open handle only blocks unlink on Windows")
-
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -372,6 +369,17 @@ class StaleLockOrdering(Base):
 
 
 class LockedStaleLock(Base):
+    """A stale lock whose file is held open by somebody else.
+
+    #203: this used to be ``@unittest.skipUnless(os.name == "nt")``, and the
+    acceptance criterion says lock/liveness tests carry **zero skips**. The
+    behaviour genuinely differs -- Windows refuses ``unlink`` while a handle is
+    open (``WinError 32``), POSIX removes the name and leaves the handle alone --
+    so each platform asserts *its own* outcome rather than neither asserting
+    anything. The invariant that must hold on both is the one that matters: the
+    takeover never leaves two owners, and a refusal is reported, not raised.
+    """
+
     def stale_lock(self) -> Path:
         path = self.state / "engine.pid"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -379,28 +387,40 @@ class LockedStaleLock(Base):
                                     "cmdline_hash": "deadbeef"}), encoding="utf-8")
         return path
 
-    @WINDOWS
-    def test_open_handle_turns_the_takeover_into_a_refusal(self):
+    def test_an_open_handle_is_refused_on_windows_and_taken_over_on_posix(self):
         path = self.stale_lock()
         handle = open(path, "rb")
         try:
             lock = PidLock(path)
             ok, info = lock.try_acquire()
-            self.assertFalse(ok)
-            self.assertFalse(lock.acquired)
-            self.assertFalse(lock.took_over)
-            self.assertEqual(info["pid"], 999999)
-            self.assertIn("cannot be removed", lock.describe(info))
+            if os.name == "nt":
+                self.assertFalse(ok, "an open handle blocks unlink on Windows")
+                self.assertFalse(lock.acquired)
+                self.assertFalse(lock.took_over)
+                self.assertEqual(info["pid"], 999999)
+                self.assertIn("cannot be removed", lock.describe(info))
+            else:
+                self.assertTrue(ok, "POSIX unlinks a file another handle holds open")
+                self.assertTrue(lock.took_over)
+                self.assertEqual(int(info["pid"]), os.getpid())
+                self.assertTrue(path.is_file(), "the new record is in place")
         finally:
             handle.close()
 
-        retry = PidLock(path)
-        self.assertTrue(retry.try_acquire()[0])
-        self.assertTrue(retry.took_over)
-        retry.release()
+        if os.name == "nt":
+            # The refusal was about the held handle, not about the file: once it
+            # is closed the very next start must take the stale lock over.
+            retry = PidLock(path)
+            self.assertTrue(retry.try_acquire()[0])
+            self.assertTrue(retry.took_over)
+            retry.release()
+        else:
+            # Already taken over above; releasing must clear it.
+            lock.release()
+            self.assertFalse(path.exists())
 
-    @WINDOWS
-    def test_cli_run_exits_3_without_a_traceback(self):
+    def test_cli_run_reports_a_held_lock_without_a_traceback(self):
+        """Same invariant on both platforms: no crash, no silent second owner."""
         path = self.stale_lock()
         handle = open(path, "rb")
         try:
@@ -412,10 +432,14 @@ class LockedStaleLock(Base):
         finally:
             handle.close()
         text = out.getvalue()
-        self.assertEqual(rc, 3, text)
-        self.assertIn("refused to start", text)
-        self.assertIn("cannot be removed", text)
         self.assertNotIn("Traceback", text)
+        if os.name == "nt":
+            self.assertEqual(rc, 3, text)
+            self.assertIn("refused to start", text)
+            self.assertIn("cannot be removed", text)
+        else:
+            self.assertEqual(rc, 0, text)
+            self.assertIn("took over a stale lock", text)
 
     def test_stale_lock_without_a_holder_is_taken_over(self):
         self.stale_lock()

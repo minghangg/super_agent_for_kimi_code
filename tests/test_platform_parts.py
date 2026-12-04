@@ -293,16 +293,12 @@ class NoSecondOpinion(unittest.TestCase):
                 code = line.split("#", 1)[0]
                 if 'os.name ==' in code or 'os.name !=' in code:
                     hits.append(f"{path.relative_to(root.parent).as_posix()}:{number}")
-        # One deliberate exception: ``at_cli._alive`` keeps its own nt branch
-        # because ``tests/test_at_cli.py`` patches ``at_cli.os.name``, and a
-        # patched module attribute is invisible to the platform layer. Batch 2 of
-        # #201 moves the dispatch when it moves the POSIX branch.
-        unexpected = [hit for hit in hits
-                      if not hit.startswith("super_agent/at_cli.py:")]
-        self.assertEqual(unexpected, [],
+        # #203 removed the last one: ``at_cli._alive`` used to spell its own nt
+        # branch so ``tests/test_at_cli.py`` could patch ``at_cli.os.name``. The
+        # dispatch is now ``platform_parts.process_state``, so the count is zero
+        # rather than one, and the next occurrence is a regression either way.
+        self.assertEqual(hits, [],
                          "a second platform opinion outside platform_parts")
-        self.assertEqual(len(hits), 1,
-                         "at_cli._alive is the only sanctioned nt branch")
 
 
 if __name__ == "__main__":
