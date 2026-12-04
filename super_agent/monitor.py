@@ -548,9 +548,8 @@ def main(argv=None):
                     help="注册登录自启（默认 startup 后端＝零提权；--backend scheduled 需提升权限）")
     ap.add_argument("--uninstall-autostart", dest="uninstall_autostart", action="store_true",
                     help="卸载登录自启（回读确认）")
-    ap.add_argument("--backend", default=autostart.DEFAULT_BACKEND,
-                    choices=list(autostart.BACKENDS),
-                    help="自启后端：startup（默认，零提权）| scheduled（需提升权限）")
+    ap.add_argument("--backend", default="", choices=[""] + list(autostart.BACKENDS),
+                    help="自启后端（缺省按平台；空串＝未显式指定）")
     ap.add_argument("--dry-run", action="store_true",
                     help="配合 --install-autostart/--uninstall-autostart：只打印不落盘/不删")
     ap.add_argument("--self-check", action="store_true",
