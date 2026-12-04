@@ -214,5 +214,58 @@ class VbsReadBackTests(unittest.TestCase):
         self.assertEqual(verify_vbs(self.spec, "pythonw.exe"), [])
 
 
+class PowerShellTemplateTests(unittest.TestCase):
+    """The templates are plain strings with their own tokens (#204 r5).
+
+    Doubling braces to satisfy ``.format`` made the PowerShell unreadable and
+    would silently mangle any brace a user path happened to contain. The values
+    now arrive by ``replace`` on a token, so a token that never appears would
+    drop the value silently -- which is exactly the "looks installed, starts
+    nothing" shape this ticket is about.
+    """
+
+    def setUp(self) -> None:
+        from super_agent import monitor_autostart
+
+        self.calls: list[str] = []
+        self.mod = monitor_autostart
+        self.flow = monitor_autostart.Autostart(
+            name="KimiMonitor", workdir="W", ps_json=self._record)
+
+    def _record(self, script: str, timeout: float = 60.0):
+        self.calls.append(script)
+        return 0, {"ok": True}, ""
+
+    def test_braces_are_balanced_in_both_templates(self) -> None:
+        for text in (self.mod._REGISTER_PS, self.mod._UNREGISTER_PS):
+            self.assertEqual(text.count("{"), text.count("}"), text)
+
+    def test_every_register_token_is_present(self) -> None:
+        for token in ("EXE", "ARGS", "WORKDIR", "NAME"):
+            self.assertIn(token, self.mod._REGISTER_PS)
+
+    def test_register_sends_every_value(self) -> None:
+        spec = {"name": "T1", "execute": "E.exe", "arguments": "-a b",
+                "workdir": "W", "execute_note": ""}
+        self.flow.task_spec = lambda: spec
+        self.flow.query_task = lambda: (self.calls.append("query") or spec)
+        self.flow.install(dry_run=False, backend="scheduled")
+        ps = self.calls[0]
+        for value in ("E.exe", "-a b", "W", "T1"):
+            self.assertIn(value, ps)
+
+    def test_uninstall_sends_the_name(self) -> None:
+        self.flow.query_task = lambda: None
+        self.flow.uninstall(backend="scheduled", dry_run=False)
+        self.assertIn("'KimiMonitor'", self.calls[0])
+
+    def test_a_name_with_a_brace_survives(self) -> None:
+        """``replace`` cannot be confused by a brace; ``.format`` would have been."""
+        self.flow.name = "A{0}B"
+        self.flow.query_task = lambda: None
+        self.flow.uninstall(backend="scheduled", dry_run=False)
+        self.assertIn("A{0}B", self.calls[0])
+
+
 if __name__ == "__main__":
     unittest.main()

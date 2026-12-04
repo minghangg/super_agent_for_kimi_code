@@ -47,6 +47,37 @@ DEFAULT_NAME = "KimiMonitor"
 DEFAULT_ARGS = ["--interval", "45"]
 
 
+#: The two PowerShell bodies, kept as module constants rather than inline
+#: templates. ``{}`` inside them is PowerShell syntax, so the strings are plain
+#: and the four values arrive by ``replace`` on their own token -- an f-string or
+#: ``.format`` would have needed every brace doubled, and the doubled braces are
+#: what made the first version of this file hard to read (#204 r5).
+_REGISTER_PS = (
+    "$ErrorActionPreference='Stop';"
+    "try {"
+    " $a = New-ScheduledTaskAction -Execute 'EXE' -Argument 'ARGS'"
+    " -WorkingDirectory 'WORKDIR';"
+    " $t = New-ScheduledTaskTrigger -AtLogOn;"
+    " $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries"
+    " -DontStopIfGoingOnBatteries -RestartCount 3"
+    " -RestartInterval (New-TimeSpan -Minutes 1);"
+    " Register-ScheduledTask -TaskName 'NAME' -Action $a -Trigger $t -Settings $s"
+    " -Force | Out-Null;"
+    " Write-Output '{\"ok\":true}'"
+    "} catch {"
+    " Write-Output ('{\"ok\":false,\"err\":' +"
+    " (ConvertTo-Json ([string]$_.Exception.Message)) + '}')"
+    "}"
+)
+
+_UNREGISTER_PS = (
+    "$ErrorActionPreference='Stop';"
+    "Unregister-ScheduledTask -TaskName 'NAME' -Confirm:$false"
+    " -ErrorAction SilentlyContinue;"
+    "Write-Output '{}'"
+)
+
+
 class Autostart:
     """Install/uninstall one ``Spec`` through whichever backend the host has."""
 
@@ -84,30 +115,34 @@ class Autostart:
         exe, note = autostart.windowless_python()
         script = str(self.script)
         return {"name": self.name, "execute": exe,
-                "arguments": '"%s" %s' % (script, " ".join(self.args)),
+                "arguments": '"{}" {}'.format(script, " ".join(self.args)),
                 "workdir": str(self.workdir), "script": script, "execute_note": note}
 
     def query_task(self):
+        # The braces below belong to PowerShell, so the string is not an f-string:
+        # doubling them just to satisfy a format call is what made the first
+        # version of this file unreadable (``#204`` r5). The name goes in by
+        # ``replace`` instead, which cannot rewrite a brace.
         ps = (
             "$ErrorActionPreference='Stop';"
-            "$t = Get-ScheduledTask -TaskName '%s' -ErrorAction SilentlyContinue;"
+            "$t = Get-ScheduledTask -TaskName 'NAME' -ErrorAction SilentlyContinue;"
             "if (-not $t) { Write-Output 'null'; exit 0 };"
             "$a = $t.Actions[0];"
             "$o = [ordered]@{ name=$t.TaskName; state=[string]$t.State;"
             " execute=$a.Execute; arguments=$a.Arguments; workdir=$a.WorkingDirectory };"
             "Write-Output ($o | ConvertTo-Json -Compress)"
-        ) % self.name
+        ).replace("NAME", self.name)
         rc, obj, _raw = self._ps_json(ps)
         return obj if rc == 0 and isinstance(obj, dict) else None
 
     def print_spec(self, spec: dict) -> None:
         print("[autostart] 计划任务定义（干跑，未注册）：")
         for k in ("name", "execute", "arguments", "workdir"):
-            print("  %-11s: %s" % (k, spec[k]))
+            print(f"  {k:<11}: {spec[k]}")
         print("  Trigger    : AtLogOn（登录时）")
         print("  Settings   : AllowStartIfOnBatteries / DontStopIfGoingOnBatteries / Restart×3")
         if spec.get("execute_note"):
-            print("  ⚠ %s" % spec["execute_note"], file=sys.stderr)
+            print(f"  ⚠ {spec['execute_note']}", file=sys.stderr)
 
     def startup_install(self, dry_run: bool = False) -> int:
         exe, note = autostart.windowless_python()
@@ -131,31 +166,20 @@ class Autostart:
                 backend, spec, sys.executable, dry_run=dry_run)
         spec = self.task_spec()
         if spec.get("execute_note"):
-            print("[autostart] 警告：%s" % spec["execute_note"], file=sys.stderr)
+            print(f"[autostart] 警告：{spec['execute_note']}", file=sys.stderr)
         if dry_run:
             self.print_spec(spec)
             print("[autostart] 当前注册状态：%s" % ("已存在" if self.query_task() else "未注册"))
             print(f"[autostart] 真实注册需提升权限的终端（且属 {self.supervisor_role} 动作），"
                   f"本命令到此为止。")
             return EXIT_OK
-        ps = (
-            "$ErrorActionPreference='Stop';"
-            "try {"
-            " $a = New-ScheduledTaskAction -Execute '%s' -Argument '%s' -WorkingDirectory '%s';"
-            " $t = New-ScheduledTaskTrigger -AtLogOn;"
-            " $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries"
-            " -DontStopIfGoingOnBatteries -RestartCount 3"
-            " -RestartInterval (New-TimeSpan -Minutes 1);"
-            " Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Settings $s -Force | Out-Null;"
-            " Write-Output '{\"ok\":true}'"
-            "} catch {"
-            " Write-Output ('{\"ok\":false,\"err\":' + (ConvertTo-Json ([string]$_.Exception.Message)) + '}')"
-            "}"
-        ) % (spec["execute"], spec["arguments"], spec["workdir"], spec["name"])
+        ps = _REGISTER_PS.replace("EXE", spec["execute"]).replace(
+            "ARGS", spec["arguments"]).replace(
+            "WORKDIR", spec["workdir"]).replace("NAME", spec["name"])
         rc, obj, raw = self._ps_json(ps)
         if rc != 0 or not isinstance(obj, dict) or not obj.get("ok"):
             err = (obj or {}).get("err") if isinstance(obj, dict) else raw
-            print("[autostart] 注册失败：%s" % err, file=sys.stderr)
+            print(f"[autostart] 注册失败：{err}", file=sys.stderr)
             return EXIT_REGISTER_FAILED
         actual = self.query_task()
         if not actual:
@@ -163,7 +187,7 @@ class Autostart:
             return EXIT_VERIFY_FAILED
         print("[autostart] 注册成功并已回读验证：")
         for k in ("name", "state", "execute", "arguments", "workdir"):
-            print("  %-11s: %s" % (k, actual.get(k)))
+            print(f"  {k:<11}: {actual.get(k)}")
         return EXIT_OK
 
     def uninstall(self, backend: str = "", dry_run: bool = False) -> int:
@@ -175,16 +199,13 @@ class Autostart:
                 backend, self._spec(), dry_run=dry_run)
         if dry_run:
             print("[autostart] backend=scheduled（干跑，未卸载）："
-                  "将执行 Unregister-ScheduledTask -TaskName '%s'" % self.name)
+                  f"将执行 Unregister-ScheduledTask -TaskName '{self.name}'")
             print("[autostart] 当前注册状态：%s" % ("已存在" if self.query_task() else "未注册"))
             return EXIT_OK
-        ps = ("$ErrorActionPreference='Stop';"
-              "Unregister-ScheduledTask -TaskName '%s' -Confirm:$false "
-              "-ErrorAction SilentlyContinue;"
-              "Write-Output '{}'") % self.name
+        ps = _UNREGISTER_PS.replace("NAME", self.name)
         self._ps_json(ps)
         if self.query_task():
-            print("[autostart] 卸载后仍能查到任务 %s" % self.name, file=sys.stderr)
+            print(f"[autostart] 卸载后仍能查到任务 {self.name}", file=sys.stderr)
             return EXIT_UNINSTALL_FAILED
         print("[autostart] 已卸载（回读确认查无）")
         return EXIT_OK
