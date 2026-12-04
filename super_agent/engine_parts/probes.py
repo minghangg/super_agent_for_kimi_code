@@ -24,6 +24,8 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..platform_parts import quiet_kwargs as _quiet_kwargs
+
 _CODE_VERSION = None
 
 
@@ -32,13 +34,14 @@ def now() -> str:
 
 
 def quiet_subprocess_kwargs() -> dict:
-    """Hide the console window a ``git`` call would otherwise flash on Windows."""
-    if os.name != "nt":
-        return {}
-    info = subprocess.STARTUPINFO()
-    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    info.wShowWindow = subprocess.SW_HIDE
-    return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": info}
+    """Hide the console window a ``git`` call would otherwise flash on Windows.
+
+    Forwarder to :func:`super_agent.platform_parts.quiet_kwargs` (#201 batch 1):
+    every probe that shells out needs the same block, and ``platform_parts`` is
+    now the one definition. Kept as a name here because
+    ``tests/test_startup_health.py:273`` asserts on it through ``probes``.
+    """
+    return _quiet_kwargs()
 
 
 def repo_root() -> Path:

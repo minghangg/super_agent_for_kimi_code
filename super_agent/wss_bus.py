@@ -88,7 +88,6 @@ import os
 import random
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -100,6 +99,7 @@ from pathlib import Path
 
 from . import direct as K
 from . import paths as kimi_paths
+from . import platform_parts
 
 HOST = "127.0.0.1"
 RING_SIZE = 5000
@@ -2672,26 +2672,24 @@ def make_app():
 
 # --------------------------------------------------------------------- lock
 def _pid_alive(pid: int) -> bool:
-    try:
-        if os.name == "nt":
-            out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                  f"Get-Process -Id {pid} -ErrorAction SilentlyContinue"],
-                                 capture_output=True, text=True, timeout=10)
-            return bool(out.stdout.strip())
-        os.kill(pid, 0)
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+    """Is ``pid`` alive? Forwarder to the platform layer (#201 batch 1).
+
+    Assigned directly by ``tests/test_launcher_wss.py:141``, so the name and
+    its module-level position have to stay.
+    """
+    return platform_parts.process_alive(pid)
 
 
 def _cmdline_of(pid: int) -> str:
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                              f"(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\")"
-                              f".CommandLine"], capture_output=True, text=True, timeout=10)
-        return (out.stdout or "").strip()
-    except Exception:  # noqa: BLE001
-        return ""
+    """Command line of ``pid``, or ``""`` when the platform cannot say.
+
+    Also assigned directly by ``tests/test_launcher_wss.py:142``. Windows asks
+    CIM (the probe that still works after ``wmic`` was removed); POSIX reads
+    ``/proc``.
+    """
+    if platform_parts.is_windows():
+        return platform_parts.cim_cmdline(pid) or ""
+    return platform_parts.proc_cmdline(pid) or ""
 
 
 #: Command-line fragments that name a holder of this state directory. The

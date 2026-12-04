@@ -31,6 +31,8 @@ import sys
 import time
 from pathlib import Path
 
+from .platform_parts import filelock
+
 #: File name, inside the ledger's own directory.
 LOCK_NAME = "ledger.lock"
 
@@ -70,13 +72,7 @@ class LedgerLock:
         deadline = time.monotonic() + self.timeout
         while True:
             try:
-                fh.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fh)
                 break
             except OSError:
                 if time.monotonic() >= deadline:
@@ -92,13 +88,7 @@ class LedgerLock:
         if fh is None:
             return False
         try:
-            fh.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            filelock.release(fh)
         except OSError as exc:
             # Releasing is bounded work on a handle this process owns; a failure
             # here is worth a line, not an exception (#172). Raising would mask

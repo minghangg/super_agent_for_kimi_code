@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 from . import ledger_split, log_rotate, session_events
+from .platform_parts import filelock
 
 EVENTS_NAME = "events.jsonl"
 ISSUE_SESSIONS_NAME = "issue_sessions.json"
@@ -255,13 +256,7 @@ class _FileLock:
         deadline = time.time() + self.timeout
         while True:
             try:
-                fh.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fh)
                 break
             except OSError:
                 if time.time() >= deadline:
@@ -277,13 +272,7 @@ class _FileLock:
         if fh is None:
             return False
         try:
-            fh.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            filelock.release(fh)
         except OSError:
             pass
         finally:

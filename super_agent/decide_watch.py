@@ -29,11 +29,11 @@ from datetime import datetime
 from pathlib import Path
 
 from . import autostart as autostart
-from . import ledger_split
-from .decide_watch_parts import delivery_action as _action
+from . import ledger_split, platform_parts, sessionkeys
 from . import retired_sids as retired_sids
 from . import session_health as health_mod
-from . import sessionkeys
+from .decide_watch_parts import delivery_action as _action
+from .platform_parts import filelock
 
 
 @dataclass(frozen=True)
@@ -379,47 +379,35 @@ def save_cursor(seq: int, boot_id: str) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
-    """pid 是否活着（Windows/Unix 通用，只用 stdlib）。"""
-    if pid <= 0:
-        return False
-    try:
-        if os.name == "nt":
-            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                                 capture_output=True, text=True, timeout=15)
-            return str(pid) in (out.stdout or "")
-        os.kill(pid, 0)
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+    """pid 是否活着。转发到平台层（#201 批 1）：本模块曾与另外四份各写一遍。
+
+    保留这个名字是有意的：``tests/test_decide_watch.py:234`` 直接
+    ``mock.patch.object(dw, "_pid_alive", ...)``，换名字会让那些 patch 静默失效。
+    """
+    return platform_parts.process_alive(pid)
 
 
 def _cmdline_of(pid: int) -> str:
-    """取进程命令行（用于确认这个 pid 真的是 decide_watch，而不是 pid 复用）。"""
-    try:
-        if os.name == "nt":
-            ps = ("(Get-CimInstance Win32_Process -Filter \"ProcessId=%d\")"
-                  ".CommandLine") % pid
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                                 capture_output=True, text=True, timeout=25)
-            return (out.stdout or "").strip()
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            return fh.read().decode("utf-8", "replace").replace("\0", " ").strip()
-    except Exception:  # noqa: BLE001
-        return ""
+    """取进程命令行（用于确认这个 pid 真的是 decide_watch，而不是 pid 复用）。
+
+    与 ``pidlock`` 的两级回退不同，这里只要一个问题：能取到就取，取不到返回
+    空串——调用方只在 ``cmd`` 非空时才据此否定旧实例，所以空串是「不知道」，
+    不是「不是」。
+    """
+    if platform_parts.is_windows():
+        return platform_parts.cim_cmdline(pid) or ""
+    return platform_parts.proc_cmdline(pid) or ""
 
 
 _LOCK_HANDLE = None
 
 
 def _os_lock(fh, *, unlock: bool = False) -> None:
-    fh.seek(0)
-    if os.name == "nt":
-        import msvcrt
-        msvcrt.locking(fh.fileno(),
-                       msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
-        return
-    import fcntl
-    fcntl.flock(fh.fileno(), fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    """取/放本进程的字节锁。转发到平台层；``seek`` 也在那边做。"""
+    if unlock:
+        filelock.release(fh)
+    else:
+        filelock.acquire(fh)
 
 
 def _close_lock_handle(fh) -> None:

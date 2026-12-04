@@ -28,65 +28,34 @@ def _cmdline_hash(argv: list[str] | None = None) -> str:
     return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
+from . import platform_parts
+from .platform_parts import procs as _procs
+
+
 def process_alive(pid: int) -> bool:
-    """Best-effort liveness probe that does not signal the process."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import subprocess
-        try:
-            done = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
-                capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        out = (done.stdout or "").strip()
-        return bool(out) and "no tasks" not in out.lower() and str(pid) in out
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    """Best-effort liveness probe that does not signal the process.
+
+    Forwarder to :func:`super_agent.platform_parts.process_alive` (#201 batch 1):
+    the five per-module copies this used to be one of disagreed about what a
+    failed probe means, and the POSIX branch has to be right in one place.
+    """
+    return _procs.process_alive(pid)
 
 
 def _wmic_cmdline(pid: int) -> str | None:
-    """``wmic`` probe. Absent on recent Windows builds, so this may return None."""
-    import subprocess
-    try:
-        done = subprocess.run(
-            ["wmic", "process", "where", f"ProcessId={int(pid)}",
-             "get", "CommandLine", "/value"],
-            capture_output=True, text=True, timeout=10,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for line in (done.stdout or "").splitlines():
-        if line.startswith("CommandLine="):
-            return line.split("=", 1)[1].strip() or None
-    return None
+    """``wmic`` probe. Absent on recent Windows builds, so this may return None.
+
+    A forwarder, kept as a module-level name on purpose:
+    ``tests/test_m0_runtime.py:875`` assigns ``pidlock._wmic_cmdline`` directly,
+    and :func:`_probe_cmdline` resolves it through the module globals on every
+    call, so that patch still lands.
+    """
+    return _procs.wmic_cmdline(pid)
 
 
 def _cim_cmdline(pid: int) -> str | None:
     """``Get-CimInstance`` fallback: the probe that still works without wmic."""
-    import subprocess
-    script = (f"Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}' "
-              "| Select-Object -ExpandProperty CommandLine")
-    try:
-        done = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, text=True, timeout=20,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return " ".join((done.stdout or "").split()) or None
+    return _procs.cim_cmdline(pid)
 
 
 #: A pid's command line cannot change while the process lives, and a reused pid
@@ -125,17 +94,18 @@ def _pid_cmdline(pid: int) -> str | None:
 
 
 def _probe_cmdline(pid: int) -> str | None:
-    """The uncached question: ``wmic``, then PowerShell, then ``/proc``."""
-    if os.name == "nt":
+    """The uncached question: ``wmic``, then PowerShell, then ``/proc``.
+
+    The *order* stays here, not in ``platform_parts``: whether a missing answer
+    clears a stale lock is ``pidlock``'s decision, so a reviewer reads it next to
+    that decision. ``os.name`` now comes from the one platform module.
+    """
+    if platform_parts.is_windows():
         text = _wmic_cmdline(pid)
         if text is None:
             text = _cim_cmdline(pid)
         return text
-    try:
-        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
-    except OSError:
-        return None
-    return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+    return _procs.proc_cmdline(pid)
 
 
 def _cmdline_matches(pid: int, recorded_hash: str) -> bool:

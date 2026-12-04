@@ -1,0 +1,221 @@
+"""``platform_parts`` is the only place a platform noun is decided (#201 batch 1).
+
+The batch-1 acceptance is "behaviour unchanged, Windows all green", so these
+tests pin the **mechanism**, not the outcome: one switch exists, the moved
+primitives behave the same as the copies they replaced, and a host module's
+patch seam still reaches the code under test. Nothing here asserts on wording,
+which ``rules/charters/session_contract.md`` §9 forbids.
+"""
+from __future__ import annotations
+
+import os
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from super_agent import platform_parts
+from super_agent.platform_parts import filelock, procs
+
+
+class Detect(unittest.TestCase):
+    def test_windows_flag_follows_os_name(self):
+        with mock.patch.object(platform_parts.detect.os, "name", "nt"):
+            self.assertTrue(platform_parts.is_windows())
+            self.assertEqual(platform_parts.platform_name(), "windows")
+        with mock.patch.object(platform_parts.detect.os, "name", "posix"):
+            self.assertFalse(platform_parts.is_windows())
+            self.assertEqual(platform_parts.platform_name(), "posix")
+
+
+class Liveness(unittest.TestCase):
+    def test_this_process_is_alive(self):
+        self.assertIs(procs.process_state(os.getpid()), True)
+        self.assertTrue(procs.process_alive(os.getpid()))
+
+    def test_an_impossible_pid_is_gone_not_unknown(self):
+        self.assertIs(procs.process_state(0), False)
+        self.assertIs(procs.process_state(-1), False)
+        self.assertIs(procs.process_state("not-a-pid"), False)
+
+    def test_kill_alive_returns_unknown_when_the_probe_itself_fails(self):
+        with mock.patch.object(procs.os, "kill", side_effect=OSError("nope")):
+            self.assertIsNone(procs.kill_alive(4321),
+                              "a probe failure is not 'gone'")
+
+    def test_kill_alive_treats_permission_as_alive(self):
+        with mock.patch.object(procs.os, "kill", side_effect=PermissionError()):
+            self.assertIs(procs.kill_alive(4321), True,
+                          "the pid exists; we just may not signal it")
+
+    def test_process_alive_collapses_unknown_to_false(self):
+        with mock.patch.object(procs, "process_state", return_value=None):
+            self.assertFalse(procs.process_alive(4321))
+
+
+class Cmdline(unittest.TestCase):
+    def test_proc_cmdline_reads_slash_proc_when_it_exists(self):
+        if not Path("/proc/self/cmdline").exists():
+            # No /proc on this host (Windows, or a POSIX kernel built without
+            # it): the probe must answer None rather than raise.
+            self.assertIsNone(procs.proc_cmdline(os.getpid()))
+            return
+        text = procs.proc_cmdline(os.getpid())
+        self.assertIsInstance(text, str)
+        self.assertTrue(text.strip())
+
+    def test_proc_cmdline_answers_none_when_the_pid_is_absent(self):
+        self.assertIsNone(procs.proc_cmdline(0))
+
+    def test_wmic_parses_the_value_line(self):
+        done = mock.Mock(stdout="CommandLine=python -m x.exe\r\n\r\n")
+        with mock.patch.object(procs.subprocess, "run", return_value=done):
+            self.assertEqual(procs.wmic_cmdline(11), "python -m x.exe")
+
+    def test_wmic_answers_none_when_no_value_line_is_present(self):
+        done = mock.Mock(stdout="\r\n")
+        with mock.patch.object(procs.subprocess, "run", return_value=done):
+            self.assertIsNone(procs.wmic_cmdline(11))
+
+    def test_cim_collapses_whitespace(self):
+        done = mock.Mock(stdout="  python   -m  x  \n")
+        with mock.patch.object(procs.subprocess, "run", return_value=done):
+            self.assertEqual(procs.cim_cmdline(11), "python -m x")
+
+    def test_a_failed_probe_is_none_not_empty_string(self):
+        with mock.patch.object(procs.subprocess, "run",
+                               side_effect=OSError("spawn failed")):
+            self.assertIsNone(procs.cim_cmdline(11))
+
+
+class ByteLock(unittest.TestCase):
+    def test_acquire_then_release_round_trips(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.lock"
+            with open(path, "a+b") as fh:
+                fh.write(b"0")
+                fh.flush()
+                filelock.acquire(fh)
+                filelock.release(fh)
+            # The handle is closed by the ``with`` above: Windows refuses to
+            # delete a file another handle holds open (``WinError 32``), so the
+            # temp dir cannot clean up otherwise.
+
+    def test_a_second_handle_cannot_take_the_same_byte(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.lock"
+            with open(path, "a+b") as first, open(path, "a+b") as second:
+                first.write(b"0")
+                first.flush()
+                filelock.acquire(first)
+                try:
+                    with self.assertRaises(OSError):
+                        filelock.acquire(second)
+                finally:
+                    filelock.release(first)
+
+
+class HostForwarders(unittest.TestCase):
+    """Every moved name must still be patchable on the module that calls it."""
+
+    def test_pidlock_forwarders_reach_the_platform_layer(self):
+        from super_agent import pidlock
+
+        with mock.patch.object(pidlock._procs, "wmic_cmdline",
+                               return_value="from platform") as wmic:
+            self.assertEqual(pidlock._wmic_cmdline(7), "from platform")
+        wmic.assert_called_once_with(7)
+
+    def test_pidlock_probe_order_is_wmic_then_cim(self):
+        from super_agent import pidlock
+
+        calls = []
+
+        def fake_wmic(pid):
+            calls.append("wmic")
+
+        def fake_cim(pid):
+            calls.append("cim")
+            return "python -m x"
+
+        with mock.patch.object(pidlock, "_wmic_cmdline", fake_wmic), \
+                mock.patch.object(pidlock, "_cim_cmdline", fake_cim), \
+                mock.patch.object(platform_parts, "is_windows", return_value=True):
+            self.assertEqual(pidlock._probe_cmdline(7), "python -m x")
+        self.assertEqual(calls, ["wmic", "cim"])
+
+    def test_decide_watch_pid_alive_forwarder_is_patchable(self):
+        from super_agent import decide_watch
+
+        with mock.patch.object(decide_watch, "_pid_alive", return_value=True) as it:
+            self.assertTrue(decide_watch._pid_alive(7))
+        it.assert_called_once_with(7)
+
+    def test_probes_quiet_kwargs_still_answers_through_probes(self):
+        from super_agent.engine_parts import probes
+
+        kwargs = probes.quiet_subprocess_kwargs()
+        if os.name == "nt":
+            self.assertIn("creationflags", kwargs)
+            self.assertIn("startupinfo", kwargs)
+        else:
+            self.assertEqual(kwargs, {})
+
+
+class Memory(unittest.TestCase):
+    def test_total_ram_is_a_positive_number(self):
+        from super_agent.platform_parts import memory
+
+        self.assertGreater(memory.total_ram_bytes(), 0)
+
+    def test_the_windows_branch_is_not_taken_on_posix(self):
+        from super_agent.platform_parts import memory
+
+        with mock.patch.object(memory, "is_windows", return_value=False), \
+                mock.patch.object(memory, "_posix_total", return_value=123) as posix:
+            self.assertEqual(memory.total_ram_bytes(), 123)
+        posix.assert_called_once_with()
+
+    def test_a_platform_that_cannot_answer_raises_instead_of_zero(self):
+        from super_agent.platform_parts import memory
+
+        class NoSysconf:
+            """A platform whose ``os`` has no ``sysconf`` at all."""
+
+        with mock.patch.object(memory, "is_windows", return_value=False), \
+                mock.patch.object(memory, "os", new=NoSysconf()), \
+                self.assertRaises(AttributeError):
+            memory.total_ram_bytes()
+
+
+class NoSecondOpinion(unittest.TestCase):
+    """The point of the batch: one probe, one lock branch, one console switch."""
+
+    def test_only_the_platform_layer_spells_the_platform_noun(self):
+        root = Path(__file__).resolve().parent.parent / "super_agent"
+        hits = []
+        for path in root.rglob("*.py"):
+            if "platform_parts" in path.parts:
+                continue
+            for number, line in enumerate(
+                    path.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("#", 1)[0]
+                if 'os.name ==' in code or 'os.name !=' in code:
+                    hits.append(f"{path.relative_to(root.parent).as_posix()}:{number}")
+        # One deliberate exception: ``at_cli._alive`` keeps its own nt branch
+        # because ``tests/test_at_cli.py`` patches ``at_cli.os.name``, and a
+        # patched module attribute is invisible to the platform layer. Batch 2 of
+        # #201 moves the dispatch when it moves the POSIX branch.
+        unexpected = [hit for hit in hits
+                      if not hit.startswith("super_agent/at_cli.py:")]
+        self.assertEqual(unexpected, [],
+                         "a second platform opinion outside platform_parts")
+        self.assertEqual(len(hits), 1,
+                         "at_cli._alive is the only sanctioned nt branch")
+
+
+if __name__ == "__main__":
+    unittest.main()

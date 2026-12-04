@@ -12,7 +12,14 @@ import uuid
 import webbrowser
 from pathlib import Path
 
-from . import agent_config, at_serve, issue_cli, requirements, session_ledger
+from . import (
+    agent_config,
+    at_serve,
+    issue_cli,
+    platform_parts,
+    requirements,
+    session_ledger,
+)
 from . import config as config_mod
 from . import flow as flow_mod
 
@@ -143,37 +150,30 @@ def _pid(root: Path) -> int:
 
 
 def _windows_alive(pid: int) -> bool:
-    import ctypes
-    from ctypes import wintypes
+    """NT liveness probe. Forwarder to the platform layer (#201 batch 1).
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE,
-                                            ctypes.POINTER(wintypes.DWORD)]
-    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel32.OpenProcess(0x1000, False, int(pid))
-    if not handle:
-        return False
-    try:
-        code = wintypes.DWORD()
-        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) \
-            and code.value == 259
-    finally:
-        kernel32.CloseHandle(handle)
+    Kept as a module-level name because ``tests/test_at_cli.py:13`` patches
+    ``at_cli._windows_alive`` directly. The ctypes body it used to carry is the
+    same one ``dev_quota`` and ``pidlock`` had; it now lives once in
+    ``platform_parts.procs.openprocess_alive``.
+    """
+    return platform_parts.procs.openprocess_alive(pid) is True
 
 
 def _alive(pid: int) -> bool:
+    """Is ``pid`` alive?
+
+    The ``nt`` branch is spelled here rather than folded into
+    ``platform_parts.process_alive`` on purpose: ``tests/test_at_cli.py:12``
+    patches ``at_cli.os.name`` and asserts the Windows path never calls
+    ``os.kill``, and a patched module attribute is invisible to the platform
+    layer. Batch 2 of #201 moves the dispatch when it moves the POSIX branch.
+    """
     if not pid:
         return False
     if os.name == "nt":
         return _windows_alive(pid)
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+    return platform_parts.procs.kill_alive(pid) is True
 
 
 def cmd_serve(args) -> int:

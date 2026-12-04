@@ -28,6 +28,8 @@ import os
 import time
 from pathlib import Path
 
+from . import platform_parts
+
 LOCK_NAME = "session_map.lock"
 
 
@@ -44,7 +46,7 @@ def open_text(path: Path):
     A reader that is only reading has no reason to block a rename; this is what
     makes the writer's fast path (rename) work while the engine reads.
     """
-    if os.name != "nt":
+    if not platform_parts.is_windows():
         return open(path, "rb")
     import ctypes
     import msvcrt

@@ -11,13 +11,15 @@
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+from . import platform_parts
+from .platform_parts import memory
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -88,31 +90,7 @@ def machine_info(cpu_count: int | None = None, ram_bytes: int | None = None) -> 
     else:
         total = 0
         try:
-            if os.name == "nt":
-                class MEMORYSTATUSEX(ctypes.Structure):
-                    _fields_ = [
-                        ("dwLength", ctypes.c_ulong),
-                        ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong),
-                        ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong),
-                        ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong),
-                        ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                    ]
-                stat = MEMORYSTATUSEX()
-                stat.dwLength = ctypes.sizeof(stat)
-                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                if kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                    total = int(stat.ullTotalPhys)
-                else:
-                    warn("GlobalMemoryStatusEx 取物理内存失败，按保守小机处理")
-            elif hasattr(os, "sysconf"):
-                pages = os.sysconf("SC_PHYS_PAGES")
-                page_size = os.sysconf("SC_PAGE_SIZE")
-                if pages and page_size:
-                    total = int(pages) * int(page_size)
+            total = memory.total_ram_bytes()
         except (AttributeError, OSError, ValueError) as exc:
             warn(f"物理内存自检失败（{type(exc).__name__}: {exc}），按保守小机处理")
     ram_gb = round(total / GIB, 1) if total else 0.0
@@ -315,28 +293,12 @@ def current_quota(config: dict[str, Any] | None = None, *,
 
 
 def _pid_alive(pid: int) -> bool:
-    """跨平台活进程判定：Windows 用 OpenProcess；POSIX 用 os.kill(pid, 0)。"""
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            handle = kernel32.OpenProcess(0x1000, False, pid)
-            if not handle:
-                return False
-            kernel32.CloseHandle(handle)
-            return True
-        except (AttributeError, OSError):
-            return True
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
+    """跨平台活进程判定。转发到平台层（#201 批 1）：本模块曾自写一份。
+
+    ``tests/test_iss158_c2_mutex.py:263`` 禁止 ``c2.py`` 出现第二份存活判据，
+    这条现在是靠「只有 ``platform_parts`` 有探活」来满足，而不是靠每处各写。
+    """
+    return platform_parts.process_alive(pid)
 
 
 def running_heavy(directory: str | None = None, *,
