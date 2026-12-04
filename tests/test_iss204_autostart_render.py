@@ -180,8 +180,15 @@ class ModuleEntryTests(unittest.TestCase):
         self.assertEqual(self.spec.entry_words(), ["-m", "super_agent.launcher"])
 
     def test_without_module_the_script_path_is_used(self) -> None:
-        spec = make_spec(Path("."), "X")
-        self.assertEqual(spec.entry_words(), [str(spec.script)])
+        # 用临时目录而不是 Path(".")：make_spec 会在其下建 repo/super_agent/，
+        # 相对 cwd 建就等于往仓根写垃圾（实测生成了 repo/super_agent/）。
+        stray = Path.cwd() / "repo"
+        existed = stray.exists()
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = make_spec(Path(tmp), "X")
+            self.assertEqual(spec.entry_words(), [str(spec.script)])
+        if not existed:
+            self.assertFalse(stray.exists(), "测试不应在仓根留下 repo/")
 
     def test_exec_start_carries_dash_m(self) -> None:
         start = autostart_unit.exec_start(self.spec, "/usr/bin/python3")
