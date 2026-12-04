@@ -89,8 +89,13 @@ python -m pip install -e .
 
 ```bash
 python -m super_agent.cli init --root D:/my_workbench
-cp scripts/linux/start_launcher.sh D:/my_workbench/scripts/     # Windows: Copy-Item scripts\windows\start_launcher.ps1 D:\my_workbench\scripts\
+mkdir -p D:/my_workbench/scripts
+cp scripts/linux/start_launcher.sh D:/my_workbench/scripts/
+# Windows (PowerShell): New-Item -ItemType Directory -Force D:\my_workbench\scripts
+#                       Copy-Item scripts\windows\start_launcher.ps1 D:\my_workbench\scripts\
 ```
+
+`init` 不建 `scripts/`（它只建 `config/ data/ state/ handoff/ archive/ backups/ auth/ trash/`），所以 `mkdir` 那一行不能省——目录不在时 `cp` 会以 `Not a directory` 失败。复制后模板就在 `<根>/scripts/start_launcher.sh`，第 3 步跑的就是这个路径。
 
 `init` 会自己把要设的三个变量打出来，**照抄那三行**，不要只设第一个：
 
@@ -106,12 +111,16 @@ next: 在同一个 shell 里设这三个变量，再跑 doctor 核对（只设�
 **3. 跑。**
 
 ```bash
-SAFKC_WORKBENCH=D:/my_workbench bash scripts/linux/start_launcher.sh          # Windows: $env:SAFKC_WORKBENCH='D:\my_workbench'; .\scripts\start_launcher.ps1
+SAFKC_WORKBENCH=D:/my_workbench bash D:/my_workbench/scripts/start_launcher.sh
+# Windows (PowerShell): $env:SAFKC_WORKBENCH='D:\my_workbench'
+#                       D:\my_workbench\scripts\start_launcher.ps1
 ```
+
+跑的是**第 1 步复制到 `<根>/scripts/` 的那一份**，不是仓库里的模板——两者内容相同，但只有前者属于你的部署。**在 safkc 检出目录里运行**（或设 `SAFKC_CHECKOUT=<检出目录>`）：脚本靠它找 `super_agent/`，在别处跑会以 rc=2 报「不是 super_agent 检出」。
 
 没设根时它会直接说「先建根」并 rc=2，不会崩栈。默认 `mode=observe`、`source=none`：只算不写、不读远端，先把环境跑通。
 
-`init` 建的是**两个**配置文件，别混：`config/agent.json` 是私有配置（加载器自动读，键按固定映射表投影），`engine.json` 是引擎配置（模板作为 `--config` 传进去）。**页面端口这类引擎级设置只能写 `engine.json`**，写进 `agent.json` 等于没写：页面腿会静默不起、没有报错、`workbench_ui.url` 也不出现（实测）。
+`init` 建的是**两个**配置文件，别混：`config/agent.json` 是私有配置（加载器自动读，只有固定映射表里的键被投影出去），`engine.json` 是引擎配置（模板作为 `--config` 传进去）。**页面端口写在 `engine.json` 里才稳**：`workbench_ui` 不在 `agent.json` 的映射表里，正常部署下会被丢弃，页面就用默认端口；把它当 `--config` 传入则能生效，但那是 `config.load` 顺带深合并整份文件的副作用，不是配置契约——**别依赖**（QA 实测两种传法都能起，差别只在有没有走契约）。
 
 **验证起来了（三判据）**，另开一个终端：
 

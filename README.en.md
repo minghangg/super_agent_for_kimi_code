@@ -81,8 +81,13 @@ One prerequisite: `python -m pip install -e .` (previous section).
 
 ```bash
 python -m super_agent.cli init --root D:/my_workbench
-cp scripts/linux/start_launcher.sh D:/my_workbench/scripts/     # Windows: Copy-Item scripts\windows\start_launcher.ps1 D:\my_workbench\scripts\
+mkdir -p D:/my_workbench/scripts
+cp scripts/linux/start_launcher.sh D:/my_workbench/scripts/
+# Windows (PowerShell): New-Item -ItemType Directory -Force D:\my_workbench\scripts
+#                       Copy-Item scripts\windows\start_launcher.ps1 D:\my_workbench\scripts\
 ```
+
+`init` does **not** create `scripts/` (it builds only `config/ data/ state/ handoff/ archive/ backups/ auth/ trash/`), so the `mkdir` line is not optional — without it `cp` fails with `Not a directory`. After copying, the template lives at `<root>/scripts/start_launcher.sh`, and that is the path step 3 runs.
 
 `init` prints the three variables you need. **Copy all three**, not just the first:
 
@@ -98,12 +103,16 @@ next: 在同一个 shell 里设这三个变量，再跑 doctor 核对（只设�
 **3. Run.**
 
 ```bash
-SAFKC_WORKBENCH=D:/my_workbench bash scripts/linux/start_launcher.sh          # Windows: $env:SAFKC_WORKBENCH='D:\my_workbench'; .\scripts\start_launcher.ps1
+SAFKC_WORKBENCH=D:/my_workbench bash D:/my_workbench/scripts/start_launcher.sh
+# Windows (PowerShell): $env:SAFKC_WORKBENCH='D:\my_workbench'
+#                       D:\my_workbench\scripts\start_launcher.ps1
 ```
+
+This runs **the copy step 1 put in `<root>/scripts/`**, not the template in the checkout — same content, but only the former belongs to your deployment. **Run it from the safkc checkout** (or set `SAFKC_CHECKOUT=<that checkout>`): the script finds `super_agent/` that way, and anywhere else it exits 2 with "not a super_agent checkout".
 
 With no root it says "build one first" and exits 2 — no traceback. Defaults are `mode=observe`, `source=none`: compute only, read nothing remote, so the first run proves the environment.
 
-`init` builds **two** config files and they are not interchangeable: `config/agent.json` is the private config (read automatically by the loader, keys projected through a fixed map) and `engine.json` is the engine config (passed to `--config`). **Engine-level settings such as the page port belong in `engine.json` only** — written into `agent.json` they are silently dropped: the page leg never comes up, nothing is reported, and `workbench_ui.url` never appears (measured).
+`init` builds **two** config files and they are not interchangeable: `config/agent.json` is the private config (read automatically by the loader; only the keys in its fixed map are projected out of it) and `engine.json` is the engine config (passed to `--config`). **The page port is only dependable in `engine.json`**: `workbench_ui` is not in `agent.json`'s map, so a normal deployment drops it and the page falls back to the default port. Passing `agent.json` as `--config` happens to work, because `config.load` deep-merges the whole file — that is a side effect, not the contract. **Do not rely on it.**
 
 **Check it came up (three criteria)**, in a second terminal:
 
