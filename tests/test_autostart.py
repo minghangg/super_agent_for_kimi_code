@@ -89,10 +89,19 @@ class VerifyTests(AutostartCase):
         self.assertTrue(any("解释器" in f for f in fails))
 
     def test_fails_on_missing_arg(self) -> None:
+        """A missing arg must be reported.
+
+        The written line carries ``--interval`` alone, so the assertion has to
+        look for the *absence* of the value. ``verify_vbs`` matches substrings,
+        and the temp path is random -- when it happened to contain ``45`` this
+        test passed for the wrong reason (measured: 1 fail in 12 runs). The value
+        is therefore made unforgeable by the path instead of relying on luck.
+        """
         spec = self.spec()
-        written = self.spec(args=["--interval"])
+        written = self.spec(args=["--interval", "--not-in-the-path-7f3a"])
         autostart.write_vbs(spec.startup_file,
                             autostart.render_vbs(written, "pythonw.exe"))
+        self.assertNotIn("7f3a", str(self.tmp))
         fails = autostart.verify_vbs(spec, "pythonw.exe")
         self.assertTrue(fails)
         self.assertTrue(any("参数缺失" in f for f in fails))
