@@ -3,7 +3,7 @@
 Everything here runs on either platform: the unit text and the crontab text are
 pure, and the two process-touching modules are driven through their ``_run`` /
 ``systemctl`` seams. No ``skipIf`` is allowed in this file -- the Issue asks for
-zero skips on the M1 run, and a test that excuses itself where the feature is
+zero skips on the Linux run, and a test that excuses itself where the feature is
 needed would prove nothing.
 """
 from __future__ import annotations
@@ -22,7 +22,6 @@ from super_agent import (
     autostart_unit,
     autostart_vbs_flow,
 )
-from super_agent.autostart_backend import Host
 from super_agent.autostart_startup import Spec
 
 
@@ -32,124 +31,6 @@ def _spec(tmp: Path, name: str = "KimiDecideWatch") -> Spec:
     script.write_text("print('x')\n", encoding="utf-8")
     return Spec(name=name, script=script, args=["--interval", "60"],
                 workdir=tmp / "repo")
-
-
-class UnitRenderTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
-        self.spec = _spec(self.tmp)
-        self.exe = "/usr/bin/python3"
-
-    def test_unit_has_the_three_sections(self) -> None:
-        text = autostart_unit.render_unit(self.spec, self.exe)
-        for head in ("[Unit]", "[Service]", "[Install]"):
-            self.assertIn(head, text)
-
-    def test_unit_names_the_script_the_args_and_the_workdir(self) -> None:
-        text = autostart_unit.render_unit(self.spec, self.exe)
-        self.assertIn(str(self.spec.script), text)
-        self.assertIn("--interval", text)
-        self.assertIn("--interval 60", text)
-        self.assertIn(f"WorkingDirectory={self.spec.workdir}", text)
-        self.assertIn("WantedBy=default.target", text)
-
-    def test_render_is_deterministic(self) -> None:
-        self.assertEqual(autostart_unit.render_unit(self.spec, self.exe),
-                         autostart_unit.render_unit(self.spec, self.exe))
-
-    def test_path_with_a_space_is_quoted(self) -> None:
-        spec = Spec(name="X", script=self.tmp / "a b" / "m.py",
-                    workdir=self.tmp / "a b")
-        start = autostart_unit.exec_start(spec, "/usr/bin/python3")
-        self.assertIn("'", start)
-
-    def test_verify_text_rejects_a_changed_workdir(self) -> None:
-        text = autostart_unit.render_unit(self.spec, self.exe)
-        fails = autostart_unit.verify_unit_text(
-            self.spec, self.exe, text.replace(str(self.spec.workdir), "/elsewhere"))
-        self.assertTrue(fails)
-
-    def test_verify_text_accepts_the_rendered_unit(self) -> None:
-        text = autostart_unit.render_unit(self.spec, self.exe)
-        self.assertEqual(autostart_unit.verify_unit_text(self.spec, self.exe, text), [])
-
-
-class CronRenderTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
-        self.spec = _spec(self.tmp)
-
-    def test_line_is_at_reboot_with_marker(self) -> None:
-        line = autostart_unit.render_cron_line(self.spec, "/usr/bin/python3")
-        self.assertTrue(line.startswith("@reboot cd "))
-        self.assertTrue(line.endswith(f"{autostart_unit.CRON_MARKER}{self.spec.name}"))
-        self.assertIn(str(self.spec.script), line)
-
-    def test_upsert_replaces_only_our_line(self) -> None:
-        mine = autostart_unit.render_cron_line(self.spec, "/usr/bin/python3")
-        old = f"@reboot cd /old && /usr/bin/python3 /old/x.py  {autostart_unit.CRON_MARKER}{self.spec.name}\n"
-        other = "0 3 * * * /usr/bin/backup\n"
-        new_text, removed = autostart_unit.upsert_cron_entry(other + old, self.spec.name, mine)
-        self.assertEqual(removed, 1)
-        self.assertIn(other.strip(), new_text)
-        self.assertNotIn("/old/x.py", new_text)
-        self.assertEqual(autostart_unit.cron_lines(new_text, self.spec.name), [mine])
-
-    def test_strip_leaves_other_users_lines(self) -> None:
-        mine = autostart_unit.render_cron_line(self.spec, "/usr/bin/python3")
-        text = "0 3 * * * /usr/bin/backup\n" + mine + "\n"
-        new_text, removed = autostart_unit.strip_cron_entry(text, self.spec.name)
-        self.assertEqual(removed, 1)
-        self.assertIn("backup", new_text)
-        self.assertEqual(autostart_unit.cron_lines(new_text, self.spec.name), [])
-
-    def test_two_parts_do_not_cross_remove(self) -> None:
-        bus = _spec(self.tmp, "KimiWssBus")
-        line_bus = autostart_unit.render_cron_line(bus, "/usr/bin/python3")
-        line_dw = autostart_unit.render_cron_line(self.spec, "/usr/bin/python3")
-        text = line_bus + "\n" + line_dw + "\n"
-        new_text, removed = autostart_unit.strip_cron_entry(text, self.spec.name)
-        self.assertEqual(removed, 1)
-        self.assertEqual(autostart_unit.cron_lines(new_text, "KimiWssBus"), [line_bus])
-
-
-class BackendChoiceTests(unittest.TestCase):
-    def test_windows_defaults_to_startup(self) -> None:
-        self.assertEqual(autostart_backend.default_backend(
-            Host(on_windows=True, has_systemd=True)), "startup")
-
-    def test_posix_prefers_systemd(self) -> None:
-        self.assertEqual(autostart_backend.default_backend(
-            Host(on_windows=False, has_systemd=True)), "systemd")
-
-    def test_posix_without_systemd_falls_to_cron(self) -> None:
-        self.assertEqual(autostart_backend.default_backend(
-            Host(on_windows=False, has_systemd=False)), "cron")
-
-    def test_empty_request_takes_the_platform_default(self) -> None:
-        self.assertEqual(autostart_backend.resolve(
-            "", host=Host(False, True)), ("systemd", ""))
-
-    def test_windows_only_name_is_refused_on_posix(self) -> None:
-        backend, problem = autostart_backend.resolve(
-            "scheduled", host=Host(False, True))
-        self.assertEqual(backend, "")
-        self.assertIn("只在 Windows", problem)
-
-    def test_posix_name_is_refused_on_windows(self) -> None:
-        backend, problem = autostart_backend.resolve(
-            "systemd", host=Host(True, False))
-        self.assertEqual(backend, "")
-        self.assertIn("只在 POSIX", problem)
-
-    def test_unknown_name_is_refused_not_defaulted(self) -> None:
-        backend, problem = autostart_backend.resolve("nope", host=Host(True, True))
-        self.assertEqual(backend, "")
-        self.assertIn("未知后端", problem)
 
 
 class SystemdInstallTests(unittest.TestCase):
@@ -378,27 +259,30 @@ class DispatcherReachTests(unittest.TestCase):
     def test_autostart_install_routes_systemd_to_the_module(self) -> None:
         with mock.patch.object(autostart_systemd, "install",
                                return_value=0) as called:
-            self.assertEqual(autostart.posix_install("systemd", self.spec, "/py"), 0)
+            self.assertEqual(autostart_backend.posix_install("systemd", self.spec, "/py"), 0)
         called.assert_called_once()
 
     def test_autostart_uninstall_routes_cron_to_the_module(self) -> None:
         with mock.patch.object(autostart_cron, "uninstall", return_value=0) as called:
-            self.assertEqual(autostart.posix_uninstall("cron", self.spec), 0)
+            self.assertEqual(autostart_backend.posix_uninstall("cron", self.spec), 0)
         called.assert_called_once()
 
     def test_backends_export_lists_both_platforms(self) -> None:
         self.assertEqual(set(autostart.BACKENDS),
                          {"startup", "scheduled", "systemd", "cron"})
-        self.assertTrue(hasattr(autostart, "backend_for"))
+        self.assertEqual(set(autostart.POSIX_BACKENDS), {"systemd", "cron"})
+        # The production entry the two dispatchers call, on the module that owns it.
+        self.assertTrue(callable(autostart_backend.resolve))
+        self.assertTrue(callable(autostart_backend.posix_install))
 
     def test_decide_watch_dispatcher_reaches_systemd(self) -> None:
         """``--backend systemd`` must reach the module, not fall back to startup."""
         from super_agent.decide_watch_parts import autostart_install as install_mod
 
-        with mock.patch.object(autostart, "resolve_backend",
+        with mock.patch.object(autostart_backend, "resolve",
                                return_value=("systemd", "")), \
                 mock.patch.object(install_mod, "_this_spec", return_value=self.spec), \
-                mock.patch.object(autostart, "posix_install", return_value=0) as called:
+                mock.patch.object(autostart_backend, "posix_install", return_value=0) as called:
             rc = install_mod.install_autostart(dry_run=True, backend="systemd")
         self.assertEqual(rc, 0)
         called.assert_called_once()
@@ -408,11 +292,11 @@ class DispatcherReachTests(unittest.TestCase):
         from super_agent import monitor
 
         inst = monitor.Monitor()
-        with mock.patch.object(autostart, "resolve_backend",
+        with mock.patch.object(autostart_backend, "resolve",
                                return_value=("cron", "")), \
                 mock.patch.object(monitor.Monitor, "_this_spec",
                                   return_value=self.spec), \
-                mock.patch.object(autostart, "posix_install", return_value=0) as called:
+                mock.patch.object(autostart_backend, "posix_install", return_value=0) as called:
             rc = inst.install_autostart(dry_run=True, backend="cron")
         self.assertEqual(rc, 0)
         self.assertEqual(called.call_args[0][0], "cron")

@@ -63,6 +63,11 @@ def default_backend(host: Host) -> str:
     return "systemd" if host.has_systemd else "cron"
 
 
+def detect_default(*, which=None) -> str:
+    """The backend name this host would use, probed now. A one-line convenience."""
+    return default_backend(detect(which=which) if which else detect())
+
+
 def resolve(requested: str, *, host: Host | None = None) -> tuple[str, str]:
     """``(backend, problem)``. ``problem`` is non-empty only when the ask cannot work.
 

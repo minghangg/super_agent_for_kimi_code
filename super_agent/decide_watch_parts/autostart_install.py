@@ -22,7 +22,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from .. import autostart
+from .. import autostart, autostart_backend
 from .. import autostart_vbs_flow as _vbs_flow
 
 #: Set by :func:`bind`. Module-level accessors, not parameters, so the signatures
@@ -90,7 +90,7 @@ def windowless_python() -> tuple[str, str]:
 
 def _this_spec() -> autostart.Spec:
     """本进程的自启定义（startup 后端用；两个后端共用同一份 name/script/workdir）。"""
-    exe, note = _windowless()
+    _exe, note = _windowless()
     return autostart.Spec(name=AUTOSTART_NAME(), script=_module_path(),
                           args=[], workdir=_workspace_root(), execute_note=note)
 
@@ -98,13 +98,13 @@ def _this_spec() -> autostart.Spec:
 def _norm_backend(backend: str) -> str:
     """归一化后端名；空＝按本机平台选（#204）。
 
-    平台相关的选择留在 :func:`autostart.resolve_backend`：本函数只管把用户
+    平台相关的选择留在 :func:`autostart_backend.resolve`：本函数只管把用户
     写的名字收成小写，并在名字在本机不成立时退回本机默认后端（原行为）。
     """
-    name, problem = autostart.resolve_backend(backend)
+    name, problem = autostart_backend.resolve(backend)
     if problem:
         print(f"[autostart] {problem}", file=sys.stderr)
-        return autostart.backend_for()
+        return autostart_backend.detect_default()
     return name
 
 
@@ -143,7 +143,7 @@ def install_autostart(dry_run: bool = False, backend: str = "") -> int:
         # backend renders, so the definition of "what to install" stays single.
         spec = _this_spec()
         exe = sys.executable
-        return autostart.posix_install(backend, spec, exe, dry_run=dry_run)
+        return autostart_backend.posix_install(backend, spec, exe, dry_run=dry_run)
     spec = task_spec()
     if spec.get("execute_note"):
         print("[autostart] 警告：%s" % spec["execute_note"], file=sys.stderr)
@@ -197,7 +197,7 @@ def uninstall_autostart(backend: str = "", dry_run: bool = False) -> int:
     if backend == "startup":
         return startup_uninstall(dry_run=dry_run)
     if backend in autostart.POSIX_BACKENDS:
-        return autostart.posix_uninstall(backend, _this_spec(), dry_run=dry_run)
+        return autostart_backend.posix_uninstall(backend, _this_spec(), dry_run=dry_run)
     # R2-1（QA 二轮）：scheduled 分支此前**没有** dry_run 判断，`--dry-run` 仍会
     # 执行 `Unregister-ScheduledTask` —— 而目标是**在役任务**，一旦误用等于把正在跑的
     # 自启拆掉。干跑必须早退，绝不能走到 _ps_json。
@@ -218,5 +218,5 @@ def uninstall_autostart(backend: str = "", dry_run: bool = False) -> int:
 
 # The definition and read-back live in :mod:`task_spec`; kept importable here
 # because ``decide_watch`` resolves these names by name on this module.
-from .task_spec import task_spec, query_task, verify_task, print_spec  # noqa: E402,F401
+from .task_spec import print_spec, query_task, task_spec, verify_task
 

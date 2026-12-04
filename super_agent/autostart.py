@@ -44,7 +44,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import autostart_cmdline, autostart_startup as startup_mod
+from . import autostart_cmdline
+from . import autostart_startup as startup_mod
 
 EXIT_OK = 0
 # QA18-3：8 是 `--send-mode` 的预留位（`decide_watch.py:366` 注释明写「勿混」），
@@ -63,7 +64,10 @@ EXIT_VERIFY_UNPARSABLE = 22
 #: The four backend names live beside the choice that produces them
 #: (:mod:`super_agent.autostart_backend`, #204). ``decide_watch`` and ``monitor``
 #: read this tuple as their argparse ``choices``, so it must not fork.
-from .autostart_backend import BACKENDS, POSIX_BACKENDS  # noqa: E402
+from . import autostart_backend
+
+BACKENDS = autostart_backend.BACKENDS
+POSIX_BACKENDS = autostart_backend.POSIX_BACKENDS
 DEFAULT_BACKEND = "startup"
 
 VBS_ENCODING = "utf-16-le"
@@ -493,13 +497,7 @@ def verify(parts: list[str], *, script: Path | None = None,
         elif task.state == "wrong_part":
             mismatches.append(part)
             verdict = "否"
-        elif task.state == "unparsable":
-            unparsable.append(part)
-            verdict = "不可判"
-        elif scr.state != "ok":
-            unparsable.append(part)
-            verdict = "不可判"
-        elif proc.state == "unparsable":
+        elif task.state == "unparsable" or scr.state != "ok" or proc.state == "unparsable":
             unparsable.append(part)
             verdict = "不可判"
         elif proc.state == "duplicate":
@@ -596,31 +594,9 @@ def register(part: str, *, apply: bool, root: Path) -> int:
     return verify(parts, root=root)
 
 
-def backend_for(host=None) -> str:
-    """The backend this host would use when the caller names none (#204)."""
-    from . import autostart_backend as selected
-
-    return selected.default_backend(host or selected.detect())
-
-
-def resolve_backend(requested: str, host=None) -> tuple[str, str]:
-    """``(backend, problem)`` -- see :func:`autostart_backend.resolve`."""
-    from . import autostart_backend as selected
-
-    return selected.resolve(requested, host=host)
-
-
-def posix_install(backend: str, spec, exe: str, *, dry_run: bool = False) -> int:
-    """Install through ``systemd`` or ``cron`` (#204)."""
-    from . import autostart_backend as selected
-
-    return selected.posix_install(backend, spec, exe, dry_run=dry_run)
-
-
-def posix_uninstall(backend: str, spec, *, dry_run: bool = False) -> int:
-    from . import autostart_backend as selected
-
-    return selected.posix_uninstall(backend, spec, dry_run=dry_run)
+# The POSIX backends are used through :mod:`super_agent.autostart_backend`
+# directly (#204): a forwarding function per call would be a second name for one
+# subject, and ``autostart_backend`` is one import away for every caller.
 
 
 def build_parser() -> argparse.ArgumentParser:

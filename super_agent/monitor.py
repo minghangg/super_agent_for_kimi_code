@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import autostart as autostart
+from . import autostart_backend
 from . import autostart_vbs_flow as _vbs_flow
 from .session_map_io import read_json
 from . import bus as BUSD
@@ -238,10 +239,10 @@ class Monitor:
                               execute_note=note)
 
     def _norm_backend(self, backend: str) -> str:
-        name, problem = autostart.resolve_backend(backend)
+        name, problem = autostart_backend.resolve(backend)
         if problem:
             print(f"[autostart] {problem}", file=sys.stderr)
-            return autostart.backend_for()
+            return autostart_backend.detect_default()
         return name
 
     def task_spec(self) -> dict:
@@ -292,7 +293,7 @@ class Monitor:
         if backend in autostart.POSIX_BACKENDS:
             # #204: same ``Spec`` the startup backend renders, handed to
             # systemd --user / @reboot.
-            return autostart.posix_install(backend, self._this_spec(), sys.executable,
+            return autostart_backend.posix_install(backend, self._this_spec(), sys.executable,
                                            dry_run=dry_run)
         spec = self.task_spec()
         if spec.get("execute_note"):
@@ -335,7 +336,7 @@ class Monitor:
         if backend == "startup":
             return self.startup_uninstall(dry_run=dry_run)
         if backend in autostart.POSIX_BACKENDS:
-            return autostart.posix_uninstall(backend, self._this_spec(), dry_run=dry_run)
+            return autostart_backend.posix_uninstall(backend, self._this_spec(), dry_run=dry_run)
         if dry_run:
             print("[autostart] backend=scheduled（干跑，未卸载）："
                   "将执行 Unregister-ScheduledTask -TaskName '%s'" % AUTOSTART_NAME)
