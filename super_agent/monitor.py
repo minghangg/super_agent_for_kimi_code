@@ -18,11 +18,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import autostart as autostart
-from . import timefmt
 from . import bus as BUSD
 from . import direct as K
 from . import monitor_autostart as _monitor_autostart
 from . import session_alarm as alarm_mod
+from . import timefmt
 from .session_map_io import read_json
 
 AUTOSTART_NAME = "KimiMonitor"
