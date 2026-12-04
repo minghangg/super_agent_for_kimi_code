@@ -62,14 +62,23 @@ class RefusedHandleIsNotADeadPid(unittest.TestCase):
     """
 
     def _open_process_with_error(self, error: int):
-        """``openprocess_alive`` against a kernel32 whose OpenProcess fails."""
+        """``openprocess_alive`` against a kernel32 whose OpenProcess fails.
+
+        ``create=True`` on both patches is what makes this run on Linux (#203).
+        ``ctypes.WinDLL`` and ``ctypes.get_last_error`` are defined only under
+        ``if _os.name == "nt"`` in ``ctypes/__init__.py``, so ``patch.object``
+        without ``create`` raises ``AttributeError`` before the case body runs --
+        which would make the criterion "green with zero skips on Ubuntu"
+        unsatisfiable for the very test that pins the #201 r2 P0.
+        """
         import ctypes
 
         kernel32 = mock.MagicMock()
         kernel32.OpenProcess.return_value = None
-        with mock.patch.object(ctypes, "WinDLL", return_value=kernel32), \
+        with mock.patch.object(ctypes, "WinDLL", return_value=kernel32,
+                               create=True), \
                 mock.patch.object(ctypes, "get_last_error",
-                                 return_value=error):
+                                  return_value=error, create=True):
             return procs.openprocess_alive(4)
 
     def test_access_denied_means_alive(self):
