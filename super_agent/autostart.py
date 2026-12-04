@@ -44,7 +44,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import autostart_startup as startup_mod
+from . import autostart_cmdline, autostart_startup as startup_mod
 
 EXIT_OK = 0
 # QA18-3：8 是 `--send-mode` 的预留位（`decide_watch.py:366` 注释明写「勿混」），
@@ -60,29 +60,18 @@ EXIT_VERIFY_MISMATCH = 20
 EXIT_VERIFY_UNDECIDABLE = 21
 EXIT_VERIFY_UNPARSABLE = 22
 
-BACKENDS = ("startup", "scheduled")
+#: The four backend names live beside the choice that produces them
+#: (:mod:`super_agent.autostart_backend`, #204). ``decide_watch`` and ``monitor``
+#: read this tuple as their argparse ``choices``, so it must not fork.
+from .autostart_backend import BACKENDS, POSIX_BACKENDS  # noqa: E402
 DEFAULT_BACKEND = "startup"
 
 VBS_ENCODING = "utf-16-le"
 VBS_BOM = b"\xff\xfe"
 
-# ISS-101: the two things a login starts, and the script that starts them.
-# These are neutral names -- the task each one maps to is a deployment fact
-# and lives in ``agent_config`` (``autostart.tasks``).
-PARTS = ("wss_bus", "decide_watch")
+# The task names are a deployment fact (``agent_config: autostart.tasks``).
+PARTS = autostart_cmdline.PARTS
 SCRIPT_REL = ("new_workbench", "scripts", "start_bus_watch.ps1")
-
-# The comparison unit for the three-way check is the **absolute .py path
-# token** in a command line, never the basename: a basename is identical
-# wherever the file lives, so it cannot tell one checkout from another. The
-# quoted form is the only reliable shape when the path contains a space
-# (``D:\Program Files\...``); the unquoted form covers what ``Get-CimInstance``
-# prints for a path without one.
-_QUOTED_PY = re.compile(r'"([A-Za-z]:[\\/][^"]*?\.py)"')
-_UNQUOTED_PY = re.compile(r'(?<!")[A-Za-z]:[\\/][^"\s]*?\.py')
-_START_PROCESS = re.compile(r'^\s*Start-Process\b', re.IGNORECASE)
-_ROOT_ASSIGN = re.compile(r'^\s*\$root\s*=\s*(.+?)\s*$', re.IGNORECASE)
-_QUOTED_LITERAL = re.compile(r"""["']([^"']*\.py)["']""")
 
 
 # --------------------------------------------------- startup-folder backend
@@ -142,42 +131,15 @@ class Side:
     pid: int = 0
 
 
-def _normalize(path: str) -> str:
-    """Case-folded, symlink-resolved form -- what "same file" means here."""
-    return os.path.normcase(os.path.realpath(str(path)))
-
-
-def token_paths(command_line: str) -> list[str]:
-    """Every absolute ``.py`` path token in a command line, in order.
-
-    Two shapes merged: quoted (the only reliable form when the path contains a
-    space, e.g. ``D:\\Program Files\\...``) and bare. The tokens come back as
-    written -- no anchor is added, because a token already carries one.
-    """
-    text = command_line or ""
-    found: list[str] = []
-    for match in _QUOTED_PY.finditer(text):
-        found.append(match.group(1))
-    for match in _UNQUOTED_PY.finditer(text):
-        token = match.group(0)
-        if token not in found:
-            found.append(token)
-    return found
-
-
-def _single_token(command_line: str) -> tuple[str, str]:
-    """``(path, "")`` when exactly one token, else ``("", reason)``.
-
-    "Not exactly one" is an answer, not a gap to fill with the first hit:
-    taking the first makes the verdict depend on how the line happens to be
-    ordered.
-    """
-    tokens = token_paths(command_line)
-    if not tokens:
-        return "", "命令行里没有绝对 .py 路径"
-    if len(tokens) >= 2:
-        return "", f"命令行里有 {len(tokens)} 个绝对 .py 路径，多半目标，无法判定"
-    return tokens[0], ""
+# ISS-101 parsing lives in :mod:`super_agent.autostart_cmdline` (#204). The
+# names stay importable here because ``parse_script`` and ``_process_side`` call
+# them and the tests patch ``autostart._ps``; a second spelling is how one of
+# them ends up on a stale copy.
+_normalize = autostart_cmdline.normalize
+token_paths = autostart_cmdline.token_paths
+_single_token = autostart_cmdline.single_token
+_root_hops = autostart_cmdline.root_hops
+_short = autostart_cmdline.shorten
 
 
 def _powershell_exe() -> str:
@@ -260,86 +222,17 @@ def task_name(part: str) -> str:
     return name
 
 
-def _root_hops(text: str) -> tuple[int, str]:
-    """How many levels ``$root`` climbs from ``$PSScriptRoot``.
-
-    Only the shipped shape is understood -- ``$root = Resolve-Path (Join-Path
-    $PSScriptRoot '..\\..')``. Guessing a rewrite for any other expression is
-    how a parser starts inventing paths.
-    """
-    hops = -1
-    for line in text.splitlines():
-        match = _ROOT_ASSIGN.match(line)
-        if not match:
-            continue
-        rhs = match.group(1)
-        if "$PSScriptRoot" not in rhs:
-            return 0, "$root 不是由 $PSScriptRoot 推导的"
-        hops = rhs.count("..")
-    if hops < 0:
-        return 0, "脚本里没有 $root 赋值"
-    return hops, ""
-
-
 def parse_script(path: Path) -> tuple[dict, str]:
     """``({part: Side}, reason)`` for the script; reason is "" when it parsed.
 
-    Parsing, not rewriting: a ``Start-Process`` line either names a literal
-    ``.py`` or a ``$root\\...`` path whose root the script itself derives. Any
-    other shape is reported unparsable instead of guessed at, and a script with
-    no ``Start-Process`` at all is an error -- silently skipping it is how the
-    check would pass on a script that starts nothing.
+    The parsing itself lives in :mod:`super_agent.autostart_cmdline` (#204);
+    this wrapper only re-shapes its ``(target, script)`` pairs into ``Side``,
+    which is what ``verify`` consumes.
     """
-    if not path.is_file():
-        return {}, f"脚本不存在：{path}"
-    try:
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError as exc:
-        return {}, f"脚本读不出：{path}（{type(exc).__name__}）"
-
-    # "No start line" is checked before the root derivation: a script that
-    # starts nothing has no root worth resolving, and reporting the missing
-    # root first would name the symptom instead of the fault.
-    lines = [ln for ln in text.splitlines() if _START_PROCESS.match(ln)]
-    if not lines:
-        return {}, f"脚本内找不到启动行（{path}）"
-
-    hops, why = _root_hops(text)
+    parsed, why = autostart_cmdline.parse_script(path)
     if why:
-        return {}, f"脚本内无法解析 $root：{why}（{path}）"
-    root = path.parent
-    for _ in range(hops):
-        root = root.parent
-
-    out: dict = {}
-    for line in lines:
-        literals = [raw.strip() for raw in _QUOTED_LITERAL.findall(line)]
-        literals = [raw for raw in literals if raw.lower().endswith(".py")]
-        if not literals:
-            return {}, f"脚本内无法解析启动行：{line.strip()[:90]}（{path}）"
-        targets: list[str] = []
-        for raw in literals:
-            if "$root" in raw:
-                tail = raw.split("$root", 1)[1].lstrip("\\/").replace("\\", "/")
-                targets.append(str(root / tail))
-            elif re.match(r"^[A-Za-z]:[\\/]", raw):
-                targets.append(raw)
-            else:
-                return {}, f"脚本内无法解析启动行：{line.strip()[:90]}（{path}）"
-        if len(targets) >= 2:
-            return {}, (f"启动行里有 {len(targets)} 个 .py，多半目标，无法判定："
-                        f"{line.strip()[:90]}（{path}）")
-        target = targets[0]
-        stem = Path(target).stem.lower()
-        for part in PARTS:
-            # `<part>.py` is the direct form; `<part>_<suffix>.py` is the shim
-            # form (ISS-102: `wss_bus_safkc.py` is the injection shell in front
-            # of the safkc module). Both name the same part -- refusing the
-            # second shape made the check report "no start line" for a script
-            # that does start the bus.
-            if stem == part or stem.startswith(f"{part}_"):
-                out[part] = Side("ok", _normalize(target), str(path))
-    return out, ""
+        return {}, why
+    return {part: Side("ok", target, script) for part, (target, script) in parsed.items()}, ""
 
 
 def read_task(name: str) -> dict:
@@ -397,27 +290,8 @@ def read_processes(pattern: str = "wss_bus|decide_watch",
 
 
 def _short(path: str, root: Path | None) -> str:
-    """``<rootname>/<rel>`` inside the root; the full path otherwise.
-
-    Display only: the comparison already ran on the normalized form, so the
-    original casing comes from the token, not from a second resolution.
-    """
-    rel = None
-    if root:
-        try:
-            candidate = Path(path)
-            base = Path(os.path.realpath(str(root)))
-            real = Path(os.path.realpath(str(candidate)))
-            if os.path.normcase(str(base)) == os.path.normcase(str(real)):
-                rel = None
-            elif os.path.normcase(str(real)).startswith(
-                    os.path.normcase(str(base)) + os.sep):
-                rel = str(real)[len(str(base)) + 1:].replace("\\", "/")
-        except OSError:
-            rel = None
-    if rel is None:
-        return path
-    return f"{root.name}/{rel}"
+    """Display form of a path; the helper moved to ``autostart_cmdline`` (#204)."""
+    return autostart_cmdline.shorten(path, root)
 
 
 def _task_side(row: dict, root: Path | None, script: Path, part: str = "") -> Side:
@@ -720,6 +594,33 @@ def register(part: str, *, apply: bool, root: Path) -> int:
         return EXIT_OK
     # Registered means "and it checks out": the same check a caller would run.
     return verify(parts, root=root)
+
+
+def backend_for(host=None) -> str:
+    """The backend this host would use when the caller names none (#204)."""
+    from . import autostart_backend as selected
+
+    return selected.default_backend(host or selected.detect())
+
+
+def resolve_backend(requested: str, host=None) -> tuple[str, str]:
+    """``(backend, problem)`` -- see :func:`autostart_backend.resolve`."""
+    from . import autostart_backend as selected
+
+    return selected.resolve(requested, host=host)
+
+
+def posix_install(backend: str, spec, exe: str, *, dry_run: bool = False) -> int:
+    """Install through ``systemd`` or ``cron`` (#204)."""
+    from . import autostart_backend as selected
+
+    return selected.posix_install(backend, spec, exe, dry_run=dry_run)
+
+
+def posix_uninstall(backend: str, spec, *, dry_run: bool = False) -> int:
+    from . import autostart_backend as selected
+
+    return selected.posix_uninstall(backend, spec, dry_run=dry_run)
 
 
 def build_parser() -> argparse.ArgumentParser:

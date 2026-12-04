@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from .. import autostart
+from .. import autostart_vbs_flow as _vbs_flow
 
 #: Set by :func:`bind`. Module-level accessors, not parameters, so the signatures
 #: the workbench calls by name stay unchanged.
@@ -95,91 +96,35 @@ def _this_spec() -> autostart.Spec:
 
 
 def _norm_backend(backend: str) -> str:
-    """归一化后端名；空＝默认 startup（issue #18）。"""
-    b = (backend or "").strip().lower()
-    if not b:
-        return autostart.DEFAULT_BACKEND
-    if b not in autostart.BACKENDS:
-        print(f"[autostart] 未知后端 {backend!r}（可选：{'/'.join(autostart.BACKENDS)}）",
-              file=sys.stderr)
-        return autostart.DEFAULT_BACKEND
-    return b
+    """归一化后端名；空＝按本机平台选（#204）。
+
+    平台相关的选择留在 :func:`autostart.resolve_backend`：本函数只管把用户
+    写的名字收成小写，并在名字在本机不成立时退回本机默认后端（原行为）。
+    """
+    name, problem = autostart.resolve_backend(backend)
+    if problem:
+        print(f"[autostart] {problem}", file=sys.stderr)
+        return autostart.backend_for()
+    return name
 
 
 def startup_install(dry_run: bool = False) -> int:
-    """startup 后端安装（幂等 ＋ 回读校验 ＋ 失败非零）。"""
-    spec = _this_spec()
+    """startup 后端安装（幂等 ＋ 回读校验 ＋ 失败非零）。
+
+    流程在 :mod:`super_agent.autostart_vbs_flow`（#204）：``monitor`` 曾各留一份。
+    """
     exe, note = _windowless()
-    if note:
-        print(f"[autostart] 警告：{note}", file=sys.stderr)
-    text = autostart.render_vbs(spec, exe)
-    path = spec.startup_file
-    if dry_run:
-        print("[autostart] backend=startup（干跑，未落盘）")
-        print(f"  target : {path}")
-        print("  encode : UTF-16LE + BOM")
-        print("  content:")
-        for ln in text.splitlines():
-            print("    " + ln)
-        exists = path.is_file()
-        print(f"[autostart] 当前状态：{'已存在' if exists else '未安装'}")
-        return EXIT_OK
-
-    if path.is_file():
-        try:
-            old = autostart.read_vbs(path)
-        except OSError as exc:
-            old = ""
-            print(f"[autostart] 读取现有文件失败（将覆盖）：{exc}", file=sys.stderr)
-        if old == text:
-            print("[autostart] 已安装（内容一致，跳过）")
-            return EXIT_OK
-        print("[autostart] 已安装但内容不一致 ⇒ 覆盖，变更点：")
-        for d in autostart.diff_summary(old, text):
-            print("  " + d)
-
-    try:
-        autostart.write_vbs(path, text)
-    except OSError as exc:
-        print(f"[autostart] 写盘失败：{type(exc).__name__}: {exc}", file=sys.stderr)
-        return EXIT_STARTUP_INSTALL_FAILED
-
-    fails = autostart.verify_vbs(spec, exe)
-    if fails:
-        print("[autostart] 写入后回读校验失败：", file=sys.stderr)
-        for f in fails:
-            print("  x " + f, file=sys.stderr)
-        return EXIT_STARTUP_INSTALL_FAILED
-    print(f"[autostart] 安装成功并已回读验证：{path}")
-    return EXIT_OK
+    return _vbs_flow.install(_this_spec(), exe, note, dry_run=dry_run,
+                             exit_failed=EXIT_STARTUP_INSTALL_FAILED)
 
 
 def startup_uninstall(dry_run: bool = False) -> int:
     """startup 后端卸载（幂等 ＋ 回读查无）。
 
-    QA18-4：`--uninstall-autostart --dry-run` 曾**仍真删**。现在 dry_run
-    只打印将删除的路径，不落盘。
+    QA18-4：`--uninstall-autostart --dry-run` 曾**仍真删**；干跑语义在共享模块里。
     """
-    spec = _this_spec()
-    path = spec.startup_file
-    if dry_run:
-        print("[autostart] backend=startup（干跑，不删除）")
-        print(f"  would remove : {path}")
-        print(f"[autostart] 当前状态：{'存在（真跑会删）' if path.is_file() else '不存在（无需删）'}")
-        return EXIT_OK
-    if not path.is_file():
-        print("[autostart] 未安装（文件不存在），无需卸载")
-        return EXIT_OK
-    try:
-        path.unlink()
-    except OSError as exc:
-        print(f"[autostart] 删除失败：{type(exc).__name__}: {exc}", file=sys.stderr)
-        return EXIT_STARTUP_UNINSTALL_FAILED
-    if path.is_file():
-        print(f"[autostart] 卸载后文件仍存在：{path}", file=sys.stderr)
-        return EXIT_STARTUP_UNINSTALL_FAILED
-    print(f"[autostart] 已卸载（回读确认查无）：{path}")
-    return EXIT_OK
+    return _vbs_flow.uninstall(_this_spec().startup_file, dry_run=dry_run,
+                               exit_failed=EXIT_STARTUP_UNINSTALL_FAILED)
 
 
 
@@ -193,6 +138,12 @@ def install_autostart(dry_run: bool = False, backend: str = "") -> int:
     backend = _norm_backend(backend)
     if backend == "startup":
         return startup_install(dry_run=dry_run)
+    if backend in autostart.POSIX_BACKENDS:
+        # #204: systemd --user / @reboot both take the same ``Spec`` the startup
+        # backend renders, so the definition of "what to install" stays single.
+        spec = _this_spec()
+        exe = sys.executable
+        return autostart.posix_install(backend, spec, exe, dry_run=dry_run)
     spec = task_spec()
     if spec.get("execute_note"):
         print("[autostart] 警告：%s" % spec["execute_note"], file=sys.stderr)
@@ -245,6 +196,8 @@ def uninstall_autostart(backend: str = "", dry_run: bool = False) -> int:
     backend = _norm_backend(backend)
     if backend == "startup":
         return startup_uninstall(dry_run=dry_run)
+    if backend in autostart.POSIX_BACKENDS:
+        return autostart.posix_uninstall(backend, _this_spec(), dry_run=dry_run)
     # R2-1（QA 二轮）：scheduled 分支此前**没有** dry_run 判断，`--dry-run` 仍会
     # 执行 `Unregister-ScheduledTask` —— 而目标是**在役任务**，一旦误用等于把正在跑的
     # 自启拆掉。干跑必须早退，绝不能走到 _ps_json。
