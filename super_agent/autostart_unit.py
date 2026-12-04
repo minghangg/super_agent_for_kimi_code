@@ -31,8 +31,8 @@ def unit_name(name: str) -> str:
 
 
 def exec_start(spec: Spec, exe: str) -> str:
-    """``ExecStart=`` value: interpreter, script and args, each quoted if needed."""
-    words = [str(exe), str(spec.script)] + [str(a) for a in spec.args]
+    """``ExecStart=`` value: interpreter, entry and args, each quoted if needed."""
+    words = [str(exe)] + spec.entry_words() + [str(a) for a in spec.args]
     return " ".join(shlex.quote(w) for w in words)
 
 
@@ -81,7 +81,7 @@ def render_cron_line(spec: Spec, exe: str) -> str:
     but in the wrong directory" is the same defect as "does not run".
     """
     cmd = " ".join(shlex.quote(w) for w in
-                   [str(exe), str(spec.script)] + [str(a) for a in spec.args])
+                   [str(exe)] + spec.entry_words() + [str(a) for a in spec.args])
     return (f"@reboot cd {shlex.quote(str(spec.workdir))} && {cmd}  "
             f"{CRON_MARKER}{spec.name}")
 

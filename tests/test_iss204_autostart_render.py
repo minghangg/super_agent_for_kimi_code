@@ -161,5 +161,45 @@ class CronShapeTests(unittest.TestCase):
         self.assertIsNotNone(autostart_cron.read_crontab)
 
 
+class ModuleEntryTests(unittest.TestCase):
+    """#204 r4: ``-m <module>`` entries must render on every backend.
+
+    Why this exists: ``super_agent.launcher`` cannot run by file path
+    (``ImportError: attempted relative import``), so the cron/unit renderers need
+    a module form. Rendering it correctly in one backend and wrongly in another
+    is the defect this pins.
+    """
+
+    def setUp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.spec = make_spec(Path(tmp), "KimiWssBus")
+        self.spec.module = "super_agent.launcher"
+        self.spec.args = ["--mode=assist"]
+
+    def test_entry_words_prefers_the_module(self) -> None:
+        self.assertEqual(self.spec.entry_words(), ["-m", "super_agent.launcher"])
+
+    def test_without_module_the_script_path_is_used(self) -> None:
+        spec = make_spec(Path("."), "X")
+        self.assertEqual(spec.entry_words(), [str(spec.script)])
+
+    def test_exec_start_carries_dash_m(self) -> None:
+        start = autostart_unit.exec_start(self.spec, "/usr/bin/python3")
+        self.assertIn("-m super_agent.launcher", start)
+        self.assertNotIn("launcher.py", start)
+
+    def test_cron_line_carries_dash_m(self) -> None:
+        line = autostart_unit.render_cron_line(self.spec, "/usr/bin/python3")
+        self.assertIn("-m super_agent.launcher", line)
+        self.assertNotIn("launcher.py", line)
+
+    def test_unit_and_cron_agree_on_the_entry(self) -> None:
+        exe = "/usr/bin/python3"
+        self.assertIn("-m super_agent.launcher",
+                      autostart_unit.render_unit(self.spec, exe))
+        self.assertIn("-m super_agent.launcher",
+                      autostart_unit.render_cron_line(self.spec, exe))
+
+
 if __name__ == "__main__":
     unittest.main()

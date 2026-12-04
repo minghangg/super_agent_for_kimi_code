@@ -39,10 +39,14 @@ class Spec:
     """「装什么」的唯一定义（两个后端共用）。"""
 
     name: str                  # KimiDecideWatch / KimiMonitor
-    script: Path               # 被启动的 .py 绝对路径
+    script: Path               # 被启动的 .py 绝对路径（module 为空时使用）
     args: list[str] = field(default_factory=list)   # 传给脚本的参数
     workdir: Path | None = None                     # 工作目录（默认脚本所在仓根）
     execute_note: str = ""     # pythonw 降级说明（空＝正常）
+    #: ``-m <module>`` 形式的入口（#204 r4）。``launcher`` 这类模块只能按模块名运行：
+    #: 按文件路径执行会 `ImportError: attempted relative import`。为空时沿用
+    #: ``script``；非空时 ``script`` 只用来推导默认 workdir，不参与命令行。
+    module: str = ""
 
     def __post_init__(self) -> None:
         self.script = Path(self.script).resolve()
@@ -55,9 +59,22 @@ class Spec:
         """`%APPDATA%\\...\\Startup\\<name>.vbs`（可在测试里用 APPDATA 覆盖）。"""
         return startup_dir() / f"{self.name}.vbs"
 
+    def entry_words(self) -> list[str]:
+        """The program followed by its own arguments, before any ``Spec.args``.
+
+        Two shapes, one place: ``-m <module>`` when a module is named, otherwise
+        the absolute script path. Every renderer (VBS, unit, crontab) asks this
+        so a new entry shape cannot be spelled correctly in one and wrongly in
+        the other.
+        """
+        if self.module:
+            return ["-m", self.module]
+        return [str(self.script)]
+
     def command_line(self) -> str:
         """`.vbs` 里实际执行的命令行（脚本路径与参数都加引号）。"""
-        parts = [f'"{self.script}"'] + [f'"{a}"' if " " in a else a for a in self.args]
+        parts = [f'"{w}"' if " " in w else w for w in self.entry_words()]
+        parts += [f'"{a}"' if " " in a else a for a in self.args]
         return " ".join(parts)
 
 
