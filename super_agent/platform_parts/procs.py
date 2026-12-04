@@ -50,9 +50,19 @@ def openprocess_alive(pid: int) -> bool | None:
     exited, and only ``STILL_ACTIVE`` (259) says the pid is a live one rather
     than a leftover object. Answers ``None`` when ctypes could not ask at all
     (a stripped build), which lets the caller fall back to ``tasklist``.
+
+    **A refused handle is not a dead pid.** ``OpenProcess`` fails with
+    ``ERROR_ACCESS_DENIED`` (5) when the process exists but belongs to another
+    account or is a protected system process - ``tasklist`` lists those (pid 4
+    among them). Only ``ERROR_INVALID_PARAMETER`` (87) proves the pid is gone.
+    Collapsing the two read 136 of 518 live pids on this machine as dead, which
+    let ``pidlock.is_stale`` take over a running engine's lock (QA P0, #201).
     """
     import ctypes
     from ctypes import wintypes
+
+    _ERROR_ACCESS_DENIED = 5
+    _ERROR_INVALID_PARAMETER = 87
 
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -65,7 +75,13 @@ def openprocess_alive(pid: int) -> bool | None:
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         handle = kernel32.OpenProcess(0x1000, False, int(pid))
         if not handle:
-            return False
+            error = ctypes.get_last_error()
+            if error == _ERROR_INVALID_PARAMETER:
+                return False
+            if error == _ERROR_ACCESS_DENIED:
+                # It exists; this account may not query it.
+                return True
+            return None
         try:
             code = wintypes.DWORD()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
@@ -77,11 +93,17 @@ def openprocess_alive(pid: int) -> bool | None:
         return None
 
 
-def tasklist_alive(pid: int) -> bool:
-    """``tasklist`` liveness - the probe that needs no ctypes and no PowerShell."""
+def tasklist_alive(pid: int) -> bool | None:
+    """``tasklist`` liveness - the probe that needs no ctypes and no PowerShell.
+
+    Returns ``None`` when the probe itself could not run. Answering ``False``
+    there would say "provably gone" about a question that was never asked, and
+    this is the fallback ``process_state`` reaches *because* the cheaper probe
+    already said "cannot tell" (QA P1, #201).
+    """
     done = _run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], 10)
     if done is None:
-        return False
+        return None
     out = (done.stdout or "").strip()
     return bool(out) and "no tasks" not in out.lower() and str(pid) in out
 

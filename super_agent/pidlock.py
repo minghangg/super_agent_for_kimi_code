@@ -38,8 +38,16 @@ def process_alive(pid: int) -> bool:
     Forwarder to :func:`super_agent.platform_parts.process_alive` (#201 batch 1):
     the five per-module copies this used to be one of disagreed about what a
     failed probe means, and the POSIX branch has to be right in one place.
+
+    Callers that must not read "no probe could tell" as "gone" use
+    :func:`process_state` instead; :meth:`PidLock.is_stale` does.
     """
     return _procs.process_alive(pid)
+
+
+def process_state(pid: int) -> bool | None:
+    """``True`` alive / ``False`` gone / ``None`` no probe could tell."""
+    return _procs.process_state(pid)
 
 
 def _wmic_cmdline(pid: int) -> str | None:
@@ -170,6 +178,16 @@ class PidLock:
         return payload
 
     def is_stale(self, info: dict | None = None) -> bool:
+        """True when the record's holder is provably gone or provably reused.
+
+        ``process_state`` - not ``process_alive`` - because the two "no" answers
+        are not the same question. ``False`` means the pid is gone and taking
+        over is right. ``None`` means no probe could tell; taking over then
+        would hand the single-instance guarantee to a second engine whenever a
+        probe merely broke, so an untellable pid is treated as the incumbent
+        (the same direction ``_cmdline_matches`` already takes when the command
+        line cannot be read).
+        """
         info = self.read() if info is None else info
         if not info:
             return True
@@ -178,8 +196,11 @@ class PidLock:
             pid = int(pid)
         except (TypeError, ValueError):
             return True
-        if not process_alive(pid):
+        state = process_state(pid)
+        if state is False:
             return True
+        if state is None:
+            return False
         return not _cmdline_matches(pid, str(info.get("cmdline_hash") or ""))
 
     def try_acquire(self) -> tuple[bool, dict]:

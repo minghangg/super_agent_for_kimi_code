@@ -52,6 +52,58 @@ class Liveness(unittest.TestCase):
             self.assertFalse(procs.process_alive(4321))
 
 
+class RefusedHandleIsNotADeadPid(unittest.TestCase):
+    """QA P0 on #201: ``err=5`` is "exists, may not ask", not "gone".
+
+    The measured symptom: 136 of 518 live pids on the reporting machine were
+    read as dead, and ``pidlock.is_stale`` then took over a running engine's
+    lock. Each error code gets its own case so a future simplification cannot
+    merge them again without turning one of these red.
+    """
+
+    def _open_process_with_error(self, error: int):
+        """``openprocess_alive`` against a kernel32 whose OpenProcess fails."""
+        import ctypes
+
+        kernel32 = mock.MagicMock()
+        kernel32.OpenProcess.return_value = None
+        with mock.patch.object(ctypes, "WinDLL", return_value=kernel32), \
+                mock.patch.object(ctypes, "get_last_error",
+                                 return_value=error):
+            return procs.openprocess_alive(4)
+
+    def test_access_denied_means_alive(self):
+        self.assertIs(self._open_process_with_error(5), True,
+                      "pid 4 exists; tasklist lists it, OpenProcess is refused")
+
+    def test_invalid_parameter_means_gone(self):
+        self.assertIs(self._open_process_with_error(87), False)
+
+    def test_any_other_error_means_unknown(self):
+        self.assertIsNone(self._open_process_with_error(6),
+                          "unexpected code must not be guessed either way")
+
+
+class TasklistKeepsTheThirdAnswer(unittest.TestCase):
+    """QA P1 on #201: the fallback must not turn "could not ask" into "gone"."""
+
+    def test_a_failed_spawn_is_unknown(self):
+        with mock.patch.object(procs.subprocess, "run",
+                               side_effect=OSError("spawn failed")):
+            self.assertIsNone(procs.tasklist_alive(4321))
+
+    def test_no_such_task_is_false(self):
+        done = mock.Mock(stdout='"no tasks are running"\r\n')
+        with mock.patch.object(procs.subprocess, "run", return_value=done):
+            self.assertIs(procs.tasklist_alive(4321), False)
+
+    def test_the_chain_propagates_unknown_from_both_probes(self):
+        with mock.patch.object(procs, "openprocess_alive",
+                               return_value=None), \
+                mock.patch.object(procs, "tasklist_alive", return_value=None):
+            self.assertIsNone(procs.process_state(4321))
+
+
 class Cmdline(unittest.TestCase):
     def test_proc_cmdline_reads_slash_proc_when_it_exists(self):
         if not Path("/proc/self/cmdline").exists():
@@ -120,6 +172,42 @@ class ByteLock(unittest.TestCase):
 
 class HostForwarders(unittest.TestCase):
     """Every moved name must still be patchable on the module that calls it."""
+
+    def test_a_live_but_unreadable_holder_is_not_taken_over(self):
+        """QA P0 on #201, end to end: the lock must not be handed to a second engine.
+
+        The recorded pid exists but no probe can tell - the state a refused
+        ``OpenProcess`` produced before the fix. ``is_stale`` must answer no:
+        taking over there is how a second engine starts next to a live one.
+        """
+        import json
+        import tempfile
+
+        from super_agent import pidlock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "engine.pid"
+            path.write_text(json.dumps({"pid": 4, "started_at": "t",
+                                        "cmdline_hash": "deadbeef"}),
+                            encoding="utf-8")
+            lock = pidlock.PidLock(path)
+            with mock.patch.object(pidlock, "process_state", return_value=None):
+                self.assertFalse(lock.is_stale())
+
+    def test_a_provably_gone_holder_is_stale(self):
+        import json
+        import tempfile
+
+        from super_agent import pidlock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "engine.pid"
+            path.write_text(json.dumps({"pid": 4, "started_at": "t",
+                                        "cmdline_hash": "deadbeef"}),
+                            encoding="utf-8")
+            lock = pidlock.PidLock(path)
+            with mock.patch.object(pidlock, "process_state", return_value=False):
+                self.assertTrue(lock.is_stale())
 
     def test_pidlock_forwarders_reach_the_platform_layer(self):
         from super_agent import pidlock
