@@ -22,7 +22,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from .. import autostart, autostart_backend
+from .. import autostart, autostart_backend, autostart_entry
 from .. import autostart_vbs_flow as _vbs_flow
 
 #: Set by :func:`bind`. Module-level accessors, not parameters, so the signatures
@@ -89,10 +89,25 @@ def windowless_python() -> tuple[str, str]:
 
 
 def _this_spec() -> autostart.Spec:
-    """本进程的自启定义（startup 后端用；两个后端共用同一份 name/script/workdir）。"""
+    """The autostart definition for this host (#204 r5).
+
+    The entry names ``python -m super_agent.launcher run``, not this file: the
+    script is a library whose host injects ten values, and argparse has no flag
+    for any of them (``missing_injections()`` vs ``--help``). Running it by path
+    fails with ``ImportError: attempted relative import``; running it with ``-m``
+    imports and then refuses for want of injections. ``launcher`` is the one
+    entry that assembles itself, so the unit and the ``@reboot`` line point
+    there -- ``autostart_entry`` holds the flag list and the reasons.
+
+    ``script`` stays this module's path because it is what derives the default
+    workdir and what the Windows ``startup``/``scheduled`` backends still name.
+    """
     _exe, note = _windowless()
-    return autostart.Spec(name=AUTOSTART_NAME(), script=_module_path(),
+    cfg = _config()
+    spec = autostart.Spec(name=AUTOSTART_NAME(), script=_module_path(),
                           args=[], workdir=_workspace_root(), execute_note=note)
+    return autostart_entry.spec_for(
+        spec, state=cfg.state_root, config_path=cfg.config_path)
 
 
 def _norm_backend(backend: str) -> str:
@@ -106,6 +121,20 @@ def _norm_backend(backend: str) -> str:
         print(f"[autostart] {problem}", file=sys.stderr)
         return autostart_backend.detect_default()
     return name
+
+
+def _report_entry_note(spec: autostart.Spec) -> None:
+    """Say what an omitted flag will resolve to, before anything is installed.
+
+    ``--mode``/``--source`` are only written when the deployment declares them,
+    and the config defaults are ``observe``/``none`` (#204 r5). An entry that
+    leaves both out therefore starts a login engine that reads everything and
+    acts on nothing -- exactly the "looks fine, does nothing" shape
+    ``fail_loud.md`` §2.3 forbids. Printing it keeps the decision visible where
+    the operator is, without inventing a value in the artifact.
+    """
+    if spec.entry_note:
+        print(f"[autostart] 注意：{spec.entry_note}", file=sys.stderr)
 
 
 def startup_install(dry_run: bool = False) -> int:
@@ -142,6 +171,7 @@ def install_autostart(dry_run: bool = False, backend: str = "") -> int:
         # #204: systemd --user / @reboot both take the same ``Spec`` the startup
         # backend renders, so the definition of "what to install" stays single.
         spec = _this_spec()
+        _report_entry_note(spec)
         exe = sys.executable
         return autostart_backend.posix_install(backend, spec, exe, dry_run=dry_run)
     spec = task_spec()

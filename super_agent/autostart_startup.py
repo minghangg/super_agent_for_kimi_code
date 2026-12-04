@@ -47,6 +47,10 @@ class Spec:
     #: 按文件路径执行会 `ImportError: attempted relative import`。为空时沿用
     #: ``script``；非空时 ``script`` 只用来推导默认 workdir，不参与命令行。
     module: str = ""
+    #: 装这个条目时该让操作者知道的事（#204 r5）。空＝无话可说。渲染器不读它，
+    #: 由安装路径打到 stderr —— 一处「配置没声明、于是按默认值跑」若只写在代码里，
+    #: 就是一个登录后空转的引擎。
+    entry_note: str = ""
 
     def __post_init__(self) -> None:
         self.script = Path(self.script).resolve()
@@ -177,8 +181,15 @@ def verify_vbs(spec: Spec, exe: str) -> list[str]:
     fails: list[str] = []
     if str(spec.workdir) not in text:
         fails.append(f"工作目录不符：期望含 {spec.workdir!r}")
-    if str(spec.script) not in text:
-        fails.append(f"脚本路径不符：期望含 {spec.script!r}")
+    # #204 r5 QA P2: with a ``module`` entry the command line names ``-m <module>``
+    # and not the script path, so comparing against ``spec.script`` reported a
+    # failure for every module-shaped spec. Ask ``entry_words`` -- the same
+    # function the renderers use -- so "what was written" and "what is expected"
+    # cannot become two different questions. The words are joined because a bare
+    # ``-m`` would match an unrelated flag.
+    entry = " ".join(spec.entry_words())
+    if entry not in text:
+        fails.append(f"入口不符：期望含 {entry!r}")
     if Path(exe).name not in text:
         fails.append(f"解释器不符：期望含 {Path(exe).name!r}")
     for a in spec.args:

@@ -1,0 +1,218 @@
+"""#204 r5: the POSIX entry must name something that can actually start.
+
+The r4 delivery rendered ``-m <module>`` correctly and had no production caller,
+so the unit still named ``decide_watch.py`` -- a library that refuses to run by
+path (``ImportError``) and refuses ``-m`` too (ten injections, no flags). The
+tests here pin the production decision rather than the rendering helper:
+
+* the launcher is the only self-sufficient entry, and the flags it needs are
+  global, i.e. **before** ``run``;
+* both production ``_this_spec`` callers produce it;
+* a flag whose value is unknown is omitted, never defaulted;
+* the read-back accepts what the renderer wrote for a module-shaped spec.
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from super_agent import autostart_entry, autostart_unit
+from super_agent.autostart_startup import Spec, render_vbs, verify_vbs
+
+LAUNCHER = "super_agent.launcher"
+
+
+def _spec(tmp: Path, name: str = "KimiDecideWatch") -> Spec:
+    script = tmp / "repo" / "super_agent" / "decide_watch.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("print('x')\n", encoding="utf-8")
+    return Spec(name=name, script=script, workdir=tmp / "repo")
+
+
+class LauncherArgsTests(unittest.TestCase):
+    def test_run_is_last(self) -> None:
+        """argparse hangs the global flags on the top-level parser (r3 P0)."""
+        args = autostart_entry.launcher_args(
+            mode="assist", source="live", state_dir="/s", config="/c",
+            allowlist="/a")
+        self.assertEqual(args[-1], "run")
+        for flag in ("--mode", "--source", "--state-dir", "--config", "--allowlist"):
+            self.assertLess(args.index(flag), args.index("run"))
+
+    def test_empty_values_are_omitted_not_defaulted(self) -> None:
+        args = autostart_entry.launcher_args(state_dir="/s")
+        self.assertEqual(args, ["--state-dir", "/s", "run"])
+
+    def test_whitespace_only_is_omitted(self) -> None:
+        self.assertEqual(autostart_entry.launcher_args(mode="   "), ["run"])
+
+    def test_every_flag_matches_the_launcher_parser(self) -> None:
+        """A flag the parser does not declare is ``unrecognized arguments``."""
+        from super_agent import launcher_cli
+
+        parser = launcher_cli.build_parser()
+        args = autostart_entry.launcher_args(
+            mode="assist", source="live", state_dir="/s", config="/c",
+            allowlist="/a")
+        parsed = parser.parse_args(list(args))
+        self.assertEqual(parsed.command, "run")
+        self.assertEqual(parsed.mode, "assist")
+        self.assertEqual(parsed.allowlist, "/a")
+
+
+class SpecForTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.spec = _spec(self.tmp)
+
+    def test_module_is_the_launcher(self) -> None:
+        spec = autostart_entry.spec_for(self.spec, state="/s", config_path="/c")
+        self.assertEqual(spec.module, LAUNCHER)
+        self.assertEqual(spec.entry_words(), ["-m", LAUNCHER])
+
+    def test_renderers_name_the_module_not_the_script(self) -> None:
+        spec = autostart_entry.spec_for(self.spec, state="/s", config_path="/c")
+        unit = autostart_unit.render_unit(spec, "/usr/bin/python3")
+        cron = autostart_unit.render_cron_line(spec, "/usr/bin/python3")
+        for text in (unit, cron):
+            self.assertIn(f"-m {LAUNCHER}", text)
+            self.assertNotIn("decide_watch.py", text)
+        self.assertIn("run", unit)
+
+    def test_absent_config_value_is_not_passed(self) -> None:
+        spec = autostart_entry.spec_for(self.spec, state="/s", config_path=None)
+        self.assertNotIn("--config", spec.args)
+
+    def test_mode_and_source_come_from_the_engine_config(self) -> None:
+        spec = autostart_entry.spec_for(
+            self.spec, state="/s", config_path=None,
+            config={"mode": "assist", "github": {"source": "live"}})
+        self.assertIn("assist", spec.args)
+        self.assertIn("live", spec.args)
+
+    def test_declared_allowlist_path_is_used(self) -> None:
+        cfg = self.tmp / "engine.json"
+        cfg.write_text(json.dumps(
+            {"engine": {"project_allowlist": "/declared/allowlist.json"}}),
+            encoding="utf-8")
+        spec = autostart_entry.spec_for(self.spec, state="/s", config_path=cfg)
+        self.assertIn("/declared/allowlist.json", spec.args)
+
+    def test_undeclared_mode_and_source_are_reported(self) -> None:
+        """Silent defaults are observe/none: a login engine that acts on nothing."""
+        spec = autostart_entry.spec_for(self.spec, state="/s", config_path=None)
+        self.assertIn("只读", spec.entry_note)
+        self.assertIn("不连 GitHub", spec.entry_note)
+
+    def test_declared_mode_and_source_produce_no_note(self) -> None:
+        spec = autostart_entry.spec_for(
+            self.spec, state="/s", config_path=None,
+            config={"mode": "assist", "github": {"source": "live"}})
+        self.assertEqual(spec.entry_note, "")
+
+
+class AllowlistDeclaredTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_missing_file_declares_nothing(self) -> None:
+        self.assertEqual(autostart_entry.allowlist_declared(self.tmp / "nope.json"), "")
+
+    def test_empty_arg_is_nothing(self) -> None:
+        self.assertEqual(autostart_entry.allowlist_declared(None), "")
+
+    def test_unparsable_file_raises_instead_of_reading_as_empty(self) -> None:
+        """'no allowlist' and 'cannot read the allowlist' must stay distinct."""
+        bad = self.tmp / "engine.json"
+        bad.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(autostart_entry.EntryConfigError):
+            autostart_entry.allowlist_declared(bad)
+
+    def test_unreadable_file_raises(self) -> None:
+        broken = self.tmp / "dir_as_file.json"
+        broken.mkdir()
+        with self.assertRaises(autostart_entry.EntryConfigError):
+            autostart_entry.allowlist_declared(broken)
+
+
+class ProductionSpecTests(unittest.TestCase):
+    """Both production constructors must produce a launcher entry."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_decide_watch_spec_points_at_the_launcher(self) -> None:
+        from super_agent.decide_watch_parts import autostart_install as mod
+
+        cfg = mock.Mock(autostart_name="DecisionWatch",
+                        state_root=self.tmp / "state",
+                        config_path=self.tmp / "engine.json",
+                        workspace_root=self.tmp / "ws")
+        mod.bind(config=lambda: cfg, windowless=lambda: ("/py", ""),
+                 ps_json=lambda *_a, **_k: (0, {}, ""),
+                 module_path=self.tmp / "super_agent" / "decide_watch.py")
+        spec = mod._this_spec()
+        self.assertEqual(spec.module, LAUNCHER)
+        self.assertEqual(spec.entry_words(), ["-m", LAUNCHER])
+        self.assertIn("--state-dir", spec.args)
+        self.assertEqual(spec.args[-1], "run")
+
+    def test_monitor_spec_points_at_the_launcher_without_a_config(self) -> None:
+        from super_agent import monitor
+
+        inst = monitor.Monitor(monitor.MonitorConfig(
+            state_root=self.tmp / "state", workspace_root=self.tmp / "ws"))
+        spec = inst._this_spec()
+        self.assertEqual(spec.module, LAUNCHER)
+        self.assertEqual(spec.args[-1], "run")
+        # This module reads no engine config file; a path invented here is a guess.
+        self.assertNotIn("--config", spec.args)
+
+
+class VbsReadBackTests(unittest.TestCase):
+    """QA P2: the read-back must accept what the renderer wrote for a module."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        patcher = mock.patch.dict("os.environ", {"APPDATA": str(self.tmp / "appdata")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.spec = _spec(self.tmp)
+
+    def test_module_entry_reads_back_clean(self) -> None:
+        self.spec.module = LAUNCHER
+        self.spec.args = ["run"]
+        from super_agent.autostart_startup import write_vbs
+
+        write_vbs(self.spec.startup_file, render_vbs(self.spec, "pythonw.exe"))
+        self.assertEqual(verify_vbs(self.spec, "pythonw.exe"), [])
+
+    def test_module_entry_still_catches_a_wrong_module(self) -> None:
+        from super_agent.autostart_startup import write_vbs
+
+        other = Spec(name=self.spec.name, script=self.spec.script,
+                     workdir=self.spec.workdir, module="super_agent.decide_watch")
+        write_vbs(other.startup_file, render_vbs(other, "pythonw.exe"))
+        fails = verify_vbs(self.spec, "pythonw.exe")
+        self.assertTrue(any("入口不符" in f for f in fails))
+
+    def test_script_entry_reads_back_clean(self) -> None:
+        from super_agent.autostart_startup import write_vbs
+
+        write_vbs(self.spec.startup_file, render_vbs(self.spec, "pythonw.exe"))
+        self.assertEqual(verify_vbs(self.spec, "pythonw.exe"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

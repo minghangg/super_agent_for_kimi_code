@@ -11,23 +11,19 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path
 
 from . import autostart as autostart
-from . import autostart_backend
-from . import autostart_vbs_flow as _vbs_flow
-from .session_map_io import read_json
+from . import timefmt
 from . import bus as BUSD
 from . import direct as K
-from . import paths as kimi_paths
+from . import monitor_autostart as _monitor_autostart
 from . import session_alarm as alarm_mod
-from . import timefmt
+from .session_map_io import read_json
 
 AUTOSTART_NAME = "KimiMonitor"
 AUTOSTART_ARGS = ["--interval", "45"]
@@ -232,125 +228,47 @@ class Monitor:
         except Exception as exc:  # noqa: BLE001
             print(f"monitor: 心跳未写入：{type(exc).__name__}: {exc}", flush=True)
 
+    def _autostart(self) -> _monitor_autostart.Autostart:
+        """The autostart flow, composed with this monitor's own facts.
+
+        The flow lives in :mod:`super_agent.monitor_autostart` (#204 r5): it
+        shares nothing with the polling half, and ``monitor.py`` is already past
+        the 300 logic-line target. Everything it needs is passed in, so it holds
+        no reference back here.
+        """
+        return _monitor_autostart.Autostart(
+            name=AUTOSTART_NAME, args=AUTOSTART_ARGS, workdir=self.base,
+            ps_json=self._ps_json, state_root=self.config.state_root,
+            supervisor_role=self.config.supervisor_role)
+
     def _this_spec(self) -> autostart.Spec:
-        exe, note = autostart.windowless_python()
-        return autostart.Spec(name=AUTOSTART_NAME, script=Path(__file__).resolve(),
-                              args=list(AUTOSTART_ARGS), workdir=self.base,
-                              execute_note=note)
+        """The autostart definition, pointed at the launcher (#204 r5)."""
+        return self._autostart()._spec()
 
     def _norm_backend(self, backend: str) -> str:
-        name, problem = autostart_backend.resolve(backend)
-        if problem:
-            print(f"[autostart] {problem}", file=sys.stderr)
-            return autostart_backend.detect_default()
-        return name
+        return self._autostart()._norm_backend(backend)
 
     def task_spec(self) -> dict:
-        """计划任务定义（scheduled 后端；注册与回读用同一份）。"""
-        exe, note = autostart.windowless_python()
-        script = str(Path(__file__).resolve())
-        return {"name": AUTOSTART_NAME, "execute": exe,
-                "arguments": '"%s" %s' % (script, " ".join(AUTOSTART_ARGS)),
-                "workdir": str(self.base), "script": script, "execute_note": note}
+        return self._autostart().task_spec()
 
     def query_task(self):
-        ps = (
-            "$ErrorActionPreference='Stop';"
-            "$t = Get-ScheduledTask -TaskName '%s' -ErrorAction SilentlyContinue;"
-            "if (-not $t) { Write-Output 'null'; exit 0 };"
-            "$a = $t.Actions[0];"
-            "$o = [ordered]@{ name=$t.TaskName; state=[string]$t.State;"
-            " execute=$a.Execute; arguments=$a.Arguments; workdir=$a.WorkingDirectory };"
-            "Write-Output ($o | ConvertTo-Json -Compress)"
-        ) % AUTOSTART_NAME
-        rc, obj, _raw = self._ps_json(ps)
-        return obj if rc == 0 and isinstance(obj, dict) else None
+        return self._autostart().query_task()
 
     def print_spec(self, spec: dict) -> None:
-        print("[autostart] 计划任务定义（干跑，未注册）：")
-        for k in ("name", "execute", "arguments", "workdir"):
-            print("  %-11s: %s" % (k, spec[k]))
-        print("  Trigger    : AtLogOn（登录时）")
-        print("  Settings   : AllowStartIfOnBatteries / DontStopIfGoingOnBatteries / Restart×3")
-        if spec.get("execute_note"):
-            print("  ⚠ %s" % spec["execute_note"], file=sys.stderr)
+        self._autostart().print_spec(spec)
 
     def startup_install(self, dry_run: bool = False) -> int:
-        exe, note = autostart.windowless_python()
-        return _vbs_flow.install(self._this_spec(), exe, note, dry_run=dry_run,
-                                 exit_failed=EXIT_STARTUP_INSTALL_FAILED)
+        return self._autostart().startup_install(dry_run=dry_run)
 
     def startup_uninstall(self, dry_run: bool = False) -> int:
         """QA18-4：uninstall 曾忽略 --dry-run 仍真删；干跑语义在共享模块里。"""
-        return _vbs_flow.uninstall(self._this_spec().startup_file, dry_run=dry_run,
-                                   exit_failed=EXIT_STARTUP_UNINSTALL_FAILED)
-
+        return self._autostart().startup_uninstall(dry_run=dry_run)
 
     def install_autostart(self, dry_run: bool = False, backend: str = "") -> int:
-        backend = self._norm_backend(backend)
-        if backend == "startup":
-            return self.startup_install(dry_run=dry_run)
-        if backend in autostart.POSIX_BACKENDS:
-            # #204: same ``Spec`` the startup backend renders, handed to
-            # systemd --user / @reboot.
-            return autostart_backend.posix_install(backend, self._this_spec(), sys.executable,
-                                           dry_run=dry_run)
-        spec = self.task_spec()
-        if spec.get("execute_note"):
-            print("[autostart] 警告：%s" % spec["execute_note"], file=sys.stderr)
-        if dry_run:
-            self.print_spec(spec)
-            print("[autostart] 当前注册状态：%s" % ("已存在" if self.query_task() else "未注册"))
-            print(f"[autostart] 真实注册需提升权限的终端（且属 {self.config.supervisor_role} 动作），本命令到此为止。")
-            return EXIT_OK
-        ps = (
-            "$ErrorActionPreference='Stop';"
-            "try {"
-            " $a = New-ScheduledTaskAction -Execute '%s' -Argument '%s' -WorkingDirectory '%s';"
-            " $t = New-ScheduledTaskTrigger -AtLogOn;"
-            " $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries"
-            " -DontStopIfGoingOnBatteries -RestartCount 3"
-            " -RestartInterval (New-TimeSpan -Minutes 1);"
-            " Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Settings $s -Force | Out-Null;"
-            " Write-Output '{\"ok\":true}'"
-            "} catch {"
-            " Write-Output ('{\"ok\":false,\"err\":' + (ConvertTo-Json ([string]$_.Exception.Message)) + '}')"
-            "}"
-        ) % (spec["execute"], spec["arguments"], spec["workdir"], spec["name"])
-        rc, obj, raw = self._ps_json(ps)
-        if rc != 0 or not isinstance(obj, dict) or not obj.get("ok"):
-            err = (obj or {}).get("err") if isinstance(obj, dict) else raw
-            print("[autostart] 注册失败：%s" % err, file=sys.stderr)
-            return EXIT_REGISTER_FAILED
-        actual = self.query_task()
-        if not actual:
-            print("[autostart] 注册返回成功，但回读查无任务", file=sys.stderr)
-            return EXIT_VERIFY_FAILED
-        print("[autostart] 注册成功并已回读验证：")
-        for k in ("name", "state", "execute", "arguments", "workdir"):
-            print("  %-11s: %s" % (k, actual.get(k)))
-        return EXIT_OK
+        return self._autostart().install(dry_run=dry_run, backend=backend)
 
     def uninstall_autostart(self, backend: str = "", dry_run: bool = False) -> int:
-        backend = self._norm_backend(backend)
-        if backend == "startup":
-            return self.startup_uninstall(dry_run=dry_run)
-        if backend in autostart.POSIX_BACKENDS:
-            return autostart_backend.posix_uninstall(backend, self._this_spec(), dry_run=dry_run)
-        if dry_run:
-            print("[autostart] backend=scheduled（干跑，未卸载）："
-                  "将执行 Unregister-ScheduledTask -TaskName '%s'" % AUTOSTART_NAME)
-            print("[autostart] 当前注册状态：%s" % ("已存在" if self.query_task() else "未注册"))
-            return EXIT_OK
-        ps = ("$ErrorActionPreference='Stop';"
-              "Unregister-ScheduledTask -TaskName '%s' -Confirm:$false -ErrorAction SilentlyContinue;"
-              "Write-Output '{}'") % AUTOSTART_NAME
-        self._ps_json(ps)
-        if self.query_task():
-            print("[autostart] 卸载后仍能查到任务 %s" % AUTOSTART_NAME, file=sys.stderr)
-            return EXIT_UNINSTALL_FAILED
-        print("[autostart] 已卸载（回读确认查无）")
-        return EXIT_OK
+        return self._autostart().uninstall(backend=backend, dry_run=dry_run)
 
     def fetch_sessions(self):
         """会话列表＋busy；bus 返回 None 时直连回落。"""
