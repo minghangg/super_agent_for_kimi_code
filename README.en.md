@@ -250,7 +250,7 @@ cat D:/my_workbench/data/workbench_ui.url
 # http://127.0.0.1:58733/?t=<token>
 ```
 
-- port `58733` by default; change it in the `--config` JSON with `{"workbench_ui": {"port": 58734}}` — **it does not read `agent.json`**: `workbench_ui` is not in the private file's mapping table, so writing it there does nothing;
+- port `58733` by default; change it in the `--config` JSON with `{"workbench_ui": {"port": 58734}}` — `workbench_ui` is not in the private file's mapping table, so a `workbench_ui` entry in `agent.json` is dropped and the page falls back to the default port;
 - same place to turn the page off: `{"workbench_ui": {"enabled": "off"}}` (`off`, `none`, `0`, `false` all work);
 - **the token is regenerated on every start**, so always read the address from this file — never hardcode it, never put it in a tracked file;
 - **standing login password** (#176): open `/login` and set one under "set login password" (it requires the `?t=` token, so whoever reaches the page first cannot claim it). Afterwards:

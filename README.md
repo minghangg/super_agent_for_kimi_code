@@ -181,7 +181,7 @@ python -m super_agent.cli inspect
 
 `SAFKC_ALLOWLIST` 那一行是 #205 补的：`init` 在根下建了空的 `allowlist.json`，但 `agent.json` 里没有 `github.allowlist_file`，不设这个变量引擎仍读本仓那份（填了根下的白名单也不生效）。三种接法任选：设 `SAFKC_ALLOWLIST`（可迁移）、在 `<根>/config/agent.json` 里写 `"github": {"allowlist_file": "<绝对路径>"}`（会把机器路径写进配置）、或 `--allowlist`（只对这一次有效）。
 
-**`agent.json` 不是 `--config`。** `init` 生成两个文件：`config/agent.json`（私有配置，加载器 `agent_config` 自动读，键按固定映射表投影）与 `engine.json`（引擎配置，作为 `--config` 传入）。页面端口、`workbench_ui` 这类引擎级段只认后者——写进 `agent.json` 时页面腿会静默不起、无报错、`workbench_ui.url` 也不出现（实测）。模板里的 `SAFKC_ENGINE` 默认就指向 `<根>/engine.json`。
+**`agent.json` 不是 `--config`。** `init` 生成两个文件：`config/agent.json`（私有配置，加载器 `agent_config` 自动读，键按固定映射表投影）与 `engine.json`（引擎配置，作为 `--config` 传入）。页面端口、`workbench_ui` 这类引擎级段只认后者——写进 `agent.json` 时那一项会被丢弃，页面落默认端口（端口是否可用是另一回事，见下文「已知缺陷」）。模板里的 `SAFKC_ENGINE` 默认就指向 `<根>/engine.json`。
 
 回收站地址可配（`paths.trash_root`，全局共用、不分项目）：不配置就是 `<root>/trash`，改了地址**不迁移已有内容**，旧目录原地不动。`inspect` 的 `evidence.trash` 报实际路径与来源（`config`／`default`），`doctor` 的 `workbench` 行打 `trash=… trash_source=…`。
 
@@ -262,7 +262,7 @@ cat D:/my_workbench/data/workbench_ui.url
 # http://127.0.0.1:58733/?t=<token>
 ```
 
-- 端口默认 `58733`；要改就在 `--config` 那份 JSON 里写 `{"workbench_ui": {"port": 58734}}`——**它不认 `agent.json`**，`workbench_ui` 不在私有配置的映射表里，写在那里等于没写；
+- 端口默认 `58733`；要改就在 `--config` 那份 JSON 里写 `{"workbench_ui": {"port": 58734}}`——`workbench_ui` 不在私有配置的映射表里，写进 `agent.json` 的那一项会被丢弃，页面落默认端口；
 - 同理关页面：`--config` 那份里写 `{"workbench_ui": {"enabled": "off"}}`（`off`／`none`／`0`／`false` 等价）；
 - **token 每次启动重新生成**，所以地址永远从这个文件读，不要硬编码、也不要存进任何被跟踪的文件；
 - **常驻登录密码**（#176）：打开 `/login`，在「设置登录密码」里设一个（需带 `?t=` 令牌，防止先到者抢设）。之后：
