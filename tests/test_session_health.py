@@ -12,8 +12,8 @@ client: the probe is injected. So the tests pin exactly that contract:
 * ``exit_of`` maps only ``ok``/``dead`` to 0/1, everything else to 2;
 * an empty ``--key`` on the CLI is a parameter error (exit 3).
 
-Every table goes under ``C:/tmp/iss25_2``; the live ``state/`` is never read
-or written. Run: ``python -m pytest tests/test_session_health.py -q``
+Every table goes under ``<tempdir>/iss25_2`` (#209: a drive-letter root is a
+plain file name on POSIX); the live ``state/`` is never read or written. Run: ``python -m pytest tests/test_session_health.py -q``
 """
 from __future__ import annotations
 

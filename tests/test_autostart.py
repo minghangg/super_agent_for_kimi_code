@@ -9,8 +9,10 @@ The module is a verbatim port, so these tests pin the contract the two callers
 * ``diff_summary`` reports nothing for identical text and caps at six lines;
 * ``Spec`` resolves ``script``/``workdir`` in ``__post_init__``.
 
-Every file goes under ``C:/tmp/iss25_1``; ``APPDATA`` is redirected there so the
-real startup folder and scheduled tasks are never touched. Run:
+Every file goes under ``<tempdir>/iss25_1`` (#209: a drive-letter root was a
+plain file name on POSIX, which left a stray ``C:`` directory in the checkout);
+``APPDATA`` is redirected there so the real startup folder and scheduled tasks
+are never touched. Run:
 ``python -m pytest tests/test_autostart.py -q``
 """
 from __future__ import annotations

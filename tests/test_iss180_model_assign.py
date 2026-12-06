@@ -31,6 +31,8 @@ import unittest
 import urllib.error
 import urllib.request
 
+import kimi_config_support
+
 from super_agent import workbench_config_models as models_mod
 from super_agent import workbench_config_table as models
 from super_agent import workbench_ui_config_models as section
@@ -38,7 +40,6 @@ from super_agent import workbench_ui_config_page as page_mod
 from super_agent import workbench_ui_serve as serve
 from super_agent import workbench_ui_view as view
 from tests import iss180_support as support
-import kimi_config_support
 
 TOKEN = "tok-180-model"
 

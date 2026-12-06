@@ -79,7 +79,7 @@ class RestartReleasesThePort(unittest.TestCase):
 
     def test_workbench_ui_can_restart_on_its_own_port(self):
         self._round_trip(lambda address: workbench_ui_serve._Server(
-            address, token="t", inspect=lambda: {}))
+            address, token="t", inspect=dict))
 
 
 class TakeoverIsStillRefused(unittest.TestCase):

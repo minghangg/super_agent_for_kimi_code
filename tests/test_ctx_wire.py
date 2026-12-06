@@ -17,9 +17,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from super_agent import direct
-
 import kimi_config_support
+
+from super_agent import direct
 
 SID = "session_iss94_probe"
 

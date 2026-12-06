@@ -35,7 +35,7 @@ os.environ["SAFKC_AGENT_CONFIG"] = str(ROOT / "tests" / "no-such-agent.json")
 _tmp = os.environ.get("TEMP") or os.environ.get("TMP") or ""
 if _tmp:
     os.environ["TEMP"] = os.environ["TMP"] = os.path.realpath(_tmp)
-import tempfile as _tempfile  # noqa: E402  (after the pin above, which it reads)
+import tempfile as _tempfile
 
 _tempfile.tempdir = os.path.realpath(_tempfile.gettempdir())
 

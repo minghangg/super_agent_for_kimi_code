@@ -16,8 +16,8 @@ four runtime paths are all injected. So the tests pin exactly that contract:
   literal is assembled from fragments (privacy gate) -- the value is what
   consumers match on, so a fragment typo must fail here, not in production.
 
-Every fixture goes under ``C:/tmp/iss25_3``; the live ``state/`` is never read or
-written. Run: ``python -m pytest tests/test_session_alarm.py -q``
+Every fixture goes under ``<tempdir>/iss25_3`` (#209: a drive-letter root is a
+plain file name on POSIX); the live ``state/`` is never read or written. Run: ``python -m pytest tests/test_session_alarm.py -q``
 """
 from __future__ import annotations
 
