@@ -63,7 +63,14 @@ class EmptyTaskIsAcceptedForCreateSession(unittest.TestCase):
         """``--activate-only`` is the published name; renaming must not break it."""
         self.assertTrue(hasattr(D, "main"))
         err = io.StringIO()
-        with mock.patch.object(D, "read_token", side_effect=SystemExit(0)):
+        # #209 B: ``main`` reads the model catalog before the token. On a machine
+        # without ``~/.kimi-code/config.toml`` that raised ``DispatchError`` and
+        # this case failed for a reason unrelated to the flag name it checks.
+        # Stopping at the catalog keeps the question "was ``--activate-only``
+        # rejected by the parser" and drops the dependency on a private file --
+        # the same shape the two cases above already use.
+        with mock.patch.object(D, "load_catalog", side_effect=SystemExit(0)), \
+             mock.patch.object(D, "read_token", side_effect=SystemExit(0)):
             with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     D.main(["--activate-only", "--cwd", "."])

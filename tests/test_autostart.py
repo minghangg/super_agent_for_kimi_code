@@ -22,7 +22,12 @@ from unittest import mock
 
 from super_agent import autostart
 
-TMP_ROOT = Path("C:/tmp/iss25_1")
+# #209 A: a Windows drive letter is a *file name* on POSIX, so this used to
+# create ``./C:/tmp/...`` inside the checkout and leave it there (measured:
+# the Linux dev box had a stray ``C:`` directory and ``git status`` was
+# never clean).
+# ``tempfile`` already resolves to one root on both platforms.
+TMP_ROOT = Path(tempfile.gettempdir()) / "iss25_1"
 
 
 class AutostartCase(unittest.TestCase):

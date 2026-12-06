@@ -102,6 +102,39 @@ PATTERNS = {
         r"(?<![A-Za-z0-9])[A-Za-z]:[/\\](?:"
         + "github|users|temp_[a-z0-9_]+"
         + r")[/\\]", re.IGNORECASE),
+    # #209 C: a real deployment path on *any* drive, not only the two roots the
+    # ``host path`` pattern names. A maintainer's own box can be ``E:/work`` and
+    # the previous rule would call ``E:/work/wb/data`` clean, which is the "one
+    # literal owner path" gap #167 already closed for ``github/<owner>``.
+    #
+    # **Documentation only** (see :data:`DOC_PATTERNS`). A path written into a
+    # tracked test file is a fixture the case invents -- ``C:/tmp/iss25_3`` is not
+    # a directory on anybody's machine -- while a path written into a README or a
+    # skill is a command a reader will paste, which is the vector #167 measured
+    # (36 such lines across the tree, all in docs). Applying this to ``.py`` files
+    # would flag ~30 fixtures and the only way to stay green would be to invent a
+    # path that means nothing, which is the "write it so the gate passes" failure
+    # this repository refuses.
+    #
+    # The exemption list keeps it usable: ``my_workbench``/``my-project`` are the
+    # teaching placeholders the README must show, and ``temp_scratch`` already
+    # turns red through ``drive path`` above, so the two overlap on purpose.
+    "generic drive path": re.compile(
+        r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]"
+        + r"(?!(?:my[_-]|example|placeholder|some[_-]|your[_-]|path[/\\]to\b|"
+        + r"program files|windows|definitely|not[/\\]here))"
+        + r"[A-Za-z0-9_.-]+[/\\][A-Za-z0-9_.-]+",
+        re.IGNORECASE),
+    # #209 C: the POSIX half of the same fact. ``/home/<user>/…`` is the Linux
+    # deployment path; ``/Users/<name>/…`` is the macOS one (#36 owns macOS, but
+    # the gate is one rule, not a platform table). Applies to every tracked file:
+    # no fixture in this repo invents a POSIX home, so a hit here has no innocent
+    # explanation. Split so this file passes its own scan, like every fragment.
+    "posix home path": re.compile(
+        r"(?<![A-Za-z0-9_.-])(?:/home/|/Users/|[A-Za-z]:[/\\]Users[/\\])"
+        + r"(?!(?:user|you|me|someone|example|shared|public|runner|nothere)"
+        + r"(?:[/\\]|$))[A-Za-z0-9_.-]{2,}(?:[/\\]|$)",
+        re.IGNORECASE),
     "machine code": re.compile(r"\bM[12]\b"),
 
     # Token shapes. Every form carries a length floor so ordinary prose and
@@ -152,6 +185,28 @@ PATTERNS = {
 }
 
 
+#: Patterns that only make sense for a **reader-facing** file (#209 C). A drive
+#: path in a README is a command somebody pastes; the same string in a test is a
+#: fixture the case invents. Kept beside :data:`PATTERNS` so "what applies where"
+#: is one table rather than a branch buried in :func:`scan_files`.
+DOC_SUFFIXES = (".md",)
+
+DOC_PATTERNS = ("generic drive path",)
+
+
+def patterns_for(rel: str) -> dict:
+    """The patterns that apply to one repo-relative path.
+
+    Returns :data:`PATTERNS` unchanged for everything a compiler reads, and
+    adds :data:`DOC_PATTERNS` for a ``.md`` file. A documentation tree that grows
+    a new suffix needs one edit here, not a new branch at the call site.
+    """
+    if str(rel).lower().endswith(DOC_SUFFIXES):
+        return PATTERNS
+    return {name: pattern for name, pattern in PATTERNS.items()
+            if name not in DOC_PATTERNS}
+
+
 def _git(*args: str, root: Path = ROOT) -> str | None:
     """Run git in ``root``; None when git is missing or the command fails."""
     try:
@@ -189,7 +244,7 @@ def scan_files(root: Path = ROOT) -> list[str]:
         except OSError as exc:
             hits.append(f"{rel}: unreadable ({exc})")
             continue
-        for label, pattern in PATTERNS.items():
+        for label, pattern in patterns_for(rel).items():
             for lineno, line in enumerate(text.splitlines(), start=1):
                 if pattern.search(line):
                     hits.append(f"{rel}:{lineno}: {label}: {line.strip()[:120]}")

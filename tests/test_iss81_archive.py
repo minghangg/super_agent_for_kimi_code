@@ -464,8 +464,24 @@ class TheIndexHoldsNoContent(_Base):
         allowed = set(workbench_archive_index.ENTRY_KEYS)
         for row in doc["batches"]:
             self.assertEqual(set(row), allowed, "索引条目出现额外字段")
-            self.assertLessEqual(len(json.dumps(row, ensure_ascii=False)), 600,
-                                 "索引条目过大，可能复制了正文")
+            # #209 A: the row's size was being measured with the *temp
+            # directory's* own path inside ``source``/``target``/``manifest``.
+            # A long random temp name pushed an otherwise fine row past the cap
+            # (measured 2026-12-06: 644 on a runner, 695 locally), so the case
+            # failed on path length rather than on copied content -- the exact
+            # confusion this threshold exists to catch. Measure the row as the
+            # index would hold it *after* the workbench moved: same count, same
+            # concern, no dependence on where the fixture happens to live.
+            size = len(json.dumps(self._portable(row, base), ensure_ascii=False))
+            self.assertLessEqual(size, 600, f"索引条目过大（{size} 字节），"
+                                           "可能复制了正文")
+
+    def _portable(self, row: dict, base) -> dict:
+        """``row`` with the fixture root swapped for a fixed-length stand-in."""
+        prefix = str(base)
+        return {key: (value.replace(prefix, "<root>") if isinstance(value, str)
+                      else value)
+                for key, value in row.items()}
 
     def test_the_index_records_retention_without_enforcing_it(self):
         base = self.root()

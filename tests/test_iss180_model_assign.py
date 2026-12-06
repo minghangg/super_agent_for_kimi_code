@@ -38,6 +38,7 @@ from super_agent import workbench_ui_config_page as page_mod
 from super_agent import workbench_ui_serve as serve
 from super_agent import workbench_ui_view as view
 from tests import iss180_support as support
+import kimi_config_support
 
 TOKEN = "tok-180-model"
 
@@ -46,6 +47,11 @@ class _Base(unittest.TestCase):
     def setUp(self):
         self.root, self._tmp = support.root_with_table()
         self.profiles = self.root / "config" / "model_profiles.json"
+        # #209 B: the dropdowns and the catalog sentence are read from
+        # ``~/.kimi-code/config.toml``. Pinning a fixture keeps a case about the
+        # *page* from answering "this machine has no models" on a CI runner.
+        self._kimi_config = kimi_config_support.set_up(self.root)
+        self.addCleanup(kimi_config_support.tear_down, self._kimi_config)
         self.server, _token = serve.make_server(
             token=TOKEN, inspect=lambda: view.inspect(self.root))
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -273,6 +279,10 @@ class CatalogChoices(unittest.TestCase):
     def setUp(self):
         self.root, self._tmp = support.root_with_table()
         self.addCleanup(self._tmp.cleanup)
+        # #209 B: ``load_catalog`` reads ``~/.kimi-code/config.toml``; without a
+        # pin the dropdown cases answer "no models" on a machine that has none.
+        saved = kimi_config_support.set_up(self.root)
+        self.addCleanup(kimi_config_support.tear_down, saved)
 
     def page_data(self) -> dict:
         return page_mod.view(view.inspect(self.root))

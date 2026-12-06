@@ -191,8 +191,13 @@ class DispatchUsesTheTable(unittest.TestCase):
         with isolated_table(table):
             patches = [
                 mock.patch.object(D, "quota_gate", lambda: None),
-                mock.patch.object(D, "resolve_choice",
-                                  lambda a, p, c: ("prov", "cli-model", "high")),
+                mock.patch.object(D, "load_catalog",
+                                  lambda *a, **k: D.Catalog(
+                                      {"codebuddy": ["cb-deepseek-v4.1-flash"]},
+                                      {"cb-deepseek-v4.1-flash": {
+                                          "provider": "codebuddy",
+                                          "support_efforts": ["low", "high"],
+                                          "default_effort": "high"}})),
                 mock.patch.object(D, "read_token", lambda: "fake-token"),
                 mock.patch.object(D, "discover_base", lambda t, p: "http://127.0.0.1:1"),
                 mock.patch.object(D, "create_session", lambda *a, **k: "session_fake"),

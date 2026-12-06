@@ -53,7 +53,7 @@ class Injection(unittest.TestCase):
         self.assertEqual(monitor.Monitor(config).config.supervisor_role, "duty-owner")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = monitor.Monitor(make_config(Path("C:/tmp/iss25_5/full"))).self_check()
+            rc = monitor.Monitor(make_config(Path(tempfile.gettempdir()) / "iss25_5" / "full")).self_check()
         self.assertEqual(rc, 0)
         self.assertIn("role=supervisor", out.getvalue())
 
@@ -71,7 +71,7 @@ class Injection(unittest.TestCase):
     def test_missing_alarm_internal_dependency_raises(self):
         broken = object()
         with self.assertRaises(ModuleNotFoundError):
-            monitor.Monitor(make_config(Path("C:/tmp/iss25_5/alarm"),
+            monitor.Monitor(make_config(Path(tempfile.gettempdir()) / "iss25_5" / "alarm",
                                         alarm_module=broken))._load_alarm_module()
         proc = subprocess.run(
             [sys.executable, "-c",
@@ -88,7 +88,11 @@ class Injection(unittest.TestCase):
 
 class Snapshot(unittest.TestCase):
     def setUp(self):
-        parent = Path("C:/tmp/iss25_5")
+        # #209 A: a drive letter is a plain name on POSIX, so a literal
+        # ``C:/tmp/...`` created ``./C:/tmp/...`` inside the checkout and left
+        # it there (the Linux box had a stray ``C:`` directory). ``tempfile`` names one
+        # root on both platforms, which is what these fixtures want.
+        parent = Path(tempfile.gettempdir()) / "iss25_5"
         parent.mkdir(parents=True, exist_ok=True)  # 靶目录可能被当轮即删清理，setUp 自建保独立
         self.tmp = tempfile.TemporaryDirectory(prefix="iss25_5_", dir=str(parent))
         self.root = Path(self.tmp.name)

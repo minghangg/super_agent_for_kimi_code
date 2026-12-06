@@ -19,7 +19,15 @@ from unittest import mock
 
 from super_agent import direct
 
+import kimi_config_support
+
 SID = "session_iss94_probe"
+
+
+#: The model alias these cases put in a wire record. The fixture config declares
+#: it (see :data:`kimi_config_support.WINDOW`) so the window resolves here the
+#: same way it does on a developer box, without reading that box's file.
+MODEL = "kimi-code/k3"
 
 
 class WireFixture(unittest.TestCase):
@@ -34,13 +42,18 @@ class WireFixture(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(direct._WINDOWS_CACHE.clear)
+        # #209 B: the window comes from the model table, and reading this
+        # machine's own file made "live" depend on somebody having a config.
+        self._kimi_config = kimi_config_support.set_up(self.root)
+        self.addCleanup(kimi_config_support.tear_down, self._kimi_config)
+        self.addCleanup(direct._WINDOWS_CACHE.clear)
 
     def write(self, *records: dict) -> None:
         self.wire.write_text(
             "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
 
     @staticmethod
-    def usage(*, age_s: float = 0, model: str = "kimi-code/k3",
+    def usage(*, age_s: float = 0, model: str = MODEL,
               other: int = 1000, out: int = 100,
               cache_read: int = 2000, cache_create: int = 0) -> dict:
         return {"type": "usage.record", "agentId": "main", "model": model,

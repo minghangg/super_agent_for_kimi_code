@@ -319,6 +319,65 @@ class DrivePath(unittest.TestCase):
         self.assertIsNotNone(gate.PATTERNS["drive path"].search(text))
 
 
+class PortablePaths(unittest.TestCase):
+    """#209 C: a deployment path is equally private on any drive, and on POSIX.
+
+    Why each case is a pair: the two directions fail differently. Too narrow and
+    a maintainer's own ``E:/…`` checkout ships in a skill (the #167 measurement:
+    36 lines, none reported). Too wide and the teaching placeholders leave the
+    README, which is the one thing the fix must not force -- a gate that makes
+    the example unrunnable gets deleted by the next author.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        git(self.root, "init", "-q", "-b", "main")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def track(self, name: str, text: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        git(self.root, "add", name)
+
+    def hits(self, name: str, text: str) -> list[str]:
+        self.track(name, text)
+        return gate.scan_files(self.root)
+
+    def test_a_drive_path_outside_the_two_known_roots_turns_red(self):
+        hits = self.hits("docs/skill.md", "cd E:/" + "work/wb/data\n")
+        self.assertTrue(any("generic drive path" in h for h in hits), hits)
+
+    def test_a_posix_home_turns_red(self):
+        for line in ("cat /home/" + "alice/jobs/safkc/x.py\n",
+                     "open /Users/" + "bob/work/wb.json\n"):
+            with self.subTest(line=line):
+                hits = self.hits("docs/skill.md", line)
+                self.assertTrue(any("posix home path" in h for h in hits), hits)
+
+    def test_the_negatives_the_rule_was_tuned_against(self):
+        """The other half: placeholders, fixtures, and generic install roots."""
+        for rel, line in (
+                # A teaching placeholder the README has to keep.
+                ("README.md", "python -m super_agent.cli init --root D:/my_workbench\n"),
+                ("README.md", "bash D:/my_workbench/scripts/start_launcher.sh\n"),
+                # A fixture: invented on every machine, identifies nobody.
+                ("tests/test_x.py", 'p = Path("C:/tmp/iss25_3")\n'),
+                # A shared install location.
+                ("docs/x.md", "D:/program files/python310/python.exe\n")):
+            with self.subTest(rel=rel, line=line):
+                self.assertEqual(self.hits(rel, line), [])
+
+    def test_the_narrow_pattern_is_the_reason(self):
+        """Counter-example: the pre-#209 rules answer clean on these lines."""
+        old = gate.PATTERNS["host path"]
+        for text in ("cd E:/" + "work/wb/data", "cat /home/" + "alice/x"):
+            self.assertIsNone(old.search(text), text)
+
+
 class CredentialValue(unittest.TestCase):
     """The ``credential value`` shape: key name, assignment, long literal.
 

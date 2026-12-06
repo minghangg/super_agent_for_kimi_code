@@ -32,7 +32,8 @@ from unittest import mock
 
 from super_agent import session_alarm
 
-TMP_ROOT = Path("C:/tmp/iss25_3")
+# #209 A: a drive letter is a plain name on POSIX; see tests/test_autostart.py.
+TMP_ROOT = Path(tempfile.gettempdir()) / "iss25_3"
 
 # The protocol constant, spelled out here on purpose: the module assembles it
 # from fragments, so only a literal comparison here proves the value survived.

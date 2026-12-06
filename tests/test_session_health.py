@@ -28,7 +28,8 @@ from unittest import mock
 
 from super_agent import session_health
 
-TMP_ROOT = Path("C:/tmp/iss25_2")
+# #209 A: a drive letter is a plain name on POSIX; see tests/test_autostart.py.
+TMP_ROOT = Path(tempfile.gettempdir()) / "iss25_2"
 
 
 def probe_true_unarchived(sid):

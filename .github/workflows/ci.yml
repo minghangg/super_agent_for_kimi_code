@@ -33,9 +33,17 @@ jobs:
         # Not decoration: the suite imports aiohttp, and `-n 8` needs xdist.
         # Neither is on a bare runner, so without this every platform fails for
         # the same reason and the matrix would say nothing about the platform.
+        #
+        # `ruff` is here and only here (#209 B): `tools/delivery_gates.py` shells
+        # out to `python -m ruff`, and three cases in `test_delivery_check.py`
+        # assert what that gate says. Without ruff the gate reports
+        # `ruff_missing` and those cases go red for a missing tool rather than a
+        # wrong answer. CI-only on purpose: it is a lint tool for delivered
+        # files, not something the engine imports at run time, so it must not
+        # enter `pyproject.toml`'s runtime dependencies.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e . pytest pytest-xdist
+          python -m pip install -e . pytest pytest-xdist ruff
       - name: Lock and liveness parity (#203)
         # The exit condition for batch 2, and therefore deliberately NOT
         # allowed to fail: green with zero skips on BOTH platforms. `-rs` prints
@@ -51,15 +59,14 @@ jobs:
           tests/test_platform_parts.py
           tests/test_startup_health.py
       - name: Run test suite
-        # Transient, not the delivery state (SR ruling on #203, cid 7404445396):
-        # Ubuntu may be red here until its first run has produced the breakage
-        # list. Scoped to this step on purpose -- putting it on the job would
-        # also hide a red parity step, which is the one result this batch needs.
-        continue-on-error: ${{ matrix.os == 'ubuntu-latest' }}
+        # #209 B: the `continue-on-error` scoped to the Ubuntu row is gone. It
+        # was batch 2's temporary exemption (SR ruling on #203, cid 7404445396)
+        # while the first Ubuntu run produced a breakage list; batch 4 is the
+        # batch that fixes the list, so a red row here is a defect again and
+        # must fail the job. Leaving it in place makes "green" mean "green or
+        # excused", which is the one reading a gate must not have.
         run: python -m pytest tests/ -q -n ${{ env.PYTEST_PARALLEL }}
       - name: Privacy gate (tracked files + authors + origin)
-        continue-on-error: ${{ matrix.os == 'ubuntu-latest' }}
         run: python tools/privacy_gate.py
       - name: Privacy gate (all reachable refs)
-        continue-on-error: ${{ matrix.os == 'ubuntu-latest' }}
         run: python tools/privacy_gate.py --refs all
