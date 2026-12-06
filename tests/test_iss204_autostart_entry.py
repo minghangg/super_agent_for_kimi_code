@@ -296,11 +296,15 @@ class VbsReadBackTests(unittest.TestCase):
         self.assertEqual(verify_vbs(self.spec, "pythonw.exe"), [])
 
 
-@unittest.skipUnless(
+#: Only the cases that *install through the scheduled backend* are skipped
+#: (#209 r4 P0-1). The two template-integrity cases read the rendered strings
+#: and pass everywhere; the three that drive ``flow.install`` hit the POSIX
+#: refusal ('scheduled 只在 Windows 可用') and have nothing to assert there.
+_SCHEDULED_BACKEND_ONLY = unittest.skipUnless(
     os.name == "nt",
-    "Windows-only subject: the 'scheduled' backend renders PowerShell and "
-    "registers a Scheduled Task; on POSIX autostart refuses it by design "
-    "('scheduled 只在 Windows 可用'), so these cases have nothing to assert")
+    "Windows-only subject: drives the 'scheduled' backend, which renders "
+    "PowerShell and registers a Scheduled Task; on POSIX autostart refuses it "
+    "by design ('scheduled 只在 Windows 可用')")
 class PowerShellTemplateTests(unittest.TestCase):
     """The templates are plain strings with their own tokens (#204 r5).
 
@@ -331,6 +335,7 @@ class PowerShellTemplateTests(unittest.TestCase):
         for token in ("EXE", "ARGS", "WORKDIR", "NAME"):
             self.assertIn(token, self.mod._REGISTER_PS)
 
+    @_SCHEDULED_BACKEND_ONLY
     def test_register_sends_every_value(self) -> None:
         spec = {"name": "T1", "execute": "E.exe", "arguments": "-a b",
                 "workdir": "W", "execute_note": ""}
@@ -341,11 +346,13 @@ class PowerShellTemplateTests(unittest.TestCase):
         for value in ("E.exe", "-a b", "W", "T1"):
             self.assertIn(value, ps)
 
+    @_SCHEDULED_BACKEND_ONLY
     def test_uninstall_sends_the_name(self) -> None:
         self.flow.query_task = lambda: None
         self.flow.uninstall(backend="scheduled", dry_run=False)
         self.assertIn("'KimiMonitor'", self.calls[0])
 
+    @_SCHEDULED_BACKEND_ONLY
     def test_a_name_with_a_brace_survives(self) -> None:
         """``replace`` cannot be confused by a brace; ``.format`` would have been."""
         self.flow.name = "A{0}B"
