@@ -327,6 +327,15 @@ class Memory(unittest.TestCase):
 class NoSecondOpinion(unittest.TestCase):
     """The point of the batch: one probe, one lock branch, one console switch."""
 
+    #: Every form that spells a platform noun in code. The doc criterion
+    #: (``docs/architecture/platforms.md``) lists the same four, and the two
+    #: must read one list or the guard is weaker than the rule it enforces.
+    #: ``sys.platform`` and ``platform.system()`` were missing until #206: the
+    #: documented grep already covered them, so a module could answer "which
+    #: platform" without tripping this test.
+    PLATFORM_FORMS = ("os.name ==", "os.name !=", "sys.platform",
+                      "platform.system()")
+
     def test_only_the_platform_layer_spells_the_platform_noun(self):
         root = Path(__file__).resolve().parent.parent / "super_agent"
         hits = []
@@ -336,7 +345,7 @@ class NoSecondOpinion(unittest.TestCase):
             for number, line in enumerate(
                     path.read_text(encoding="utf-8").splitlines(), 1):
                 code = line.split("#", 1)[0]
-                if 'os.name ==' in code or 'os.name !=' in code:
+                if any(form in code for form in self.PLATFORM_FORMS):
                     hits.append(f"{path.relative_to(root.parent).as_posix()}:{number}")
         # #203 removed the last one: ``at_cli._alive`` used to spell its own nt
         # branch so ``tests/test_at_cli.py`` could patch ``at_cli.os.name``. The

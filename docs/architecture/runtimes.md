@@ -1,0 +1,139 @@
+# 运行时层：会话由谁执行
+
+**现在是什么／边界在哪／加新的怎么加。**
+
+## 一、现在是什么
+
+只有 Kimi Code 一个运行时，但**读侧已经有统一入口，写侧没有**。这是本层最需要看清的一处。
+
+### 读侧：已经收敛
+
+`super_agent/bus.py` 的模块文档字符串把定位写死了：**「所有读侧消费者（ctx / sess / monitor / 看门狗 / auto_approve / revive / dispatch）都经由这里取数，不再各自判断用哪条路。」**
+
+三种模式（环境变量 `KIMI_BUS_MODE`）：
+
+| 模式 | 行为 |
+|---|---|
+| `auto`（默认） | 先问 daemon，2 秒不通就直连 |
+| `bus` | 强制走 daemon，不可用**报错**（对照实验用） |
+| `direct` | 强制直连，完全不碰 daemon（对照实验用） |
+
+降级判据不只看「通不通」：`bus_health()` 还要求 `ready=true`，否则「daemon 活着但数据面是空的」会被当成实时数据。降级事实由 `note_degraded()` 记一条，不是静默跳过。
+
+读的公开面：`status`、`session_info`、`tasks`、`pending`、`sessions`、`events`、`list_envelopes`。四个模块导入它（`grep -n "import bus" super_agent/*.py`）：`console.py:47`、`monitor.py:21`、`ctx_gate.py:422`、`rotation.py:274`。
+
+### 写侧：散在各处
+
+| 动作 | 现在的落点 |
+|---|---|
+| 建会话 + warmup | `dispatch_cli.create_session()`（`dispatch_cli.py:530`） |
+| 投递一轮 | `dispatch_cli.run_turn()`（`:845`）、`wait_rounds()`（`:809`） |
+| 结构化调度面 | `dispatch_adapter.DispatchAdapter`：`create_worker`／`create_qa`／`bind_assignment`／`send`／`fetch`／`archive` |
+| 控制面 | `console.py`：`abort`／`send`／`steer`／`stop`／`tasks`／`pending`／`archive`／`takeover`／`restore`／`profile`／`cron` |
+| 会话台账 | `sessions_ledger.py`、`session_ledger.py`、`session_broker.py` |
+| 事件流 | `sess_events.py`（`emit()`、`read_events()`、`apply_state_dir()`） |
+
+**直接对 Kimi API 说话的模块共 10 个**（`grep -rln "/api/v1/"`，2026-12-06 现取）：
+
+```text
+assignments.py   console.py   cron_report.py   direct.py   dispatch_cli.py
+monitor.py       sessions_ledger.py   stop_session.py   wss_bus.py
+engine_parts/archived_state.py
+```
+
+这个数字就是「运行时假设散落在十几个文件里」的实测值。收敛写侧是一次大改，**本单不做**，只把协议立住。
+
+### 服务发现与凭据
+
+`direct.server_base()` 调 `paths.server_base()`；`paths.py` 是唯一读 `KIMI_CODE_HOME`／`KIMI_SERVER`／`KIMI_SERVER_INSTANCES_DIR` 的地方。
+
+`dispatch_cli` 另有一条候选链（`_candidates()`，`dispatch_cli.py:363` 起），优先级固定且注释写明「must not be reshuffled」：
+
+1. `--port`
+2. `KIMI_CODE_SERVER_PORT`（裸端口或完整 base URL）
+3. `KIMI_SERVER`（经 `paths.env_base()` 解析，不在此重写）
+4. `latest_instance()`（Desktop 随机端口，从实例文件读）
+5. `DEFAULT_PORTS = (58627, 58628)`，首次使用时打一行 stderr 警告
+
+判定候选「活着」的标准不是端口能连，而是 **`GET /api/v1/meta` 在 bearer token 下返回 `code=0`**——否则 8787 那种对任何请求都回 302 的服务会被当成 kimi server。
+
+### 只读后端（启动器页面用）
+
+`launcher_parts/backends.py` 的 `KimiSessionBackend` 只读两张盘上的映射表（`sessions.json`、`issue_sessions.json`），**没有网络客户端**，因此 `restore` 被声明为不支持而不是留空。注册表 `SESSION_BACKENDS = {"kimi": KimiSessionBackend}`。
+
+它的语义与 `runtimes.Runtime` 不同：前者回答「会话现在是什么状态」，后者要求「建、发、控、归档」。**两者都要，不互相替代。**
+
+## 二、边界在哪
+
+### 属于运行时的
+
+- **服务发现**：端口、实例文件、token 来源
+- **会话生命周期**：建、warmup、投递、等待、steer、abort、归档、恢复
+- **传输形态**：HTTP 路径与负载、WebSocket 帧（`wss_bus.py`、`direct.py` 的 `WSProbe`）
+- **状态语义**：`busy` 是哪些字段的组合、`archived` 怎么判、`pending` 几种状态
+- **模型与 effort**：`dispatch_catalog.py` 读 `config.toml` 并校验三元组
+
+### 不属于运行时的
+
+| 关注点 | 载体 | 为什么与运行时无关 |
+|---|---|---|
+| 会话键与角色归属 | `sessionkeys.py`、`charters` | 键名规则是本地命名纪律 |
+| 谁可以建会话 | `allowlist`、`creation_mode` | 权限是本地策略 |
+| 投递内容 | Issue 评论 + 短令 | 内容是编排的产物 |
+| 卡死判定阈值 | `pm_stall`、看门狗配置 | 阈值是策略，不是传输能力 |
+| 会话台账与事件流 | `sessions_ledger.py`、`sess_events.py` | 本地记录，与哪家服务无关（现状如此，见下面的迁移说明） |
+
+**判据**：一段代码若出现 `/api/v1/`、`35608` 一类端口、`bearer`、`ws://`，它属于运行时。一段代码若只处理「给谁、发什么、发完等什么条件」，它属于编排。
+
+### 两种「不支持」必须分开
+
+`launcher_parts/backends.py` 的 `UnsupportedCapability` 文档字符串区分得很清楚：
+
+- `UnsupportedCapability` = **契约答案**：这个后端永远没有这个能力，调用方可以据此换路。
+- `NotImplementedError` = **进行中的 bug**。
+
+新运行时缺某个能力时，抛前者，不要返回空集合。空集合读作「这里没有」，把「做不到」伪装成了「没有」。
+
+### 契约测试（本单新增）
+
+`super_agent/runtimes/__init__.py` 里的 `check_runtime()` 用 `isinstance(obj, Runtime)` 做运行时协议检查。**本单不注册任何真实实现**——现状的写侧没有单一边界对象可注册。因此该文件的 `RUNTIME_NAMES` 是空元组，并在文档字符串写明原因。
+
+这一点与 `datasources` 不同：那边能拿三个现有源做对照，这边没有对照物。**空注册表要能解释，不能靠编一个适配器来凑。**
+
+## 三、加一个新的怎么加
+
+以 Claude Code 为例。
+
+1. **先实现读，再实现写。** 读侧已经有 `bus.py` 这个闸门：新运行时要么自己当 daemon 供 `bus` 取数，要么让 `KIMI_BUS_MODE=direct` 指向新实现。**先让 `status`／`sessions`／`events` 三个读方法通**，页面与看门狗就能用。
+2. **服务发现单独一层。** 不要在每个调用点拼 URL。参照 `paths.py`：一个模块回答「base 在哪、token 在哪」，其余模块只问它。
+3. **活着的判据要能被伪服务区分。** `dispatch_cli.discover_base()` 之所以要求 `/api/v1/meta` 返回 `code=0`，是因为别的服务也会占端口并回 200/302。新运行时的「这是我吗」必须有一个可判定的回答。
+4. **写侧先只做三件事**：建会话、投一轮、等这一轮结束。steer／abort／归档可以声明为 `UnsupportedCapability`，但**必须抛错**，不许静默空转。
+5. **登记能力，不登记愿望。** 若该运行时有只读后端，加进 `launcher_parts/backends.py` 的 `SESSION_BACKENDS`；整条写链路可用后，按下面是迁移路径。
+6. **跑契约检查。** `check_runtime(new_runtime())` 必须过。
+
+### 迁移路径（本单不做，只写清）
+
+| 步 | 动作 | 判据 |
+|---|---|---|
+| 1 | `runtimes/__init__.py` 定义 `Runtime` 协议（**本单完成**） | 协议可 import、ruff 干净 |
+| 2 | 把 `bus.py` 的读面抽成 `runtimes/kimi_code/read.py`，`bus` 保留转发 | 4 个消费者导入不变 |
+| 3 | 把 `dispatch_cli` 的建／发／等抽成 `runtimes/kimi_code/dispatch.py` | `dispatch_adapter` 的 10 个方法签名不变 |
+| 4 | 把 `console.py` 的控制面抽成 `runtimes/kimi_code/control.py` | 子命令表不变 |
+
+**为什么本单只做第 1 步**：第 2–4 步要动 `bus`／`dispatch_cli`／`console` 三个大模块的导入面，且 `dispatch_cli`（1370 物理行）、`console`（1298 物理行）都已超线。按 `worker.md` §3.1.1，改这两个文件要**边改边打扫**，那是独立的一单，不该塞进「零行为改动」的架构梳理里。
+
+### 反例（会被退回的写法）
+
+| 写法 | 为什么不行 |
+|---|---|
+| 新运行时缺能力时 `return None` | 「没有会话」与「拿不到状态」混成一个答案 |
+| 每个调用点自己拼 `http://127.0.0.1:PORT` | 服务发现散落，换端口要改 N 处 |
+| 用端口能连当作「这是我的服务」 | 8787 那类服务会占端口并回 302 |
+| 在 `bus.py` 里为第二家加 `if provider ==` 分支 | 读侧统一入口重新变成分流点 |
+| 先写文档说「已支持」再补实现 | 本层现状是写侧未收敛，文档必须照实写 |
+
+### 现状的诚实话
+
+- **读侧可替换**：`bus.py` 是唯一入口，换实现改一处。
+- **写侧不可替换**：10 个模块各自说话，换运行时是逐个改。
+- **本单只立协议**：`Runtime` 定义了「一个运行时该提供什么」，但**没有**把现有代码收敛到它下面。谁能说「已完成迁移」，以 `RUNTIME_NAMES` 非空为准。
