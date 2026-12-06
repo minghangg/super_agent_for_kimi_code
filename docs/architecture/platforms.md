@@ -24,20 +24,20 @@
 
 ### 谁在用它
 
-12 个模块直接导入 `platform_parts`（不含包自身的 `__init__.py`）：
+12 个模块直接导入 `platform_parts`（不含包自身的 `__init__.py`；`at_cli` 改经 `procs` 后已不在此列，#203）：
 
 ```text
-super_agent/at_cli.py            autostart_backend.py    autostart_vbs_flow.py
-super_agent/decide_watch.py      dev_quota.py            engine_parts/probes.py
-super_agent/ledger_lock.py       pidlock.py              session_ledger.py
-super_agent/session_map_io.py    session_map_store.py    wss_bus.py
+super_agent/autostart_backend.py  autostart_vbs_flow.py   decide_watch.py
+super_agent/dev_quota.py         engine_parts/probes.py   ledger_lock.py
+super_agent/loopback_bind.py     pidlock.py               session_ledger.py
+super_agent/session_map_io.py    session_map_store.py     wss_bus.py
 ```
 
 覆盖五类用途，与下面边界表逐行对应（一行 = `platform_parts` 的一个模块）：
 
 | 类 | 符号 | 调用方 |
 |---|---|---|
-| 平台判定 | `is_windows()`／`platform_name()` | `autostart_backend`、`autostart_vbs_flow`、`decide_watch`、`pidlock`、`session_map_io`、`wss_bus` |
+| 平台判定 | `is_windows()`／`platform_name()` | `autostart_backend`、`autostart_vbs_flow`、`decide_watch`、`pidlock`、`session_map_io`、`wss_bus`、`loopback_bind` |
 | 进程探活（含命令行） | `process_state()`／`process_alive()`／`tasklist_alive()`／`kill_alive()`／`wmic_cmdline()`／`cim_cmdline()`／`proc_cmdline()` | `at_cli`、`decide_watch`、`dev_quota`、`pidlock`、`wss_bus` |
 | 文件锁 | `lock_acquire()`／`lock_release()`／`lock_acquire_until()` | `decide_watch`、`ledger_lock`、`session_ledger`、`session_map_store` |
 | 子进程参数 | `quiet_kwargs()` | `engine_parts/probes` |
@@ -61,7 +61,7 @@ super_agent/session_map_io.py    session_map_store.py    wss_bus.py
 | 子进程启动 | Windows 需要 `CREATE_NO_WINDOW`，否则每次探测都闪一个黑框 | `subproc.py` |
 | 内存查询 | Windows `GlobalMemoryStatusEx`，POSIX `os.sysconf("SC_PHYS_PAGES")`，后者还可能根本不存在 | `memory.py` |
 
-**`detect.py` 的 `is_windows()` 有 6 个调用点**：`autostart_backend.py:50`、`autostart_vbs_flow.py:60`、`decide_watch.py:397`、`pidlock.py:111`、`session_map_io.py:49`、`wss_bus.py:2690`。上面「覆盖五类用途」的第一类即它——r2 把这张表改成四类时漏了这一行，两处说法因此打架，r3 补回。
+**`detect.py` 的 `is_windows()` 有 7 个调用点**：`autostart_backend.py:50`、`autostart_vbs_flow.py:60`、`decide_watch.py:397`、`pidlock.py:111`、`session_map_io.py:49`、`wss_bus.py:2690`，以及 #209 C.8 新增的 `loopback_bind.py`（三处服务端共用的 `SO_REUSEADDR` 策略：Windows 关、POSIX 开，否则 Linux 停服后自己的端口落在 TIME_WAIT 里绑不回来）。上面「覆盖五类用途」的第一类即它——r2 把这张表改成四类时漏了这一行，两处说法因此打架，r3 补回；#209 补第七个调用点。
 
 **没有「路径规范」这一类。** `platform_parts/` 的五个模块里没有路径函数（`grep -ci "path" super_agent/platform_parts/*.py` 只命中 `procs.py:29` 的 `from pathlib import Path` 与 `:181` 的 `/proc/<pid>/cmdline` 读取，都不是路径规范化）。路径统一走标准库 `pathlib`——它已经把分隔符差异封装好了，见下表。
 
