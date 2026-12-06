@@ -15,7 +15,6 @@ asserted here, against the real servers.
 """
 from __future__ import annotations
 
-import os
 import socket
 import threading
 import unittest
@@ -42,13 +41,15 @@ class EveryServerUsesThePolicy(unittest.TestCase):
                               "server_bind must be overridden where the policy runs")
 
     def test_the_policy_is_a_no_op_on_windows(self):
+        from super_agent.platform_parts import detect
+
         class Fake:
             class socket:
                 @staticmethod
                 def setsockopt(*_args):
                     raise AssertionError("must not touch the socket on Windows")
 
-        with mock.patch.object(os, "name", "nt"):
+        with mock.patch.object(detect, "is_windows", return_value=True):
             loopback_bind.apply_loopback_reuse(Fake())
 
 

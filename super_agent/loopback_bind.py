@@ -19,12 +19,16 @@ The two facts being balanced, because they point opposite ways:
   still refused -- and it is what allows rebinding after ``TIME_WAIT``. On is
   correct, and off is the defect.
 
-So the policy is "off on Windows, on elsewhere", not one boolean.
+So the policy is "off on Windows, on elsewhere". The platform question is asked
+of :mod:`super_agent.platform_parts.detect`, not by spelling ``os.name`` again:
+``tests/test_platform_parts.py`` refuses a second platform opinion anywhere in
+the package, and a bind policy is not the place to start one.
 """
 from __future__ import annotations
 
-import os
 import socket
+
+from .platform_parts import detect
 
 
 def apply_loopback_reuse(server) -> None:
@@ -33,7 +37,7 @@ def apply_loopback_reuse(server) -> None:
     Call from ``server_bind`` before the base implementation binds. On Windows
     this is a no-op, so the takeover refusal stays exactly as it was.
     """
-    if os.name == "nt":
+    if detect.is_windows():
         return
     try:
         server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
