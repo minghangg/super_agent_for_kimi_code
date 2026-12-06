@@ -40,6 +40,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from . import loopback_bind
 from . import workbench_ui_cookie as cookie_mod
 from . import workbench_ui_drain as drain_mod
 from . import workbench_ui_gate as gate_mod
@@ -106,6 +107,12 @@ class _Server(ThreadingHTTPServer):
 
     allow_reuse_address = False
     daemon_threads = True
+
+    def server_bind(self):
+        # #209 C.8: POSIX needs SO_REUSEADDR to rebind its own port after
+        # TIME_WAIT; Windows must not have it. See super_agent/loopback_bind.py.
+        loopback_bind.apply_loopback_reuse(self)
+        super().server_bind()
 
     def __init__(self, address, *, token: str, inspect=None, log_error=None,
                  config=None, gate=None, transport=None) -> None:

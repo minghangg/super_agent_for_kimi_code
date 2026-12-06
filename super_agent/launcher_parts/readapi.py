@@ -45,6 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from ..engine_parts.round import ROUND_FIELDS
+from .. import loopback_bind
 
 #: Every field ``/healthz`` may publish, per component. Anything else stays home.
 COMPONENT_FIELDS = ("enabled", "running", "kind", "started", "last_started_at",
@@ -234,6 +235,13 @@ class ReadApiServer(ThreadingHTTPServer):
 
     allow_reuse_address = False
     daemon_threads = True
+
+    def server_bind(self):
+        # #209 C.8: POSIX needs SO_REUSEADDR to rebind after TIME_WAIT;
+        # Windows must not have it (a live listener would be shareable).
+        # The rule lives in super_agent/loopback_bind.py for all three servers.
+        loopback_bind.apply_loopback_reuse(self)
+        super().server_bind()
 
     def __init__(self, address, *, snapshot, sessions=None, issues=None) -> None:
         self._snapshot = snapshot

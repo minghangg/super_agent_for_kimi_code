@@ -63,6 +63,7 @@ from .at_store import (
     submit,
     url,
 )
+from . import loopback_bind
 
 __all__ = ["DEFAULT_PORT", "HOST", "SUBMIT_TIMEOUT_S", "_Server", "answer_text",
            "create_question", "ensure_question", "load", "main", "make_handler",
@@ -198,9 +199,22 @@ class _Server(ThreadingHTTPServer):
     by the first answers 404 - while ``atserve.pid`` names whichever wrote
     last. A link nobody answers is the failure this service exists to avoid, so
     the option is turned off and the bind error is the only outcome.
+
+    **POSIX needs the opposite half** (#209 C.8). ``allow_reuse_address = False``
+    is not platform-neutral: it also omits ``SO_REUSEADDR``, and on Linux that
+    option is what lets a server rebind its own port while its previous sockets
+    sit in ``TIME_WAIT`` -- measured as ``EADDRINUSE (98)`` after a clean
+    ``shutdown()`` + ``server_close()``, so restarting a leg failed on Linux
+    while passing on Windows. :func:`super_agent.loopback_bind.apply_loopback_reuse`
+    adds it back on POSIX only; a *listening* port is still refused, so the
+    takeover guard above is unchanged.
     """
 
     allow_reuse_address = False
+
+    def server_bind(self):
+        loopback_bind.apply_loopback_reuse(self)
+        super().server_bind()
 
 
 def serve(*, root, port: int = DEFAULT_PORT, transport=None,
