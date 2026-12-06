@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "verify_counterexamples.py"
 sys.path.insert(0, str(ROOT / "tools"))
 
+import subproc_text
 import verify_counterexamples as vc  # noqa: E402
 
 #: Names that make the script read a live workbench instead of its own fixture.
@@ -46,7 +47,7 @@ def child_env(**overrides: str) -> dict:
 
 def run_script(**overrides: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(SCRIPT)], cwd=ROOT,
-                          capture_output=True, text=True,
+                          capture_output=True, **subproc_text.TEXT,
                           env=child_env(**overrides))
 
 

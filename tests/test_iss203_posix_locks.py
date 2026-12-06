@@ -29,6 +29,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import subproc_text
+
 from super_agent import pidlock
 from super_agent.platform_parts import filelock, procs
 
@@ -43,7 +45,7 @@ CHILD_START_TIMEOUT_S = 60.0
 def _spawn(script: str) -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-c", textwrap.dedent(script)],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True,
+                            stderr=subprocess.PIPE, **subproc_text.TEXT,
                             cwd=str(ROOT))
 
 

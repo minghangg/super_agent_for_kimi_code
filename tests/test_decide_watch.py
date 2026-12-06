@@ -28,6 +28,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import subproc_text
+
 from super_agent import decide_watch as dw
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -153,7 +155,7 @@ class InjectionBoundary(Fixture):
              "import sys; import super_agent.decide_watch; "
              "print('lwa', 'wss_bus' in sys.modules, 'sess' in sys.modules, "
              "'ctx' in sys.modules)"],
-            cwd=str(ROOT), capture_output=True, text=True)
+            cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "lwa False False False")
 
@@ -185,7 +187,7 @@ class InjectionBoundary(Fixture):
              "from super_agent import decide_watch as d; "
              "print(d.DEFAULT_CONFIG.state_root, d.DEFAULT_CONFIG.event_source, "
              "d.DEFAULT_CONFIG.send_transport, len(d.missing_injections()))"],
-            cwd=str(ROOT), capture_output=True, text=True)
+            cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "None None None 10")
 
@@ -424,14 +426,14 @@ if ok:
 """
         first = subprocess.Popen([sys.executable, "-c", code], cwd=str(ROOT),
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True)
+                                 stderr=subprocess.PIPE, **subproc_text.TEXT)
         try:
             line = first.stdout.readline().strip()
             if not line:
                 self.fail(first.stderr.read())
             self.assertEqual(line, "True")
             second = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT),
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, **subproc_text.TEXT, timeout=10)
             self.assertEqual(second.stdout.strip().splitlines()[-1], "False", second.stderr)
         finally:
             if first.poll() is None:

@@ -21,7 +21,11 @@ Run: ``python -m pytest tests/test_five_part.py -q``
 """
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 
 from super_agent import decide_watch, issue_cli, issue_prefix, markers, role_config
 
@@ -201,7 +205,31 @@ class Prefix(unittest.TestCase):
 
 
 class ProjectKey(unittest.TestCase):
-    """The key must exist; the repository name is not the key."""
+    """The key must exist; the repository name is not the key.
+
+    #209 r3 class 2: both cases used to read whatever ``config/gh_projects.json``
+    the machine had. That file is an untracked overlay (``.gitignore:13``), so a
+    clone has none and ``_load_projects`` refuses by design -- the case was
+    asserting the laptop's deployment, not the reader. Each case now writes its
+    own table and points ``$SAFKC_PROJECTS_FILE`` at it.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.table = Path(self._tmp.name) / "projects.json"
+        self.table.write_text(json.dumps(
+            {"projects": {"superagent": "owner/repo"}}),
+            encoding="utf-8")
+        self._saved = os.environ.get(issue_cli.PROJECTS_ENV)
+        os.environ[issue_cli.PROJECTS_ENV] = str(self.table)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        if self._saved is None:
+            os.environ.pop(issue_cli.PROJECTS_ENV, None)
+        else:
+            os.environ[issue_cli.PROJECTS_ENV] = self._saved
 
     def test_the_registry_is_read_from_the_configured_file(self):
         from super_agent import issue_cli as I
@@ -210,10 +238,12 @@ class ProjectKey(unittest.TestCase):
         self.assertIn("superagent", table)
 
     def test_the_repository_name_is_not_a_key(self):
-        # `super_agent_for_kimi_code` is the repo; the key is `superagent`. A
-        # wrong key means nobody is told and nothing reports it.
+        # `super_agent_for_kimi_code` is the repo, not its key. A key nobody
+        # declares is one nobody is told about, which is what this pins.
         from super_agent import issue_cli as I
-        self.assertNotIn("super_agent_for_kimi_code", I._load_projects(None))
+        table = I._load_projects(None)
+        self.assertNotIn("super_agent_for_kimi_code", table)
+        self.assertIn("superagent", table)
 
 
 class PushedDownTitle(unittest.TestCase):

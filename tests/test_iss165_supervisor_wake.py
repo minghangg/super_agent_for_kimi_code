@@ -150,7 +150,16 @@ class MismatchLog(unittest.TestCase):
             self.live.engine, env, KEY, {"id": 4, "body": body}, "logged")
         rows = envelope_unknown.today_rows(self.path)
         stamp = str(rows[0]["at"])
-        self.assertNotIn("+00:00", stamp, "日志要用本地时间，与 _date_of 同口径")
+        # The criterion is "the log and the counter agree on which day it is",
+        # not "the suffix is not +00:00". A runner in UTC writes `+00:00` for
+        # local time, so asserting the literal offset asserted the machine's
+        # time zone (#209 r3 class 2). Compare the parsed offset against the
+        # local one instead: that holds on every zone, including UTC.
+        parsed = datetime.fromisoformat(stamp)
+        self.assertIsNotNone(parsed.tzinfo, stamp)
+        self.assertEqual(parsed.utcoffset(),
+                         datetime.now().astimezone().utcoffset(),
+                         f"日志要用本地时间，实际 {stamp}")
         today = datetime.now().astimezone().strftime("%Y-%m-%d")
         self.assertEqual(envelope_unknown.count_today(self.path, today), 1)
 

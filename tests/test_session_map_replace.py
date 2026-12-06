@@ -60,6 +60,11 @@ class _StateDir(unittest.TestCase):
         return json.loads(path.read_text(encoding="utf-8"))
 
 
+@unittest.skipUnless(
+    os.name == "nt",
+    "Windows-only subject: these two assert that an *open reader blocks* "
+    "os.replace (WinError 5). POSIX rename ignores open handles, so the "
+    "refusal they expect is not part of that platform's contract")
 class Counterexample5OpenReader(_StateDir):
     """Direction B: the writer alone guarantees atomicity, readers hold no lock."""
 

@@ -27,6 +27,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import subproc_text
+
 from super_agent import ctx_gate, ctx_gate_thresholds
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -194,7 +196,7 @@ class CliWiring(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-c", script, str(cfg), str(sessions),
              str(root / "ledger.jsonl")],
-            check=False, cwd=str(ROOT), capture_output=True, text=True)
+            check=False, cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
 
     def test_configured_oneshot_line_changes_the_exit_code(self):
         proc = self._run({"schema_version": 1, "ctx_gate": {

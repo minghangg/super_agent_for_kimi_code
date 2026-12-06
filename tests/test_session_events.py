@@ -19,6 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import subproc_text
 import workbench_support
 
 from super_agent import session_events
@@ -111,7 +112,7 @@ class SessionStreamBase(unittest.TestCase):
         path = workbench_support.tool(args[0], LWA)
         self.assertIsNotNone(path, f"workbench tool {args[0]} not found")
         return subprocess.run([sys.executable, str(path), *args[1:]],
-                              capture_output=True, text=True, timeout=120, env=env)
+                              capture_output=True, **subproc_text.TEXT, timeout=120, env=env)
 
 
 class SevenActions(SessionStreamBase):

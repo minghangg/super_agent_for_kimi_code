@@ -28,9 +28,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import subproc_text
+
 from super_agent import wss_bus
-from super_agent.launcher_parts import c2
-from super_agent.launcher_parts import readapi
+from super_agent.launcher_parts import c2, readapi
 
 
 class _Bus:
@@ -272,7 +273,7 @@ class TheModuleEntryPointRuns(unittest.TestCase):
     def test_the_module_entry_point_reaches_the_summary(self):
         proc = subprocess.run(
             [sys.executable, "-m", "super_agent.wss_bus", "--self-test"],
-            cwd=str(self.ROOT), capture_output=True, text=True, timeout=300)
+            cwd=str(self.ROOT), capture_output=True, **subproc_text.TEXT, timeout=300)
         out = proc.stdout + proc.stderr
         self.assertNotIn("未注入 state_root", out,
                          "-m 入口在自检隔离前就读了 PATHS")
@@ -290,7 +291,7 @@ class TheModuleEntryPointRuns(unittest.TestCase):
         """
         proc = subprocess.run(
             [sys.executable, "-m", "super_agent.wss_bus", "--self-test"],
-            cwd=str(self.ROOT), capture_output=True, text=True, timeout=300)
+            cwd=str(self.ROOT), capture_output=True, **subproc_text.TEXT, timeout=300)
         out = proc.stdout + proc.stderr
         failures = [ln for ln in out.splitlines() if ln.startswith("  FAIL")]
         self.assertFalse([f for f in failures if "自检隔离" in f], out[-2000:])

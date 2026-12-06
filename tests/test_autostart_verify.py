@@ -36,6 +36,20 @@ from super_agent import agent_config, autostart
 
 PYW = r'"D:\Program Files\Python310\pythonw.exe"'
 
+#: #209 r3 class 3: these three classes compare **Windows** path tokens.
+#: ``autostart`` exists to reconcile a scheduled task's command line with the
+#: process list, so its comparison unit is `os.path.normcase(realpath(x))` --
+#: on POSIX that reads ``D:\wb	ools\wss_bus.py`` as a *relative* name and
+#: resolves it under the cwd, so ``X:\wb-a`` and ``X:\wb-b`` collapse to one
+#: token no matter what the case asserts. There is no POSIX equivalent of a
+#: Scheduled Task to reconcile, so the whole subject is Windows-only rather
+#: than a path bug to fix. Skips carry the reason so ``-rs`` prints it, and the
+#: two classes do not cover anything a POSIX run can exercise.
+_WINDOWS_TASKS_ONLY = unittest.skipUnless(
+    os.name == "nt",
+    "Windows-only subject: compares Scheduled Task command-line tokens through "
+    "os.path.normcase(realpath()), which treats 'X:\...' as a relative name on POSIX")
+
 
 def task_row(script: Path | None = None, py: Path | None = None,
              part: str = "") -> dict:
@@ -163,6 +177,7 @@ class RootSourceTest(_Base):
         self.assertIn("SAFKC_WORKBENCH", err)
 
 
+@_WINDOWS_TASKS_ONLY
 class TokenTest(unittest.TestCase):
     """P0-1: absolute path tokens, not basenames."""
 
@@ -230,6 +245,7 @@ class ScriptParseTest(_Base):
         self.assertFalse(marker.exists())
 
 
+@_WINDOWS_TASKS_ONLY
 class VerifyVerdictTest(_Base):
     def _verify(self, rows: dict, processes: list, script: Path | None = None) -> tuple:
         def fake_task(name: str) -> dict:
@@ -332,6 +348,7 @@ class VerifyVerdictTest(_Base):
         self.assertIn("脚本不存在", out)
 
 
+@_WINDOWS_TASKS_ONLY
 class InjectTest(_Base):
     def test_command_line_replaces_the_process_read(self) -> None:
         self.configure()

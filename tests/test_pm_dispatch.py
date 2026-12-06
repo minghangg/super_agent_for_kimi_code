@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -29,6 +30,7 @@ from pathlib import Path
 from unittest import mock
 
 from super_agent import pm_dispatch_ops as ops
+from super_agent import issue_cli
 from super_agent import pm_dispatch_probe as probe
 from super_agent import pm_dispatch_state as state
 
@@ -574,9 +576,19 @@ class Round2Regressions(unittest.TestCase):
         -- the absent/broken confusion this function exists to avoid (QA
         7340159831 P2-1).
         """
-        with mock.patch.object(probe.agent_config, "projects", return_value={}),              mock.patch.object(probe.agent_config, "projects_file", return_value=""),              mock.patch.dict(os.environ, {"SAFKC_PROJECTS_FILE": ""}):
-            names, problem = probe.github_only_projects(["a"])
-        self.assertEqual(problem, "")
+        # #209 r3 class 2: the fallback target is `<checkout>/config/gh_projects
+        # .json`, an untracked overlay. A clone has none, so the case read a
+        # refusal and reported it as a problem -- it was asserting the laptop.
+        # Patch the constant at a temporary table instead: the subject is the
+        # *fallback chain*, not the file that happens to be on disk.
+        with tempfile.TemporaryDirectory() as tmp:
+            fallback = Path(tmp) / "gh_projects.json"
+            fallback.write_text(json.dumps({"projects": {"b": "owner/b"}}),
+                                encoding="utf-8")
+            with mock.patch.object(probe.agent_config, "projects", return_value={}),                  mock.patch.object(probe.agent_config, "projects_file", return_value=""),                  mock.patch.object(issue_cli, "DEFAULT_PROJECTS", fallback),                  mock.patch.dict(os.environ, {"SAFKC_PROJECTS_FILE": ""}):
+                names, problem = probe.github_only_projects(["a"])
+        self.assertEqual(problem, "", "a readable fallback table is not a problem")
+        self.assertEqual(names, ["b"], "the checkout default must be read")
         self.assertNotIn("a", names)
 
 

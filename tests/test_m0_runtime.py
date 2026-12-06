@@ -25,6 +25,8 @@ import time
 import unittest
 from pathlib import Path
 
+import subproc_text
+
 from super_agent import cli, config, dispatch_adapter, health
 from super_agent import pidlock as pidlock_mod
 from super_agent import store as store_mod
@@ -372,7 +374,7 @@ class PidLockTests(Base):
         import threading
         procs = [subprocess.Popen([sys.executable, "-c", script],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True) for _ in range(2)]
+                                  stderr=subprocess.PIPE, **subproc_text.TEXT) for _ in range(2)]
         outs = [""] * 2
 
         def read_result(index, proc):
@@ -637,7 +639,7 @@ class StartupRecovery(Base):
             "sys.stdout.flush()\n"
             "os._exit(9)\n" % (ROOT, self.state))
         done = subprocess.run([sys.executable, "-c", script],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, **subproc_text.TEXT, timeout=60)
         self.assertEqual(done.returncode, 9, done.stderr)
         self.assertIn("in_flight", done.stdout)
 
@@ -870,6 +872,11 @@ class PidCmdlineFallback(Base):
         self.assertTrue(lock.took_over)
         lock.release()
 
+    @unittest.skipUnless(
+        __import__("os").name == "nt",
+        "Windows-only subject: _probe_cmdline tries wmic then CIM only when "
+        "platform_parts.is_windows(); on POSIX it reads /proc and calls neither, "
+        "so this order has no POSIX counterpart to assert")
     def test_wmic_is_skipped_only_after_the_cim_probe(self):
         calls = []
         real_wmic = pidlock_mod._wmic_cmdline

@@ -28,6 +28,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import subproc_text
 import workbench_support
 
 from super_agent import agent_config, charters, dispatch_cli
@@ -396,7 +397,7 @@ class RunnableCommands(unittest.TestCase):
         silent = {}
         for module in sorted(self._modules_named_by_rules()):
             proc = subprocess.run([sys.executable, "-m", module, "--help"],
-                                  capture_output=True, text=True, cwd=str(ROOT),
+                                  capture_output=True, **subproc_text.TEXT, cwd=str(ROOT),
                                   timeout=120)
             out = proc.stdout + proc.stderr
             if proc.returncode == 0 and not out.strip():
@@ -416,7 +417,7 @@ class RunnableCommands(unittest.TestCase):
         import sys
 
         proc = subprocess.run([sys.executable, "-m", "super_agent.pm_dispatch_cli",
-                               "--help"], capture_output=True, text=True,
+                               "--help"], capture_output=True, **subproc_text.TEXT,
                               cwd=str(ROOT), timeout=120)
         self.assertEqual(proc.returncode, 0)
         self.assertEqual((proc.stdout + proc.stderr).strip(), "",

@@ -57,15 +57,54 @@ def _events_path(state_root) -> Path:
 
 
 def _parse_at(text) -> float | None:
+    """Epoch seconds for one ledger stamp; ``None`` when it does not parse.
+
+    **One reference frame for two spellings** (#209 r3 class 2). The ledger is
+    written by ``ctx_gate`` with ``datetime.now().isoformat()`` -- a *naive*
+    local stamp, no offset -- while the event stream carries offsets
+    (``2026-11-20T10:00:02+08:00``). ``datetime.timestamp()`` reads a naive value
+    as local time and an aware one as itself, so comparing the two directly is
+    only correct when the machine's zone matches whatever the writer assumed.
+    A UTC runner read the naive ledger row as UTC, put it eight hours *after*
+    the +08:00 event, and every "before the rotation" reading disappeared
+    (``'' != '62.5%'``).
+
+    Converting both to local wall-clock time makes the comparison independent of
+    the machine: the naive value already is local, and an aware value is shifted
+    to local before its naive form is read. Same answer on UTC, on +08:00 and on
+    any other zone.
+    """
     raw = str(text or "").strip()
     if not raw:
         return None
     if raw.endswith("Z"):
         raw = raw[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(raw).timestamp()
+        stamp = datetime.fromisoformat(raw)
     except ValueError:
         return None
+    if stamp.tzinfo is None:
+        # A naive ledger stamp is *deployment* local time, not machine local
+        # time: ``ctx_gate`` writes it with ``datetime.now()`` on the machine
+        # that ran the gate, and that deployment's zone is ``display_tz``. On a
+        # UTC runner the two differ by the offset, which inverted the
+        # before/after comparison against the +08:00 event stream.
+        stamp = stamp.replace(tzinfo=_deployment_zone())
+    return stamp.timestamp()
+
+
+def _deployment_zone():
+    """The zone a naive timestamp is written in (``display_tz``, #144)."""
+    from . import timefmt
+
+    try:
+        return timefmt.zone(None)
+    except Exception:                      # noqa: BLE001  - a bad zone is config's job
+        # ``config.validate`` refuses an unknown zone before this runs; if one
+        # still gets here, fall back to UTC rather than raising from a parser
+        # whose contract is "``None`` when unparseable".
+        from datetime import timezone
+        return timezone.utc
 
 
 def _rotations(events: list[dict], key: str) -> list[dict]:

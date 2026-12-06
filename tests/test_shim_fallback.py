@@ -25,6 +25,7 @@ import sys
 import unittest
 from pathlib import Path
 
+import subproc_text
 import workbench_support
 from support_import_blocker import blocker_source
 from test_decide_watch import Fixture
@@ -47,7 +48,7 @@ class ShimFallback(Fixture):
             "raise SystemExit(3)\n"
         )
         proc = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT),
-                              capture_output=True, text=True)
+                              capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("RAISED super_agent.", proc.stdout)
 
@@ -93,7 +94,7 @@ class ShimFallback(Fixture):
         ) % str(lwa_tools)
         proc = subprocess.run([sys.executable, "-c", code],
                               cwd=str(lwa_tools.parent),
-                              capture_output=True, text=True)
+                              capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("decide_watch_legacy.py", proc.stdout)
         self.assertIn("HASH ", proc.stdout)

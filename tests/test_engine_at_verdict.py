@@ -40,6 +40,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import subproc_text
+
 from super_agent import at_serve, config, markers, session_events
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine
@@ -610,7 +612,7 @@ class PortBinding(unittest.TestCase):
             [sys.executable, "-m", "super_agent.at_serve",
              "--root", str(self.root), "--port", str(self.port)],
             cwd=str(Path(__file__).resolve().parent.parent),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **subproc_text.TEXT)
         self.procs.append(proc)
         return proc
 

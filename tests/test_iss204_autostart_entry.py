@@ -14,6 +14,7 @@ tests here pin the production decision rather than the rendering helper:
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -295,6 +296,11 @@ class VbsReadBackTests(unittest.TestCase):
         self.assertEqual(verify_vbs(self.spec, "pythonw.exe"), [])
 
 
+@unittest.skipUnless(
+    os.name == "nt",
+    "Windows-only subject: the 'scheduled' backend renders PowerShell and "
+    "registers a Scheduled Task; on POSIX autostart refuses it by design "
+    "('scheduled 只在 Windows 可用'), so these cases have nothing to assert")
 class PowerShellTemplateTests(unittest.TestCase):
     """The templates are plain strings with their own tokens (#204 r5).
 

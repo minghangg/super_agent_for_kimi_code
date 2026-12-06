@@ -45,6 +45,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import subproc_text
+
 from super_agent import (
     agent_config,
     cli,
@@ -427,10 +429,20 @@ class AnotherRootStillResolves(_Base):
         env = {k: v for k, v in os.environ.items()
                if k not in ("SAFKC_AGENT_CONFIG", "SESS_EVENTS_STATE_DIR")}
         env[workbench_root.WORKBENCH_ENV] = str(root)
+        # #209 r3 class 2: `doctor` reads `bus.port` (default 58800) and adds a
+        # `bus-down` check that fails when nothing answers. This case compares a
+        # migrated root against a freshly initialised one, so both must see the
+        # *same* bus answer; otherwise the runner's missing bus turns a
+        # path-rewrite assertion into an environment assertion. Name a dead bus
+        # via a config file the child reads.
+        cfg = Path(env.get("TMPDIR") or tempfile.gettempdir()) / "iss81_dead_bus.json"
+        cfg.write_text(json.dumps({"bus": subproc_text.DEAD_BUS}),
+                       encoding="utf-8")
         done = subprocess.run(
-            [sys.executable, "-m", "super_agent.cli", "doctor"],
+            [sys.executable, "-m", "super_agent.cli", "--config", str(cfg),
+             "doctor"],
             # ``check=False``: the exit code is the measurement, not a precondition.
-            check=False, capture_output=True, text=True, env=env,
+            check=False, capture_output=True, **subproc_text.TEXT, env=env,
             cwd=str(Path(cli.__file__).resolve().parents[1]))
         lines = [line for line in done.stdout.splitlines()
                  if line.startswith(("[OK  ]", "[FAIL]", "[WARN]", "result:"))]

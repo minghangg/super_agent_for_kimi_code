@@ -33,6 +33,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import subproc_text
+
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "tools" / "gh_issue.py"
 
@@ -109,7 +111,7 @@ def _run(argv: list[str], *, checkout: Path | None = None) -> subprocess.Complet
     for name in ("SAFKC_BRIDGE_ROOT", "PYTHONPATH", "GITHUB_TOKEN"):
         env.pop(name, None)
     return subprocess.run([sys.executable, str(shell), *argv],
-                          capture_output=True, text=True, env=env, timeout=60)
+                          capture_output=True, **subproc_text.TEXT, env=env, timeout=60)
 
 
 class ShellContract(unittest.TestCase):
@@ -248,7 +250,7 @@ class ShellContract(unittest.TestCase):
         for name in ("SAFKC_BRIDGE_ROOT", "PYTHONPATH", "GITHUB_TOKEN"):
             env.pop(name, None)
         out = subprocess.run([sys.executable, str(runner)], capture_output=True,
-                             text=True, env=env, timeout=60)
+                             **subproc_text.TEXT, env=env, timeout=60)
         self.assertEqual(out.returncode, 2, out.stderr)
         self.assertIn("expected=", out.stderr)
         self.assertIn("actual=", out.stderr)

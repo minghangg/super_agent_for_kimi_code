@@ -20,6 +20,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import subproc_text
+
 from super_agent import ctx_gate
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -295,7 +297,7 @@ class CliMapping(Fixture):
         """) % (list(args),)
         proc = subprocess.run(
             [sys.executable, "-c", script, "none", str(self.sessions),
-             str(self.ledger)], cwd=str(ROOT), capture_output=True, text=True)
+             str(self.ledger)], cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         return proc
 
     def test_exit_codes_0_4_7(self):
@@ -321,7 +323,7 @@ class CliMapping(Fixture):
                 proc = subprocess.run(
                     [sys.executable, "-c", script, usage, str(self.sessions),
                      str(self.ledger)], cwd=str(ROOT), capture_output=True,
-                    text=True)
+                    **subproc_text.TEXT)
                 self.assertEqual(proc.returncode, expect,
                                  proc.stdout + proc.stderr)
                 self.assertIn("[ctx-gate]", proc.stderr)
@@ -342,7 +344,7 @@ class CliMapping(Fixture):
     def test_self_test_cli_matches_check_count(self):
         proc = subprocess.run(
             [sys.executable, "-m", "super_agent.ctx_gate", "--self-test"],
-            cwd=str(ROOT), capture_output=True, text=True)
+            cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         # Literal on purpose: bump it when you add a check to ctx_gate.self_test().
         self.assertIn("--self-test: 35/35 通过", proc.stdout)
@@ -362,7 +364,7 @@ class HelpText(unittest.TestCase):
     def test_help_exits_zero_and_prints_usage(self):
         proc = subprocess.run([sys.executable, "-m", "super_agent.ctx_gate",
                                "--help"], cwd=str(ROOT), capture_output=True,
-                              text=True, timeout=120)
+                              **subproc_text.TEXT, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("usage:", proc.stdout)
         self.assertNotIn("Traceback", proc.stderr)
@@ -371,7 +373,7 @@ class HelpText(unittest.TestCase):
         """Escaping the format is not permission to drop the character."""
         proc = subprocess.run([sys.executable, "-m", "super_agent.ctx_gate",
                                "--help"], cwd=str(ROOT), capture_output=True,
-                              text=True, timeout=120)
+                              **subproc_text.TEXT, timeout=120)
         self.assertIn("90%", proc.stdout)
 
     def test_a_bare_percent_in_help_still_crashes(self):
@@ -408,7 +410,7 @@ class Neutrality(unittest.TestCase):
              "import sys; import super_agent.ctx_gate; "
              "print('lwa' , 'ctx' in sys.modules, "
              "'kimi_bus' in sys.modules, 'kimi_direct' in sys.modules)"],
-            cwd=str(ROOT), capture_output=True, text=True)
+            cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "lwa False False False")
 
@@ -418,7 +420,7 @@ class Neutrality(unittest.TestCase):
              "from super_agent import ctx_gate as g; "
              "print(g.DEFAULT_STATUS_PROVIDER, g.DEFAULT_SESSIONS_PATH, "
              "g.DEFAULT_LEDGER_PATH, g.missing_injections())"],
-            cwd=str(ROOT), capture_output=True, text=True)
+            cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("None None None", proc.stdout)
         self.assertIn("status_provider", proc.stdout)

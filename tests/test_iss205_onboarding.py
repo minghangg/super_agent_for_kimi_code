@@ -20,6 +20,8 @@ import json
 import os
 import tempfile
 import unittest
+
+import subproc_text
 from pathlib import Path
 
 from super_agent import agent_config, cli, workbench_onboarding, workbench_root
@@ -46,6 +48,16 @@ class _Base(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_cli(self, argv):
+        # #209 r3 class 2: `doctor` reads `bus.port` (default 58800). Name a
+        # dead bus so the answer does not depend on whether this machine has a
+        # live one; otherwise the same assertion passes on a laptop and fails
+        # on a CI runner, which says nothing about the onboarding message.
+        argv = list(argv)
+        if argv and argv[0] == "doctor" and "--config" not in argv:
+            cfg = self.root.parent / "dead-bus.json"
+            cfg.write_text(json.dumps({"bus": subproc_text.DEAD_BUS}),
+                           encoding="utf-8")
+            argv = ["--config", str(cfg)] + argv
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.main(argv)
@@ -85,7 +97,13 @@ class DoctorSaysWhenTheRootIsNotInUse(_Base):
         text = out + err
         self.assertIn("shell 还没指向它", text)
         self.assertIn(agent_config.ENV_FILE, text)
-        self.assertEqual(rc, 0, text)       # a WARN, not a failure
+        # The subject is "a root alone earns a *warning*", i.e. this line is not
+        # one of the failures. `doctor`'s exit code covers every check, and
+        # `bus-down` is an environment fact (`engine_parts/doctor.py:202-212`),
+        # so asserting rc==0 would be asserting that a bus runs on this machine.
+        self.assertIn("shell 还没指向它", text)
+        self.assertIn("WARN", text)
+        self.assertNotIn("[FAIL] workbench", text)
 
     def test_all_three_set_earns_no_warning(self):
         self.init()
@@ -117,6 +135,11 @@ class MissingIsAboutThisRootOnly(unittest.TestCase):
             workbench_onboarding.ALLOWLIST_ENV: "/one/allowlist.json"})
         self.assertEqual(owed, [agent_config.ENV_FILE], owed)
 
+    @unittest.skipUnless(
+        os.name == "nt",
+        "Windows-only subject: asserts that case and slash direction do not "
+        "make a correct variable look missing. On POSIX paths are "
+        "case-sensitive, so folding case there would be the bug, not the rule")
     def test_case_and_separators_do_not_make_a_false_alarm(self):
         """Windows is case-insensitive; a lowercase variable is still correct."""
         owed = workbench_onboarding.missing("d:/one", {"github": {}}, environ={

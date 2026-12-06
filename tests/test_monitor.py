@@ -22,6 +22,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import subproc_text
+
 from super_agent import monitor
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -81,7 +83,7 @@ class Injection(unittest.TestCase):
              "exec('try:\\n m._load_alarm_module()\\n"
              "except Exception as e:\\n print(type(e).__name__)\\n"
              "else:\\n print(\\\"swallowed\\\")')"],
-            cwd=str(ROOT), capture_output=True, text=True)
+            cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
         self.assertIn("ModuleNotFoundError", proc.stdout)
 
@@ -185,7 +187,7 @@ class Source(unittest.TestCase):
              "assert 'super_agent.session_alarm' in sys.modules; "
              "assert not [x for x in sys.modules if x.startswith('kimi_')]; "
              "print([x for x in sys.modules if x.startswith('kimi_')])"],
-            cwd=str(ROOT), capture_output=True, text=True)
+            cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
         self.assertEqual(proc.stdout.strip(), "[]")
         self.assertNotIn(LEGACY, str(Path(monitor.__file__).resolve()))

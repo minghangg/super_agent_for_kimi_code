@@ -24,6 +24,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import subproc_text
+
 from super_agent import brief as brief_mod
 from super_agent import config
 from super_agent import store as store_mod
@@ -233,7 +235,7 @@ class WaitingItems(BriefBase):
             [sys.executable, "-m", "super_agent.cli", "status", "--outbox",
              "--state-dir", str(self.state)],
             cwd=str(Path(__file__).resolve().parents[1]),
-            capture_output=True, text=True, timeout=120)
+            capture_output=True, **subproc_text.TEXT, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
         for action_id in ids:
             self.assertIn(action_id, done.stdout,
@@ -247,7 +249,7 @@ class WaitingItems(BriefBase):
             [sys.executable, "-m", "super_agent.cli", "status",
              "--state-dir", str(self.state)],
             cwd=str(Path(__file__).resolve().parents[1]),
-            capture_output=True, text=True, timeout=120)
+            capture_output=True, **subproc_text.TEXT, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("无", done.stdout)
         self.assertNotIn("a-send", done.stdout)

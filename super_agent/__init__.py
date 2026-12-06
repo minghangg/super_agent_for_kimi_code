@@ -23,9 +23,18 @@ import sys as _sys
 #: issue channel and the suite. ``backslashreplace`` is the last resort so a
 #: console with an older codepage gets an escape rather than a traceback -- a
 #: legacy terminal is not an engine fault, and failing loud is for those.
+#
+#: The pytest exemption is **per stream, not per process** (#209 r3). It used to
+#: be `"pytest" not in sys.modules`, which was right for pytest's own capture
+#: objects -- reconfiguring those changes how captured text is re-encoded -- but
+#: wrong for everything else: a test that calls this package in-process (the
+#: `ctx_gate` CLI cases do) still wrote to a `cp1252` stream and raised
+#: `UnicodeEncodeError` on the first Chinese diagnostic. Twelve of the r3 CI
+#: failures were that. pytest's captures are `EncodedFile`-like objects without
+#: `reconfigure`; a real `TextIOWrapper` keeps it even under `-s`.
 for _stream in (_sys.stdout, _sys.stderr):
     _reconfigure = getattr(_stream, "reconfigure", None)
-    if _reconfigure is not None and "pytest" not in _sys.modules:
+    if _reconfigure is not None:
         try:
             _reconfigure(encoding="utf-8", errors="backslashreplace")
         except (OSError, ValueError):

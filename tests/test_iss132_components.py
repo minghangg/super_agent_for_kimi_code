@@ -33,6 +33,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import subproc_text
+
 from super_agent import runner
 from super_agent.launcher_parts import backends, readapi, seams
 from super_agent.store import Store
@@ -429,7 +431,7 @@ class TestHealthzIsRealHttp(Base):
         )
         proc = __import__("subprocess").run(
             [sys.executable, "-c", code], cwd=str(Path(__file__).resolve().parent.parent),
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, **subproc_text.TEXT, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(proc.stdout.strip(), "200 True")
 

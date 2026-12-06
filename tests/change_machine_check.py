@@ -40,6 +40,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+import subproc_text
+
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent
 
@@ -71,7 +73,7 @@ class Gate:
 
 def _run(argv: list[str], cwd: Path, env: dict, timeout: int = 120):
     proc = subprocess.run(argv, cwd=str(cwd), env=env, capture_output=True,
-                          text=True, timeout=timeout)
+                          **subproc_text.TEXT, timeout=timeout)
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
@@ -184,7 +186,7 @@ def make_clone(dest: Path) -> Path:
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "--no-hardlinks", str(CHECKOUT), str(dest)],
-                   check=True, capture_output=True, text=True)
+                   check=True, capture_output=True, **subproc_text.TEXT)
     wb = dest / "new_workbench"
     if wb.exists():
         shutil.rmtree(wb)

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import unittest
 import urllib.error
 import urllib.parse
@@ -128,10 +129,30 @@ class _Workbench(unittest.TestCase):
                                    enable_readapi=False, keep=keep)
         answer: dict = {}
 
+        def listening() -> bool:
+            """Has the leg bound its port yet? ``start()`` returns before ``bind``."""
+            with socket.socket() as probe:
+                return probe.connect_ex(("127.0.0.1", listen)) == 0
+
         async def scenario():
             await rn.start()
             try:
                 if until is not None:
+                    # #209 r3: `run_leg` used to fire the request the instant
+                    # `start()` returned, so the first GET raced the bind and
+                    # failed with ConnectionRefused on slower runners (Ubuntu
+                    # CI: `test_a_workbench_password_is_never_overwritten_by_the_
+                    # copy`). Condition-poll instead of sleeping: returns the
+                    # moment the port answers, and the failure names the state.
+                    deadline = asyncio.get_running_loop().time() + 5.0
+                    while not listening():
+                        if asyncio.get_running_loop().time() > deadline:
+                            raise AssertionError(
+                                f"the leg never bound 127.0.0.1:{listen}")
+                        # ``await sleep(0)`` yields to the loop the leg runs on:
+                        # a blocking wait here would stall the very server whose
+                        # bind we are waiting for, and deadlock the timeout.
+                        await asyncio.sleep(0.01)
                     answer["value"] = await asyncio.get_running_loop(
                     ).run_in_executor(None, until, listen)
             finally:

@@ -48,6 +48,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import subproc_text
 import workbench_support
 
 from super_agent import at_serve, config
@@ -223,7 +224,7 @@ class Base(unittest.TestCase):
             [sys.executable, str(GH_ISSUE), "bind",
              "--role", "pm", "--project", PROJECT, "--issue", str(issue),
              "--bind-role", "at", "--session", session, "--name", name],
-            cwd=str(LWA), capture_output=True, text=True,
+            cwd=str(LWA), capture_output=True, **subproc_text.TEXT,
             env=dict(os.environ, SESS_EVENTS_STATE_DIR=str(self.shared)))
         if proc.returncode == 0:
             path = self.shared / "issue_sessions.json"

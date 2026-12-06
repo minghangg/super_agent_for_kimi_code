@@ -28,6 +28,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import subproc_text
+
 from super_agent import api, paths
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,7 +75,7 @@ class NoImportTimeIo(unittest.TestCase):
             "print('ok')\n"
         )
         proc = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT),
-                              capture_output=True, text=True)
+                              capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
         self.assertEqual(proc.stdout.strip(), "ok")
 
@@ -86,7 +88,7 @@ class PortedChain(unittest.TestCase):
              "assert 'super_agent.direct' in sys.modules\n"
              "assert 'super_agent.paths' in sys.modules\n"
              "print([m for m in sys.modules if m.startswith('kimi_')])\n"],
-            cwd=str(ROOT), capture_output=True, text=True)
+            cwd=str(ROOT), capture_output=True, **subproc_text.TEXT)
         self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
         self.assertEqual(proc.stdout.strip(), "[]")
 

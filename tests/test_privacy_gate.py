@@ -25,13 +25,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 import privacy_gate as gate  # noqa: E402
+import subproc_text
 
 PRIVATE_DOMAIN = gate._joined("ming", "hangg", ".com")
 PRIVATE_PROJECT = gate._joined("lai", "ke")
 
 
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, **subproc_text.TEXT)
 
 
 class GateSource(unittest.TestCase):

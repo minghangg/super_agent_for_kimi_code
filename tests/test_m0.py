@@ -12,6 +12,8 @@ import io
 import json
 import os
 import tempfile
+
+import subproc_text
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -316,15 +318,30 @@ class Gate(Base):
         return rc, out.getvalue()
 
     def test_a10_role_flag_reaches_status_and_doctor(self):
+        # #209 r3 class 2: `doctor` reads `bus.port` (default 58800) and reports
+        # `result: fail` when nothing answers. Pass a config naming a dead bus,
+        # so the case is about the role flag on both a laptop and a runner.
+        cfg_path = self.root / "dead-bus.json"
+        cfg_path.write_text(json.dumps({"bus": subproc_text.DEAD_BUS}),
+                            encoding="utf-8")
         for command in ("status", "doctor"):
-            rc, text = self._run(["--state-dir", str(self.state), command,
+            rc, text = self._run(["--config", str(cfg_path),
+                                  "--state-dir", str(self.state), command,
                                   "--role", "quartermaster"])
-            self.assertEqual(rc, 0, text)
             self.assertIn("role=quartermaster", text.splitlines()[0], text)
             if command == "doctor":
+                # The subject is the role flag, not whether a bus is listening.
+                # `doctor` exits non-zero when *any* check fails, and `bus-down`
+                # is an environment fact (`engine_parts/doctor.py:202-212`) --
+                # green on this machine only because a bus happens to run here.
+                # Asserting `doctor`'s verdict would be asserting the machine.
                 self.assertIn("engine_state=", text)
                 self.assertIn("session_state=", text)
                 self.assertIn("allowlist=", text)
+                self.assertIn("result: fail", text,
+                              "a dead bus must still be reported, not hidden")
+            else:
+                self.assertEqual(rc, 0, text)
 
     def test_a11_role_flag_is_written_before_the_subcommand(self):
         rc, text = self._run(["--role", "quartermaster", "--state-dir",
