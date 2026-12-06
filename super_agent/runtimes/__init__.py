@@ -11,8 +11,9 @@ What the protocol is for
 ``bus.py`` already unified the **read** side: its docstring states that every
 read consumer goes through it rather than choosing a path itself. The **write**
 side has no such point: ``dispatch_cli`` creates and sends, ``console``
-controls, ``sessions_ledger`` records, and nine other modules speak the Kimi
-API directly (measured: 10 files outside this package — the list is in
+controls, ``sessions_ledger`` records, and six other modules speak the Kimi
+API directly (measured: 7 files at code level; a literal grep finds 10 because
+3 more mention the path only in docstrings — the table is in
 ``docs/architecture/runtimes.md``). This file names the operations so the write
 side can be pulled behind one boundary one method at a time.
 
@@ -33,13 +34,13 @@ rather than inventing a second spelling.
 
 No implementation is registered
 -------------------------------
-:data:`RUNTIME_NAMES` is empty on purpose. There is no single object today that
-implements :class:`Runtime`: creating a session means ``dispatch_cli``, sending
-means ``dispatch_cli``, controlling means ``console``. Registering a thin
-adapter here would produce a second entry point that nothing calls — the shape
-``session_contract`` §3.2 calls "a capability that was never wired to a
-production path". The empty tuple is the honest answer; it becomes non-empty
-when the migration in ``docs/architecture/runtimes.md`` reaches step 3.
+:data:`RUNTIME_NAMES` is an **empty dict** on purpose. There is no single object
+today that implements :class:`Runtime`: creating a session means
+``dispatch_cli``, sending means ``dispatch_cli``, controlling means ``console``.
+Registering a thin adapter here would produce a second entry point that nothing
+calls — the shape ``session_contract`` §3.2 calls "a capability that was never
+wired to a production path". The empty dict is the honest answer; it becomes
+non-empty when the migration in ``docs/architecture/runtimes.md`` reaches step 3.
 """
 from __future__ import annotations
 
@@ -65,6 +66,11 @@ class Runtime(Protocol):
     Every method that changes remote state must raise on failure. Returning
     ``None`` or an empty result on failure reads as success to every caller that
     only inspects the return value.
+
+    **Not runtime-checkable, on purpose.** ``isinstance(x, Runtime)`` raises
+    ``TypeError``. ``@runtime_checkable`` compares method *names* only, never
+    signatures, so an object whose ``send`` takes one argument would be accepted
+    — a false green. Shape questions go through :func:`check_runtime`.
     """
 
     #: Stable name of this runtime, used in configuration and in logs.
@@ -129,7 +135,9 @@ def check_runtime(runtime) -> list[str]:
     """Problems with ``runtime`` as a :class:`Runtime`; empty means fine.
 
     Shape only — which methods exist and are callable. Nothing is called, so no
-    session is created and no budget is spent.
+    session is created and no budget is spent. ``isinstance`` is deliberately
+    not used: see :class:`Runtime` for why ``@runtime_checkable`` would answer a
+    weaker question.
     """
     missing = [name for name in RUNTIME_METHODS
                if not callable(getattr(runtime, name, None))]

@@ -33,13 +33,14 @@
 | 会话台账 | `sessions_ledger.py`、`session_ledger.py`、`session_broker.py` |
 | 事件流 | `sess_events.py`（`emit()`、`read_events()`、`apply_state_dir()`） |
 
-**直接对 Kimi API 说话的模块共 10 个**（`grep -rln "/api/v1/"`，2026-12-06 现取）：
+**写侧没有统一入口，实测分两档**（2026-12-06 现取）：
 
-```text
-assignments.py   console.py   cron_report.py   direct.py   dispatch_cli.py
-monitor.py       sessions_ledger.py   stop_session.py   wss_bus.py
-engine_parts/archived_state.py
-```
+| 档 | 数量 | 文件 | 判法 |
+|---|---|---|---|
+| 代码里直连 Kimi API | **7** | `console.py`、`direct.py`、`dispatch_cli.py`、`monitor.py`、`sessions_ledger.py`、`stop_session.py`、`wss_bus.py` | AST 取非 docstring 的字符串常量，含 `api/v1` |
+| 仅文档字符串提到 | 3 | `assignments.py`、`cron_report.py`、`engine_parts/archived_state.py` | 同上，命中的字符串全在 docstring 里 |
+
+字面 `grep -rln "/api/v1/" super_agent/ --include="*.py"` 给出的是 **10**，把上面两档混在一起——**真正的写入口是 7 个**。另有一处不走 HTTP 路由形状但同样自建请求：`dispatch_cli.py:485` 的 `urllib.request.Request`（不经 `direct.py`）。
 
 这个数字就是「运行时假设散落在十几个文件里」的实测值。收敛写侧是一次大改，**本单不做**，只把协议立住。
 
@@ -94,9 +95,11 @@ engine_parts/archived_state.py
 
 新运行时缺某个能力时，抛前者，不要返回空集合。空集合读作「这里没有」，把「做不到」伪装成了「没有」。
 
-### 契约测试（本单新增）
+### 契约检查（本单新增）
 
-`super_agent/runtimes/__init__.py` 里的 `check_runtime()` 用 `isinstance(obj, Runtime)` 做运行时协议检查。**本单不注册任何真实实现**——现状的写侧没有单一边界对象可注册。因此该文件的 `RUNTIME_NAMES` 是空元组，并在文档字符串写明原因。
+`super_agent/runtimes/__init__.py` 里的 `check_runtime(obj)` **按 `RUNTIME_METHODS` 逐方法 `callable(getattr(...))` 核形状**，不是 `isinstance`。`isinstance(obj, Runtime)` 会抛 `TypeError`——`Runtime` 没有 `@runtime_checkable`，理由同 `datasources`：那装饰器只比对方法名、不读签名，会把 `def send(self, text)` 判成合格。
+
+**本单不注册任何真实实现**——现状的写侧没有单一边界对象可注册。因此 `RUNTIME_NAMES` 是**空字典**（`dict[str, type] = {}`），并在模块文档字符串写明原因。测试对它按 `.items()` 迭代，空的时候该用例空过（vacuous），非空时才真正逐个校验——所以「登记一个不合格的实现」会立刻变红。
 
 这一点与 `datasources` 不同：那边能拿三个现有源做对照，这边没有对照物。**空注册表要能解释，不能靠编一个适配器来凑。**
 

@@ -41,15 +41,16 @@ super_agent/session_map_io.py    session_map_store.py    wss_bus.py
 
 ## 二、边界在哪
 
-### 必须经 `platform_parts`（五类）
+### 必须经 `platform_parts`（四类）
 
-| 用途 | 为什么不能直接用标准库 |
-|---|---|
-| 进程探活 | Windows 用 `OpenProcess`／`tasklist`，POSIX 要区分「没有这个进程」与「无权限」，三种答案的平台来源都不同 |
-| 文件锁 | Windows 用 `msvcrt.locking`，POSIX 用 `fcntl.lockf`，失败语义不同 |
-| 子进程启动 | Windows 需要 `CREATE_NO_WINDOW`，否则每次探测都闪一个黑框 |
-| 内存查询 | Windows `GlobalMemoryStatusEx`，POSIX `os.sysconf("SC_PHYS_PAGES")`，后者还可能根本不存在 |
-| 路径规范 | 分隔符与大小写敏感性 |
+| 用途 | 为什么不能直接用标准库 | 承载模块 |
+|---|---|---|
+| 进程探活 | Windows 用 `OpenProcess`／`tasklist`，POSIX 要区分「没有这个进程」与「无权限」，三种答案的平台来源都不同 | `procs.py` |
+| 文件锁 | Windows 用 `msvcrt.locking`，POSIX 用 `fcntl.lockf`，失败语义不同 | `filelock.py` |
+| 子进程启动 | Windows 需要 `CREATE_NO_WINDOW`，否则每次探测都闪一个黑框 | `subproc.py` |
+| 内存查询 | Windows `GlobalMemoryStatusEx`，POSIX `os.sysconf("SC_PHYS_PAGES")`，后者还可能根本不存在 | `memory.py` |
+
+**没有「路径规范」这一类。** `platform_parts/` 的五个模块里没有路径函数（`grep -ci "path" super_agent/platform_parts/*.py` 只命中 `procs.py:29` 的 `from pathlib import Path` 与 `:181` 的 `/proc/<pid>/cmdline` 读取，都不是路径规范化）。路径统一走标准库 `pathlib`——它已经把分隔符差异封装好了，见下表。
 
 ### 可以直接用标准库
 

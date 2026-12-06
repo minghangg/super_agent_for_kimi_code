@@ -157,6 +157,73 @@ class RuntimeProtocol(unittest.TestCase):
                 self.assertEqual(runtimes.check_runtime(built), [])
 
 
+class ProtocolsAreNotRuntimeCheckable(unittest.TestCase):
+    """#206 r2 P1-1: the docs once claimed ``isinstance`` works. It does not.
+
+    Pinning the *absence* looks odd, so the reason is here: making these two
+    protocols runtime-checkable would answer a weaker question (method names,
+    never signatures), and the documents would have to say so. The test keeps
+    the documented claim and the behaviour from drifting apart again.
+    """
+
+    def test_issue_source_refuses_isinstance(self):
+        with self.assertRaises(TypeError):
+            isinstance(gh_source.NullSource(), datasources.IssueSource)
+
+    def test_runtime_refuses_isinstance(self):
+        with self.assertRaises(TypeError):
+            isinstance(object(), runtimes.Runtime)
+
+    def test_check_source_is_the_supported_shape_question(self):
+        """The replacement for ``isinstance`` must actually answer."""
+        self.assertEqual(datasources.check_source(gh_source.NullSource()), [])
+
+
+class ShapeChecksStayInSync(unittest.TestCase):
+    """#206 r2 P1-2 and P2-6: one list, one implementation."""
+
+    def test_a_four_method_source_is_not_enough(self):
+        """``paged`` and ``title`` are mandatory; the docs used to say otherwise."""
+        class Four:
+            provider = "obs"
+
+            def issues(self, limit=20):
+                return []
+
+            def comments(self, issue):
+                return []
+
+            def flow(self, issue):
+                return ""
+
+            def issue_state(self, issue):
+                return "unknown"
+
+        problems = datasources.check_source(Four())
+        self.assertTrue(problems)
+        self.assertIn("paged", problems[0])
+        self.assertIn("title", problems[0])
+
+    def test_the_adapter_and_the_check_share_one_missing_method_list(self):
+        """Both call ``missing_methods``; neither keeps a private copy."""
+        class OnlyIssues:
+            provider = "half"
+
+            def issues(self, limit=20):
+                return []
+
+        checked = datasources.check_source(OnlyIssues())
+        with self.assertRaises(TypeError):
+            datasources.GithubIssueSource(OnlyIssues())
+        missing = datasources.missing_methods(OnlyIssues(), datasources.SOURCE_METHODS)
+        for name in missing:
+            self.assertIn(name, checked[0])
+
+    def test_runtime_names_is_a_mapping_not_a_sequence(self):
+        """#206 r2 P2-1: the docs said "empty tuple" while the code is a dict."""
+        self.assertIsInstance(runtimes.RUNTIME_NAMES, dict)
+
+
 class DocumentsExist(unittest.TestCase):
     """Four documents were the deliverable; their existence is the mechanism."""
 

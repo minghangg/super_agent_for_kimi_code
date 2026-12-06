@@ -39,11 +39,28 @@
 
 ## 「可替换」怎么从目录看出来
 
-三条判据，都能用命令验证（命令与实测输出见各分册的判据一节）：
+三条判据，都能用命令验证。**每条都跟着实测值，写「应为 0」而实际不为 0 的判据等于没有判据**（#206 r2 退回原因之一）：
 
-1. **平台差异只在一处**：`grep -rn "os\.name\|sys\.platform" super_agent/ | grep -v platform_parts` 应为 0。
+1. **平台差异只在一处**：代码形态口径应为 0。
+
+   ```bash
+   grep -rn "os\.name ==\|os\.name !=\|sys\.platform\|platform\.system()" super_agent/ \
+     --include="*.py" | grep -v platform_parts | grep -v __pycache__
+   ```
+
+   **实测 0 行**。注意字面 `grep "os\.name\|sys\.platform"` 在同一时刻是 **2 行**，两条都在 `at_cli.py`／`pidlock.py` 的文档字符串里叙述「本模块不再判断平台」，不是判断点。口径差异与逐行依据见 [platforms.md](platforms.md) 的「现状守卫」。
+
 2. **数据源的 HTTP 出口只有两处**：读走 `github/client.py`，写走 `github/write_client.py`。两者之外的模块不自己拼 HTTP 请求。
-3. **运行时的 API 出口只有两处**：直连走 `direct.py`，总线走 `bus.py`。其余模块经 `bus.py` 或 `dispatch_adapter.py` 取数。
+
+   核法：
+
+   ```bash
+   grep -rn "api\.github\.com" super_agent/ --include="*.py" | grep -v __pycache__
+   ```
+
+   **实测 3 行**：`github/source.py:21`、`issue_transport.py:36` 各定义一个 `API` 常量并实际使用；`issue_cli.py:66` 是**死常量**（同文件只有 `:634` 的 f-string 里出现「GitHub API」字样，不是引用）。写请求实际都经 `issue_transport._call/_call_raw` → `write_client`，没有第三个出口。死常量属既有问题，本单不删（删它超出「文档＋协议」范围）。
+
+3. **运行时的读侧已收敛，写侧没有**：读走 `bus.py`（唯一入口），直连走 `direct.py`；**写侧散在各处**——实测 7 个模块在代码里直连 Kimi API，另有 3 个只在文档字符串提到。**不要**把第 3 条读成「运行时层已完成收敛」。逐项清单与原因见 [runtimes.md](runtimes.md) 的「现状的诚实话」。
 
 ## 目录骨架（新增，只有 Protocol）
 

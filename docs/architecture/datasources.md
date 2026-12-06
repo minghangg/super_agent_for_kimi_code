@@ -46,7 +46,18 @@ CLI 写单 ──► issue_transport.py ──► github/write_client.py （POST
 
 ### 另外三个实现
 
-`NullSource`（`source="none"`，什么都不返回）、`FixtureSource`（读本地 fixture 目录）、`BrokenSource`（构造时带错误串，每次调用都抛）。三者与 `LiveSource` 同签名，由 `build(cfg)` 按配置里的 `github.source` 选。**这是现有的运行时可替换性**：`cli.py:58`、`engine_parts/collect.py:28`、`reporter.py:33` 都只依赖这个签名。
+`NullSource`（`source="none"`，什么都不返回）、`FixtureSource`（读本地 fixture 目录）、`BrokenSource`（构造时带错误串，每次调用都抛）。由 `build(cfg)` 按配置里的 `github.source` 选。**这是现有的运行时可替换性**：`cli.py:58`、`engine_parts/collect.py:28`、`reporter.py:33` 都只依赖这个签名。
+
+**「同签名」只对 `NullSource` 与 `FixtureSource` 成立。** `BrokenSource` 只有五个方法（`issues`、`comments`、`paged`、`title`、`issue_state`），**没有 `flow`**；它代表「构造失败的源」，不是一个完整实现。核法：
+
+```bash
+D:/myenv313/Scripts/python.exe -c "
+from super_agent.github.source import BrokenSource, NullSource, LiveSource
+for cls in (BrokenSource, NullSource, LiveSource):
+    print(cls.__name__, sorted(m for m in dir(cls) if not m.startswith('_')))"
+```
+
+`LiveSource` 比另外两个多 `issues_with_labels`、`listing_complete`、`page_size`——那三个是 LiveSource 的增量读法，不在协议强制项里。
 
 ### 兼容门面
 
@@ -81,16 +92,43 @@ CLI 写单 ──► issue_transport.py ──► github/write_client.py （POST
 
 一旦把源名拼进线程键，切换源的那一刻，同一张单会变成两个线程，所有游标从零开始，历史评论被重读一遍。provider 只能**与键并列携带**（`IssueRef.provider`），不能进键。
 
-### 契约测试（本单新增）
+### 契约检查（本单新增）
 
-`super_agent/datasources/__init__.py` 的 `check_source()` 用 `isinstance(src, IssueSource)` 做运行时协议检查，并核六个键齐不齐。`LiveSource`／`NullSource`／`FixtureSource` 三者都通过——这条断言就是「协议描述的是现状，不是设想」的证据。
+校验分两层，**两层都不是 `isinstance`**：
+
+| 函数 | 核什么 | 不核什么 |
+|---|---|---|
+| `check_source(src)` | `SOURCE_METHODS` 六个方法是否都是可调用属性（`callable(getattr(...))`） | 签名、返回值、评论键 |
+| `check_comments(rows)` | 调用方已持有的评论行是否带齐 `COMMENT_KEYS` 六个键 | 远端数据、分页 |
+
+`isinstance(src, IssueSource)` **会抛 `TypeError`**：`IssueSource` 没有 `@runtime_checkable`。这是有意的——`@runtime_checkable` 只比对方法名，从不读签名，所以 `def comments(self)`（少了一个参数）也会被判为合格，那正是 `fail_loud` §2.3 禁止的「看似完好」。
+
+`LiveSource`／`NullSource`／`FixtureSource` 三者都通过 `check_source`——这条断言就是「协议描述的是现状，不是设想」的证据。`BrokenSource` 不通过（缺 `flow`），按设计如此；它只实现五个方法，并**没有** `issues_with_labels`／`listing_complete`。
 
 ## 三、加一个新的怎么加
 
 以 Obsidian 本地 vault 为例。
 
 1. **先定身份。** 一个 vault 里的笔记怎么变成 `owner/repo#N`？必须有稳定且唯一的映射。定不下来就退回问：这里的「单」到底是什么。键不稳定，游标、去重、归档全部失效。
-2. **实现四个只读方法就够让引擎读起来**：`issues`、`comments`（或 `paged`）、`flow`、`issue_state`。`title`、`listing_complete`、`issues_with_labels` 可以按能力给默认值，但**不支持时必须抛错，不能返回空**（`NullSource.flow()` 就是返回 `""` 的正面例子：空串是「没有 flow」这个可分辨的事实）。
+2. **六个方法必须全齐**：`issues`、`comments`、`paged`、`title`、`flow`、`issue_state`（即 `SOURCE_METHODS`）。`check_source` 不区分「必需」与「可选」——一个都不能少，缺哪个就报哪个。
+   - 为什么 `paged` 不能省：增量读取是引擎每轮的实际读法，`engine_parts/collect.py` 走的就是它；只实现 `comments` 会让每轮重读全量。
+   - 为什么 `title` 不能省：`markers` 与告警文本要它。
+   - `issues_with_labels`、`listing_complete` 不在强制项内：那是 `LiveSource` 的增量读法，不是协议要求。
+   - **六个方法可以返回空，但不支持时必须抛错**（`NullSource.flow()` 返回 `""` 是正面例子：空串是可分辨的「没有 flow」；返回 `[]` 表示「没有评论」就不行）。
+   - 核法（这段新建的源必须被判缺两个方法，不能通过）：
+
+     ```bash
+     D:/myenv313/Scripts/python.exe -c "
+     from super_agent import datasources as d
+     class F:
+         provider='obs'
+         def issues(self,limit=20): return []
+         def comments(self,issue): return []
+         def flow(self,issue): return ''
+         def issue_state(self,issue): return 'unknown'
+     print(d.check_source(F()))"
+     # → ['obs 不是完整的 IssueSource：缺可调用方法 paged, title']
+     ```
 3. **按六键映射评论。** `id` 必须在同一张单内单调递增；做不到就用时间戳+序号合成一个整数，但要在实现里写清合成规则。
 4. **写侧单独实现。** 评论、关单、打标签各是什么操作。**不允许**在没实现写侧的情况下让读侧看起来能用：`write_client.request()` 的 `_status == 0` 表示传输失败，`request_or_exit()` 必须抛 `SystemExit`——历史上返回 `{}` 让调用方打印「commented … id=None」并记了一条根本没发出去的台账（见该模块文档字符串里的 P0-2）。
 5. **注册。** 若只需页面读状态，加进 `launcher_parts/backends.py` 的 `ISSUE_BACKENDS`；若要引擎整条链路可用，按下面的迁移路径落 `datasources/`。
@@ -102,7 +140,7 @@ CLI 写单 ──► issue_transport.py ──► github/write_client.py （POST
 
 | 步 | 动作 | 判据 |
 |---|---|---|
-| 1 | `datasources/__init__.py` 定义 `IssueSource` 协议（**本单完成**） | 三个现有源都 `isinstance` 通过 |
+| 1 | `datasources/__init__.py` 定义 `IssueSource` 协议（**本单完成**） | 三个现有源都通过 `check_source()` |
 | 2 | `github/` 挪进 `datasources/github/`，`github_source.py` 门面改指向 | 21 个测试文件的导入面不变 |
 | 3 | `issue_transport.py`／`issue_cli.py` 的写侧也收进 `datasources/github/` | `issue_cli` 只剩策略与 argparse |
 

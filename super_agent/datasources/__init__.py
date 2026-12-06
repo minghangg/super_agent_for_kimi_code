@@ -99,6 +99,13 @@ class IssueSource(Protocol):
     and hide the gap (``rules/shared/rules/fail_loud.md`` §2.3). ``NullSource``
     returning ``""`` from :meth:`flow` is the compliant shape — an empty string
     is a distinguishable answer, an empty list is not.
+
+    **Not runtime-checkable, on purpose.** ``isinstance(x, IssueSource)`` raises
+    ``TypeError`` here. ``@runtime_checkable`` would only look at method *names*
+    — it never reads a signature — so it would answer "yes" for an object whose
+    ``comments`` takes no argument, which is exactly the kind of false green
+    ``fail_loud`` §2.3 forbids. Shape questions go through :func:`check_source`,
+    which is explicit about what it inspects.
     """
 
     #: Stable name of this source, used in configuration and in logs.
@@ -146,6 +153,16 @@ class IssueWriter(Protocol):
         """Close the issue; raise if it is still open."""
 
 
+def missing_methods(obj, names) -> list[str]:
+    """``names`` that ``obj`` does not answer as callables; empty means complete.
+
+    One implementation, two callers (:func:`check_source` and
+    ``GithubIssueSource.__init__``). A second copy is how the two drift apart:
+    one grows ``flow`` in the list and the other keeps the old six.
+    """
+    return [name for name in names if not callable(getattr(obj, name, None))]
+
+
 def check_source(source) -> list[str]:
     """Problems with ``source`` as an :class:`IssueSource`; empty means fine.
 
@@ -158,8 +175,7 @@ def check_source(source) -> list[str]:
     five it does have. So it fails this check, which is the honest answer: it
     stands in for a source that could not be constructed and is not one.
     """
-    missing = [name for name in SOURCE_METHODS
-               if not callable(getattr(source, name, None))]
+    missing = missing_methods(source, SOURCE_METHODS)
     if not missing:
         return []
     label = getattr(source, "provider", "") or type(source).__name__
@@ -211,8 +227,7 @@ class GithubIssueSource:
     provider = "github"
 
     def __init__(self, source) -> None:
-        missing = [name for name in SOURCE_METHODS
-                   if not callable(getattr(source, name, None))]
+        missing = missing_methods(source, SOURCE_METHODS)
         if missing:
             raise TypeError(
                 f"GithubIssueSource 需要完整的读侧源，缺：{', '.join(missing)}")
@@ -248,4 +263,5 @@ __all__ = [
     "Marker",
     "check_comments",
     "check_source",
+    "missing_methods",
 ]
