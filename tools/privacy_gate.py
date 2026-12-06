@@ -391,7 +391,39 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _utf8_console() -> None:
+    """Make this process's stdout able to carry Chinese, on any console.
+
+    Why (#209 r5): a Windows runner's console is ``cp1252``, and this gate prints
+    Chinese in two places -- ``scan_remote_warnings()``'s WARN text and, more
+    generally, the **matched line itself** (`"  " + hit` keeps the source line
+    verbatim, so a file containing Chinese produces Chinese output even if every
+    message we write is English). On such a console the first such ``print``
+    raises ``UnicodeEncodeError`` and the gate dies *before* reporting its
+    findings, which is the one failure worse than a red gate: the check did not
+    run to completion.
+
+    Translating the WARN string alone would not cover the hit lines, so the
+    stream is reconfigured instead -- the same shape ``super_agent/__init__``
+    uses (reconfigure to UTF-8, ``backslashreplace`` as the last resort). A
+    console that truly cannot draw a glyph gets an escape, never a traceback.
+
+    Guarded twice: ``reconfigure`` is absent on a stream that is not a
+    ``TextIOWrapper`` (a redirected pipe in some embeddings), and it can raise on
+    a detached one. Neither case is a fault -- there is simply nothing to fix.
+    """
+    stream = sys.stdout
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is None:
+        return
+    try:
+        reconfigure(encoding="utf-8", errors="backslashreplace")
+    except (OSError, ValueError):
+        return
+
+
 def main(argv=None, root: Path | None = None) -> int:
+    _utf8_console()
     args = _parser().parse_args([] if argv is None else argv)
     root = ROOT if root is None else Path(root)
     files = tracked_files(root)
