@@ -80,7 +80,7 @@ class Counterexample5OpenReader(_StateDir):
         reader's contract is that it closes immediately after the bytes are in
         memory -- which is what makes a bind succeed while reads are happening.
         """
-        from super_agent import session_map_io, session_broker
+        from super_agent import session_broker, session_map_io
 
         text = session_map_io.read_json(self.sessions)      # opens and closes
         self.assertEqual(text, {"pre": {"id": FULL_SID}})
@@ -90,7 +90,7 @@ class Counterexample5OpenReader(_StateDir):
     @_WINDOWS_OPEN_HANDLE
     def test_a_reader_holding_the_file_open_is_refused_not_degraded(self):
         """An open reader at write time is refused -- the honest answer here."""
-        from super_agent import session_map_io, session_broker
+        from super_agent import session_broker, session_map_io
 
         before = self.sessions.read_bytes()
         with session_map_io.open_text(self.sessions) as held:

@@ -51,8 +51,8 @@ PYW = r'"D:\Program Files\Python310\pythonw.exe"'
 _WINDOWS_TOKEN_IDENTITY = unittest.skipUnless(
     os.name == "nt",
     "Windows-only subject: compares two drive-letter tokens for identity "
-    "through os.path.normcase(realpath()), which reads 'X:\...' as a "
-    "relative name on POSIX so both sides collapse to the same file")
+    "through os.path.normcase(realpath()), which reads a drive-letter token "
+    "as a relative name on POSIX so both sides collapse to the same file")
 
 
 def task_row(script: Path | None = None, py: Path | None = None,
