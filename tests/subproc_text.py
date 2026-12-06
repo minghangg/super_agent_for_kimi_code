@@ -36,7 +36,9 @@ def completed(argv, **kwargs):
     """``subprocess.run`` with UTF-8 decoding and captured output by default."""
     kwargs.setdefault("capture_output", True)
     kwargs.update(TEXT)
-    return subprocess.run(argv, **kwargs)
+    # ``check=False`` is explicit on purpose: the caller reads the exit code as
+    # its measurement, and PLW1510 wants that stated rather than defaulted.
+    return subprocess.run(argv, check=False, **kwargs)
 
 
 #: A port nothing listens on, for tests that run a CLI whose ``doctor`` would

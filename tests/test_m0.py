@@ -369,10 +369,9 @@ class Gate(Base):
 
     def test_r4_empty_role_flag_is_rejected(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            with self.assertRaises(SystemExit) as caught:
-                cli.main(["--state-dir", str(self.state), "status",
-                          "--role", ""])
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out),              self.assertRaises(SystemExit) as caught:
+            cli.main(["--state-dir", str(self.state), "status",
+                      "--role", ""])
         self.assertEqual(caught.exception.code, 2)
         self.assertNotIn("role=", out.getvalue())
 
