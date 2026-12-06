@@ -60,11 +60,15 @@ class _StateDir(unittest.TestCase):
         return json.loads(path.read_text(encoding="utf-8"))
 
 
-@unittest.skipUnless(
+#: Only the two cases that need ``WinError 5`` are skipped (#209 r4 P0-1).
+#: POSIX ``rename`` ignores open handles, so "an open reader refuses the write"
+#: is a Windows contract; the other five cases in this class are structural
+#: assertions that run everywhere.
+_WINDOWS_OPEN_HANDLE = unittest.skipUnless(
     os.name == "nt",
-    "Windows-only subject: these two assert that an *open reader blocks* "
-    "os.replace (WinError 5). POSIX rename ignores open handles, so the "
-    "refusal they expect is not part of that platform's contract")
+    "Windows-only subject: asserts that an open reader blocks os.replace "
+    "(WinError 5). POSIX rename ignores open handles, so the refusal is not "
+    "part of that platform's contract")
 class Counterexample5OpenReader(_StateDir):
     """Direction B: the writer alone guarantees atomicity, readers hold no lock."""
 
@@ -83,6 +87,7 @@ class Counterexample5OpenReader(_StateDir):
         session_broker.set_key("qa-b", FULL_SID)
         self.assertEqual(self.read(self.sessions)["qa-b"]["id"], FULL_SID)
 
+    @_WINDOWS_OPEN_HANDLE
     def test_a_reader_holding_the_file_open_is_refused_not_degraded(self):
         """An open reader at write time is refused -- the honest answer here."""
         from super_agent import session_map_io, session_broker
@@ -94,6 +99,7 @@ class Counterexample5OpenReader(_StateDir):
                 session_broker.set_key("qa-b2", FULL_SID)
         self.assertEqual(self.sessions.read_bytes(), before)
 
+    @_WINDOWS_OPEN_HANDLE
     def test_a_foreign_plain_handle_is_refused_loudly_not_degraded(self):
         """A plain ``open()`` holder defeats every atomic swap.
 

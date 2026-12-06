@@ -37,19 +37,22 @@ from super_agent import agent_config, autostart
 PYW = r'"D:\Program Files\Python310\pythonw.exe"'
 
 #: #209 r3 class 3: these three classes compare **Windows** path tokens.
-#: ``autostart`` exists to reconcile a scheduled task's command line with the
-#: process list, so its comparison unit is `os.path.normcase(realpath(x))` --
-#: on POSIX that reads ``D:\wb	ools\wss_bus.py`` as a *relative* name and
-#: resolves it under the cwd, so ``X:\wb-a`` and ``X:\wb-b`` collapse to one
-#: token no matter what the case asserts. There is no POSIX equivalent of a
-#: Scheduled Task to reconcile, so the whole subject is Windows-only rather
-#: than a path bug to fix. Skips carry the reason so ``-rs`` prints it, and the
-#: two classes do not cover anything a POSIX run can exercise.
-_WINDOWS_TASKS_ONLY = unittest.skipUnless(
+#: ``autostart`` reconciles a scheduled task's command line with the process
+#: list, so its comparison unit is `os.path.normcase(realpath(x))`. On POSIX
+#: that reads ``D:\wb	ools\wss_bus.py`` as a *relative* name and resolves it
+#: under the cwd, so ``X:\wb-a`` and ``X:\wb-b`` collapse to one token.
+#:
+#: **Per method, not per class** (#209 r4 P0-1). The earlier version decorated
+#: three whole classes, which skipped 13 cases that pass on POSIX and that this
+#: file exists to pin: token counting, the rc=21/22 branches, the missing-script
+#: refusal. Measured on the Linux box with the class skips neutralised: 8 of the
+#: 21 methods fail, 13 pass. Only the 8 that compare a drive-letter *identity*
+#: are skipped here; the rest run everywhere.
+_WINDOWS_TOKEN_IDENTITY = unittest.skipUnless(
     os.name == "nt",
-    "Windows-only subject: compares Scheduled Task command-line tokens through "
-    "os.path.normcase(realpath()), which treats a drive-letter "
-    "token as a relative name on POSIX")
+    "Windows-only subject: compares two drive-letter tokens for identity "
+    "through os.path.normcase(realpath()), which reads 'X:\...' as a "
+    "relative name on POSIX so both sides collapse to the same file")
 
 
 def task_row(script: Path | None = None, py: Path | None = None,
@@ -178,10 +181,10 @@ class RootSourceTest(_Base):
         self.assertIn("SAFKC_WORKBENCH", err)
 
 
-@_WINDOWS_TASKS_ONLY
 class TokenTest(unittest.TestCase):
     """P0-1: absolute path tokens, not basenames."""
 
+    @_WINDOWS_TOKEN_IDENTITY
     def test_two_checkouts_are_distinguishable(self) -> None:
         lwa = autostart.token_paths(PYW + r' "X:\wb-a\tools\wss_bus.py" --daemon')
         saf = autostart.token_paths(
@@ -197,6 +200,7 @@ class TokenTest(unittest.TestCase):
         tokens = autostart.token_paths(PYW + r' "D:\My Projects\wb\tools\wss_bus.py"')
         self.assertEqual(tokens, [r"D:\My Projects\wb\tools\wss_bus.py"])
 
+    @_WINDOWS_TOKEN_IDENTITY
     def test_unquoted_path_is_found(self) -> None:
         tokens = autostart.token_paths(
             r'"D:\program files\python310\pythonw.exe" X:\wb-a\tools\wss_bus.py --daemon')
@@ -246,7 +250,6 @@ class ScriptParseTest(_Base):
         self.assertFalse(marker.exists())
 
 
-@_WINDOWS_TASKS_ONLY
 class VerifyVerdictTest(_Base):
     def _verify(self, rows: dict, processes: list, script: Path | None = None) -> tuple:
         def fake_task(name: str) -> dict:
@@ -257,6 +260,7 @@ class VerifyVerdictTest(_Base):
                                   lambda pattern="", pids=None: processes):
             return self.run_main(["--verify"])
 
+    @_WINDOWS_TOKEN_IDENTITY
     def test_all_three_agree_on_the_script(self) -> None:
         self.configure()
         py = self.workbench / "tools" / "wss_bus.py"
@@ -283,6 +287,7 @@ class VerifyVerdictTest(_Base):
                 self.assertEqual(rc, 20)
                 self.assertIn("应为 wss_bus", out)
 
+    @_WINDOWS_TOKEN_IDENTITY
     def test_task_directly_naming_the_py_is_consistent_but_prompts(self) -> None:
         """Today's real shape: consistent, on an entry point group A replaces."""
         self.configure()
@@ -297,6 +302,7 @@ class VerifyVerdictTest(_Base):
         self.assertIn("提示：计划任务未指向启动脚本", out)
         self.assertIn("--register wss_bus --apply", out)
 
+    @_WINDOWS_TOKEN_IDENTITY
     def test_task_and_process_disagree_is_rc20(self) -> None:
         self.configure()
         py = self.workbench / "tools" / "wss_bus.py"
@@ -349,8 +355,8 @@ class VerifyVerdictTest(_Base):
         self.assertIn("脚本不存在", out)
 
 
-@_WINDOWS_TASKS_ONLY
 class InjectTest(_Base):
+    @_WINDOWS_TOKEN_IDENTITY
     def test_command_line_replaces_the_process_read(self) -> None:
         self.configure()
         py = self.workbench / "tools" / "wss_bus.py"
@@ -419,6 +425,7 @@ class InjectTest(_Base):
             self.assertEqual(task.state, "unparsable", arguments)
             self.assertEqual(proc.state, "unparsable", arguments)
 
+    @_WINDOWS_TOKEN_IDENTITY
     def test_same_path_duplicate_processes_are_refused(self) -> None:
         self.configure()
         command = r'"py.exe" D:\wb\tools\decide_watch.py'
@@ -447,6 +454,7 @@ class InjectTest(_Base):
         self.assertIn("ProcessId=101 or ProcessId=202", script)
         self.assertNotIn("ProcessId=101,ProcessId=202", script)
 
+    @_WINDOWS_TOKEN_IDENTITY
     def test_process_side_accepts_the_shim_name(self) -> None:
         """`<part>_<suffix>.py` names the same part as `<part>.py` (ISS-102).
 
