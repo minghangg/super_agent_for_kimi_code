@@ -52,6 +52,7 @@ SUBMIT_TIMEOUT_S = 60.0
 # references **looks** unused: ruff deleted these once, and every caller then
 # failed with ``AttributeError: module 'super_agent.at_serve' has no attribute
 # 'url'``.
+from . import loopback_bind
 from .at_page import _answer_summary, _form, _notice, _page
 from .at_store import (
     answer_text,
@@ -63,7 +64,6 @@ from .at_store import (
     submit,
     url,
 )
-from . import loopback_bind
 
 __all__ = ["DEFAULT_PORT", "HOST", "SUBMIT_TIMEOUT_S", "_Server", "answer_text",
            "create_question", "ensure_question", "load", "main", "make_handler",

@@ -44,8 +44,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from ..engine_parts.round import ROUND_FIELDS
 from .. import loopback_bind
+from ..engine_parts.round import ROUND_FIELDS
 
 #: Every field ``/healthz`` may publish, per component. Anything else stays home.
 COMPONENT_FIELDS = ("enabled", "running", "kind", "started", "last_started_at",
