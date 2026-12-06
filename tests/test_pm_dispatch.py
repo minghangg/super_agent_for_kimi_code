@@ -29,8 +29,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from super_agent import pm_dispatch_ops as ops
 from super_agent import issue_cli
+from super_agent import pm_dispatch_ops as ops
 from super_agent import pm_dispatch_probe as probe
 from super_agent import pm_dispatch_state as state
 

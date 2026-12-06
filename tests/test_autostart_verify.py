@@ -48,7 +48,8 @@ PYW = r'"D:\Program Files\Python310\pythonw.exe"'
 _WINDOWS_TASKS_ONLY = unittest.skipUnless(
     os.name == "nt",
     "Windows-only subject: compares Scheduled Task command-line tokens through "
-    "os.path.normcase(realpath()), which treats 'X:\...' as a relative name on POSIX")
+    "os.path.normcase(realpath()), which treats a drive-letter "
+    "token as a relative name on POSIX")
 
 
 def task_row(script: Path | None = None, py: Path | None = None,

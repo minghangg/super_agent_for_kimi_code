@@ -10,18 +10,22 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import os
 import tempfile
-
-import subproc_text
 import unittest
 from pathlib import Path
-from unittest import mock
 
-from super_agent import cli, config, store as store_mod
+import subproc_text
+
+from super_agent import cli, config
+from super_agent import store as store_mod
 from super_agent.bus_client import BusClient
 from super_agent.engine import Engine, build_engine
-from super_agent.github_source import FixtureSource, NullSource, BrokenSource, SourceError
+from super_agent.github_source import (
+    BrokenSource,
+    FixtureSource,
+    NullSource,
+    SourceError,
+)
 from super_agent.store import Store
 
 FIXTURE = {
