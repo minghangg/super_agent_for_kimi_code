@@ -65,28 +65,29 @@
 ## 目录骨架（新增，只有 Protocol）
 
 ```text
-super_agent/datasources/__init__.py   # IssueSource / Comment / Marker 协议
-super_agent/runtimes/__init__.py      # Runtime 协议
+super_agent/datasources/__init__.py   # 4 协议：IssueSource / IssueWriter / Comment / Marker
+super_agent/runtimes/__init__.py      # 2 协议：Runtime / SessionRef
 ```
 
 两份文件**只声明协议与适配壳，不含业务实现、不被任何现有模块导入**。现有模块一个 import 都不改，行为零变化。
 
-**为什么只放协议**：把 `issue_cli` 搬进 `datasources/github/` 是一次大改，会动 21 个测试文件的导入面。先有协议、再有迁移，迁移时每一步都能对着协议核「这个函数属于源，还是属于编排」。
+**为什么只放协议**：把 `issue_cli` 搬进 `datasources/github/` 是一次大改，会动 27 个测试文件的导入面。先有协议、再有迁移，迁移时每一步都能对着协议核「这个函数属于源，还是属于编排」。
 
 ## 与既有扩展点的关系（重要）
 
 `super_agent/launcher_parts/backends.py` 已经有 `SessionBackend`、`IssueBackend` 两个**只读**后端与它们的注册表（`SESSION_BACKENDS`、`ISSUE_BACKENDS`）。那是**给启动器页面读状态用的**，语义是「回答它是什么」，明确不允许「让它变成那样」。
 
-本目录的协议是**另一件事**：`datasources` 的 `IssueSource` 描述**读写全套**的源，`runtimes` 的 `Runtime` 描述**建会话、投递、控制**。两者不是替代关系：
+本目录的协议是**另一件事**：`datasources` 用 `IssueSource`（读）＋ `IssueWriter`（写）描述一张单的读写全套，`runtimes` 的 `Runtime` 描述**建会话、投递、控制**。两者不是替代关系：
 
 | 协议 | 语义 | 现有实现 |
 |---|---|---|
 | `launcher_parts.backends.SessionBackend` | 只读：会话是什么状态 | `KimiSessionBackend` |
 | `launcher_parts.backends.IssueBackend` | 只读：单的规范键是什么 | `GitHubIssueBackend` |
-| `runtimes.Runtime`（本单） | 读写：建会话、发、控制、归档 | Kimi Code 的各模块（见 runtimes.md） |
-| `datasources.IssueSource`（本单） | 读写：列单、读评论、写评论 | GitHub 的各模块（见 datasources.md） |
+| `runtimes.Runtime`（本单） | 读写：建会话、发、控制、归档 | **无单一实现**；能力散在 `dispatch_cli`／`console`（见 runtimes.md） |
+| `datasources.IssueSource`（本单） | **只读**：列单、读评论、翻页、`flow`、`issue_state` | `github/source.py` 的四个源 |
+| `datasources.IssueWriter`（本单） | 写：评论、关单 | `issue_transport` → `github/write_client.py` |
 
-**读侧已经有统一入口，写侧没有。** 这是三层里最需要补的一处，见 runtimes.md 的「现状边界」。
+**读侧已经有统一入口，写侧没有。** `IssueWriter` 只是给写侧命名，`issue_transport` 仍是实际落点；`Runtime` 同理。这是三层里最需要补的一处，见 runtimes.md 的「现状边界」。
 
 ## 本轮的边界
 

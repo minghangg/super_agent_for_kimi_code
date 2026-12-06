@@ -33,7 +33,17 @@ super_agent/ledger_lock.py       pidlock.py              session_ledger.py
 super_agent/session_map_io.py    session_map_store.py    wss_bus.py
 ```
 
-覆盖五类用途：进程探活（`pidlock`、`decide_watch`、`at_cli`、`engine_parts/probes`）、文件锁（`ledger_lock`、`session_ledger`、`session_map_io`、`session_map_store`、`wss_bus`）、子进程参数、内存查询（`dev_quota`）、自启后端选择（`autostart_backend`、`autostart_vbs_flow`）。
+覆盖五类用途，与下面边界表逐行对应（一行 = `platform_parts` 的一个模块）：
+
+| 类 | 符号 | 调用方 |
+|---|---|---|
+| 平台判定 | `is_windows()`／`platform_name()` | `autostart_backend`、`autostart_vbs_flow`、`decide_watch`、`pidlock`、`session_map_io`、`wss_bus` |
+| 进程探活（含命令行） | `process_state()`／`process_alive()`／`tasklist_alive()`／`kill_alive()`／`wmic_cmdline()`／`cim_cmdline()`／`proc_cmdline()` | `at_cli`、`decide_watch`、`dev_quota`、`pidlock`、`wss_bus` |
+| 文件锁 | `lock_acquire()`／`lock_release()`／`lock_acquire_until()` | `decide_watch`、`ledger_lock`、`session_ledger`、`session_map_store` |
+| 子进程参数 | `quiet_kwargs()` | `engine_parts/probes` |
+| 内存查询 | `total_ram_bytes()` | `dev_quota` |
+
+`session_map_io` 只用 `is_windows()` 挑打开方式，**不持锁**；真正持字节锁的是 `session_map_store`／`session_ledger`／`ledger_lock` 三处。
 
 ### 启动模板
 
@@ -41,14 +51,17 @@ super_agent/session_map_io.py    session_map_store.py    wss_bus.py
 
 ## 二、边界在哪
 
-### 必须经 `platform_parts`（四类）
+### 必须经 `platform_parts`（五类）
 
 | 用途 | 为什么不能直接用标准库 | 承载模块 |
 |---|---|---|
-| 进程探活 | Windows 用 `OpenProcess`／`tasklist`，POSIX 要区分「没有这个进程」与「无权限」，三种答案的平台来源都不同 | `procs.py` |
+| 平台判定 | 全仓只有这一处回答「这是哪个平台」；散落回 `os.name` 就是回归（守卫测试拦这个） | `detect.py` |
+| 进程探活 | Windows 用 `OpenProcess`／`tasklist`／`wmic`／CIM，POSIX 读 `/proc`；还要区分「没有这个进程」与「无权限」，三种答案的平台来源都不同 | `procs.py` |
 | 文件锁 | Windows 用 `msvcrt.locking`，POSIX 用 `fcntl.lockf`，失败语义不同 | `filelock.py` |
 | 子进程启动 | Windows 需要 `CREATE_NO_WINDOW`，否则每次探测都闪一个黑框 | `subproc.py` |
 | 内存查询 | Windows `GlobalMemoryStatusEx`，POSIX `os.sysconf("SC_PHYS_PAGES")`，后者还可能根本不存在 | `memory.py` |
+
+**`detect.py` 的 `is_windows()` 有 6 个调用点**：`autostart_backend.py:50`、`autostart_vbs_flow.py:60`、`decide_watch.py:397`、`pidlock.py:111`、`session_map_io.py:49`、`wss_bus.py:2690`。上面「覆盖五类用途」的第一类即它——r2 把这张表改成四类时漏了这一行，两处说法因此打架，r3 补回。
 
 **没有「路径规范」这一类。** `platform_parts/` 的五个模块里没有路径函数（`grep -ci "path" super_agent/platform_parts/*.py` 只命中 `procs.py:29` 的 `from pathlib import Path` 与 `:181` 的 `/proc/<pid>/cmdline` 读取，都不是路径规范化）。路径统一走标准库 `pathlib`——它已经把分隔符差异封装好了，见下表。
 

@@ -11,8 +11,9 @@ What the protocol is for
 ``bus.py`` already unified the **read** side: its docstring states that every
 read consumer goes through it rather than choosing a path itself. The **write**
 side has no such point: ``dispatch_cli`` creates and sends, ``console``
-controls, ``sessions_ledger`` records, and six other modules speak the Kimi
-API directly (measured: 7 files at code level; a literal grep finds 10 because
+controls, ``sessions_ledger`` records, and four other modules speak the Kimi
+API directly (measured: 7 files at code level — ``dispatch_cli``, ``console``
+and ``sessions_ledger`` above plus those four; a literal grep finds 10 because
 3 more mention the path only in docstrings — the table is in
 ``docs/architecture/runtimes.md``). This file names the operations so the write
 side can be pulled behind one boundary one method at a time.

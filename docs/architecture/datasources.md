@@ -51,7 +51,7 @@ CLI 写单 ──► issue_transport.py ──► github/write_client.py （POST
 **「同签名」只对 `NullSource` 与 `FixtureSource` 成立。** `BrokenSource` 只有五个方法（`issues`、`comments`、`paged`、`title`、`issue_state`），**没有 `flow`**；它代表「构造失败的源」，不是一个完整实现。核法：
 
 ```bash
-D:/myenv313/Scripts/python.exe -c "
+<python> -c "
 from super_agent.github.source import BrokenSource, NullSource, LiveSource
 for cls in (BrokenSource, NullSource, LiveSource):
     print(cls.__name__, sorted(m for m in dir(cls) if not m.startswith('_')))"
@@ -61,7 +61,7 @@ for cls in (BrokenSource, NullSource, LiveSource):
 
 ### 兼容门面
 
-`super_agent/github_source.py` 是一层 17 行的 re-export，保住 21 个测试文件与引擎的历史导入。它**不是第二实现**，模块文档字符串写明「there is deliberately no POST/PATCH/PUT/DELETE path」。
+`super_agent/github_source.py` 是一层 17 行的 re-export，保住 27 个测试文件与引擎的历史导入（AST 核 `tests/*.py` 中导入 `github_source` 者，2026-12-06 现取）。它**不是第二实现**，模块文档字符串写明「there is deliberately no POST/PATCH/PUT/DELETE path」。
 
 `launcher_parts/backends.py` 的 `GitHubIssueBackend` 只实现 `key` 能力，回答「单的规范键是什么」，不做读写。
 
@@ -112,13 +112,13 @@ for cls in (BrokenSource, NullSource, LiveSource):
 1. **先定身份。** 一个 vault 里的笔记怎么变成 `owner/repo#N`？必须有稳定且唯一的映射。定不下来就退回问：这里的「单」到底是什么。键不稳定，游标、去重、归档全部失效。
 2. **六个方法必须全齐**：`issues`、`comments`、`paged`、`title`、`flow`、`issue_state`（即 `SOURCE_METHODS`）。`check_source` 不区分「必需」与「可选」——一个都不能少，缺哪个就报哪个。
    - 为什么 `paged` 不能省：增量读取是引擎每轮的实际读法，`engine_parts/collect.py` 走的就是它；只实现 `comments` 会让每轮重读全量。
-   - 为什么 `title` 不能省：`markers` 与告警文本要它。
+   - 为什么 `title` 不能省：`brief.py:322` 的 `source.title(number)` 与 `engine.py:3532`、`:3837` 的 `self.source.title(issue)` 都在读它——**`markers.py` 不读**（`grep -c "\.title(" markers.py` 为 0）。这是 r2 写错的理由，已按真实调用点更正。
    - `issues_with_labels`、`listing_complete` 不在强制项内：那是 `LiveSource` 的增量读法，不是协议要求。
    - **六个方法可以返回空，但不支持时必须抛错**（`NullSource.flow()` 返回 `""` 是正面例子：空串是可分辨的「没有 flow」；返回 `[]` 表示「没有评论」就不行）。
    - 核法（这段新建的源必须被判缺两个方法，不能通过）：
 
      ```bash
-     D:/myenv313/Scripts/python.exe -c "
+     <python> -c "
      from super_agent import datasources as d
      class F:
          provider='obs'
@@ -141,10 +141,10 @@ for cls in (BrokenSource, NullSource, LiveSource):
 | 步 | 动作 | 判据 |
 |---|---|---|
 | 1 | `datasources/__init__.py` 定义 `IssueSource` 协议（**本单完成**） | 三个现有源都通过 `check_source()` |
-| 2 | `github/` 挪进 `datasources/github/`，`github_source.py` 门面改指向 | 21 个测试文件的导入面不变 |
+| 2 | `github/` 挪进 `datasources/github/`，`github_source.py` 门面改指向 | 27 个测试文件的导入面不变 |
 | 3 | `issue_transport.py`／`issue_cli.py` 的写侧也收进 `datasources/github/` | `issue_cli` 只剩策略与 argparse |
 
-**为什么本单只做第 1 步**：第 2、3 步会改 21 个测试文件的导入面，属大改，与本单「零行为改动」的边界冲突。先把协议立住，迁移时每一步都有对照物。
+**为什么本单只做第 1 步**：第 2、3 步会改 27 个测试文件的导入面，属大改，与本单「零行为改动」的边界冲突。先把协议立住，迁移时每一步都有对照物。
 
 ### 反例（会被退回的写法）
 
