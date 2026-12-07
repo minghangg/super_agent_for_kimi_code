@@ -14,17 +14,29 @@ from pathlib import Path
 from unittest import mock
 
 from super_agent import platform_parts
-from super_agent.platform_parts import filelock, procs
+from super_agent.platform_parts import filelock, linux, procs, windows
 
 
 class Detect(unittest.TestCase):
-    def test_windows_flag_follows_os_name(self):
-        with mock.patch.object(platform_parts.detect.os, "name", "nt"):
-            self.assertTrue(platform_parts.is_windows())
-            self.assertEqual(platform_parts.platform_name(), "windows")
-        with mock.patch.object(platform_parts.detect.os, "name", "posix"):
-            self.assertFalse(platform_parts.is_windows())
-            self.assertEqual(platform_parts.platform_name(), "posix")
+    """One switch decides the platform; each tree then answers as a constant.
+
+    #211 split the package, so the old seam (``patch.object(detect.os, "name")``)
+    no longer exists: ``detect`` is chosen at import time and each copy answers
+    its own value. The same two answers are asserted here, asked of the tree that
+    owns them, plus the selection that used to be the ``os.name`` read.
+    """
+
+    def test_each_tree_answers_its_own_platform(self):
+        self.assertTrue(windows.is_windows())
+        self.assertEqual(windows.platform_name(), "windows")
+        self.assertFalse(linux.is_windows())
+        self.assertEqual(linux.platform_name(), "posix")
+
+    def test_the_package_selects_the_tree_for_this_host(self):
+        expected = "windows" if os.name == "nt" else "linux"
+        self.assertEqual(platform_parts._impl.__name__.rsplit(".", 1)[-1], expected)
+        self.assertIs(platform_parts.is_windows(), os.name == "nt")
+        self.assertIs(platform_parts.detect, platform_parts._impl.detect)
 
 
 class Liveness(unittest.TestCase):
@@ -38,13 +50,13 @@ class Liveness(unittest.TestCase):
         self.assertIs(procs.process_state("not-a-pid"), False)
 
     def test_kill_alive_returns_unknown_when_the_probe_itself_fails(self):
-        with mock.patch.object(procs.os, "kill", side_effect=OSError("nope")):
-            self.assertIsNone(procs.kill_alive(4321),
+        with mock.patch.object(linux.procs.os, "kill", side_effect=OSError("nope")):
+            self.assertIsNone(linux.procs.kill_alive(4321),
                               "a probe failure is not 'gone'")
 
     def test_kill_alive_treats_permission_as_alive(self):
-        with mock.patch.object(procs.os, "kill", side_effect=PermissionError()):
-            self.assertIs(procs.kill_alive(4321), True,
+        with mock.patch.object(linux.procs.os, "kill", side_effect=PermissionError()):
+            self.assertIs(linux.procs.kill_alive(4321), True,
                           "the pid exists; we just may not signal it")
 
     def test_process_alive_collapses_unknown_to_false(self):
@@ -118,11 +130,11 @@ class TasklistKeepsTheThirdAnswer(unittest.TestCase):
 
     def test_the_chain_propagates_unknown_from_both_probes(self):
         """Windows: ``openprocess`` cannot tell, ``tasklist`` cannot either."""
-        with mock.patch.object(procs, "is_windows", return_value=True), \
-                mock.patch.object(procs, "openprocess_alive",
-                                  return_value=None), \
-                mock.patch.object(procs, "tasklist_alive", return_value=None):
-            self.assertIsNone(procs.process_state(4321))
+        with mock.patch.object(windows.procs, "openprocess_alive",
+                               return_value=None), \
+                mock.patch.object(windows.procs, "tasklist_alive",
+                                  return_value=None):
+            self.assertIsNone(windows.procs.process_state(4321))
 
     def test_the_posix_probe_keeps_the_third_answer(self):
         """POSIX: ``os.kill`` failing to answer is "unknown", not "gone".
@@ -135,18 +147,16 @@ class TasklistKeepsTheThirdAnswer(unittest.TestCase):
         have their own meanings (gone / alive) and are covered in
         ``tests/test_iss203_posix_locks.py``.
         """
-        with mock.patch.object(procs, "is_windows", return_value=False), \
-                mock.patch.object(procs.os, "kill",
-                                  side_effect=OSError("probe broke")):
-            self.assertIsNone(procs.process_state(4321))
-            self.assertIsNone(procs.kill_alive(4321))
+        with mock.patch.object(linux.procs.os, "kill",
+                               side_effect=OSError("probe broke")):
+            self.assertIsNone(linux.procs.process_state(4321))
+            self.assertIsNone(linux.procs.kill_alive(4321))
 
     def test_the_posix_probe_still_says_gone_for_a_missing_pid(self):
         """The other side of the same branch, so the pair cannot drift."""
-        with mock.patch.object(procs, "is_windows", return_value=False), \
-                mock.patch.object(procs.os, "kill",
-                                  side_effect=ProcessLookupError):
-            self.assertIs(procs.process_state(4321), False)
+        with mock.patch.object(linux.procs.os, "kill",
+                               side_effect=ProcessLookupError):
+            self.assertIs(linux.procs.process_state(4321), False)
 
 
 class Cmdline(unittest.TestCase):
@@ -305,23 +315,26 @@ class Memory(unittest.TestCase):
         self.assertGreater(memory.total_ram_bytes(), 0)
 
     def test_the_windows_branch_is_not_taken_on_posix(self):
-        from super_agent.platform_parts import memory
-
-        with mock.patch.object(memory, "is_windows", return_value=False), \
-                mock.patch.object(memory, "_posix_total", return_value=123) as posix:
-            self.assertEqual(memory.total_ram_bytes(), 123)
+        """The POSIX tree answers from ``sysconf``, never from ``kernel32``."""
+        with mock.patch.object(linux.memory, "_total_ram_bytes",
+                               return_value=123) as posix:
+            self.assertEqual(linux.memory.total_ram_bytes(), 123)
         posix.assert_called_once_with()
 
     def test_a_platform_that_cannot_answer_raises_instead_of_zero(self):
-        from super_agent.platform_parts import memory
-
         class NoSysconf:
             """A platform whose ``os`` has no ``sysconf`` at all."""
 
-        with mock.patch.object(memory, "is_windows", return_value=False), \
-                mock.patch.object(memory, "os", new=NoSysconf()), \
+        with mock.patch.object(linux.memory, "os", new=NoSysconf()), \
                 self.assertRaises(AttributeError):
-            memory.total_ram_bytes()
+            linux.memory.total_ram_bytes()
+
+    def test_the_windows_branch_raises_when_the_os_refuses(self):
+        """The other side of the same rule: no zero, a raised error."""
+        with mock.patch.object(windows.memory, "_total_ram_bytes",
+                               side_effect=OSError("GlobalMemoryStatusEx 返回失败")), \
+                self.assertRaises(OSError):
+            windows.memory.total_ram_bytes()
 
 
 class NoSecondOpinion(unittest.TestCase):
@@ -353,6 +366,82 @@ class NoSecondOpinion(unittest.TestCase):
         # rather than one, and the next occurrence is a regression either way.
         self.assertEqual(hits, [],
                          "a second platform opinion outside platform_parts")
+
+    def test_the_two_trees_carry_no_platform_switch(self):
+        """#211 criterion 2: the implementation trees contain no branch.
+
+        ``detect.py`` on each side answers a constant, so the only spelling of
+        ``is_windows`` allowed there is its own definition and re-export. The
+        selector in ``platform_parts/__init__.py`` is deliberately outside this
+        scan: asking the question once is its whole job.
+        """
+        root = Path(__file__).resolve().parent.parent / "super_agent" / "platform_parts"
+        hits = []
+        for tree in ("windows", "linux"):
+            for path in (root / tree).rglob("*.py"):
+                lines = path.read_text(encoding="utf-8").splitlines()
+                for number, line in enumerate(lines, 1):
+                    code = line.split("#", 1)[0]
+                    if "os.name" in code or "sys.platform" in code:
+                        hits.append(f"{path.relative_to(root).as_posix()}:{number}")
+                    # ``is_windows`` may only be *defined* or *re-exported*, never
+                    # asked: a call in either tree would be a branch by another
+                    # name, which is what the split removes. Docstrings talk
+                    # about the name; only executable lines are scanned for it.
+                    stripped = code.strip()
+                    if ("is_windows(" in code and not stripped.startswith("def ")
+                            and not _inside_docstring(lines, number)):
+                        hits.append(
+                            f"{path.relative_to(root).as_posix()}:{number}")
+        self.assertEqual(hits, [], "a platform branch inside an implementation tree")
+
+
+def _inside_docstring(lines: list[str], number: int) -> bool:
+    """Is line ``number`` (1-based) inside a triple-quoted string?
+
+    A cheap forward scan: count the triple-quote delimiters before the line.
+    An odd count means the line sits inside one, which is where prose about the
+    platform layer lives.
+    """
+    text = "\n".join(lines[:number - 1])
+    return (text.count('"""') + text.count("'''")) % 2 == 1
+
+
+class PublicApiParity(unittest.TestCase):
+    """#211 criterion 1: the two trees promise the same public surface."""
+
+    def test_both_trees_export_the_same_public_api(self):
+        self.assertEqual(set(windows.PUBLIC_API), set(linux.PUBLIC_API))
+        self.assertEqual(set(platform_parts.PUBLIC_API), set(windows.PUBLIC_API))
+
+    def test_every_promised_name_exists_with_the_same_signature(self):
+        import inspect
+
+        for name in windows.PUBLIC_API:
+            with self.subTest(name=name):
+                win = getattr(windows, name)
+                lin = getattr(linux, name)
+                self.assertEqual(
+                    inspect.signature(win), inspect.signature(lin),
+                    f"{name} has diverged between the trees")
+                self.assertTrue(callable(win))
+
+    def test_the_dangerous_probe_is_posix_only(self):
+        """#211 criterion 7: ``os.kill(pid, 0)`` must never reach Windows.
+
+        This is the one asymmetry worth a dedicated case: importing
+        ``kill_alive`` under Windows is not a naming drift, it is a loaded gun.
+        """
+        self.assertTrue(hasattr(linux, "kill_alive"))
+        self.assertFalse(hasattr(windows, "kill_alive"))
+        self.assertNotIn("kill_alive", windows.__all__)
+
+    def test_each_tree_owns_its_platform_only_probes(self):
+        for name in ("openprocess_alive", "tasklist_alive", "wmic_cmdline",
+                     "cim_cmdline"):
+            with self.subTest(name=name):
+                self.assertTrue(hasattr(windows, name))
+                self.assertFalse(hasattr(linux, name))
 
 
 if __name__ == "__main__":

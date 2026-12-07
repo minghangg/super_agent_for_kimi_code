@@ -17,7 +17,15 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["super_agent"]
+# `packages` is a literal list, not `find:`, so every subpackage has to be named.
+# #211 added the two platform trees: without them the wheel would ship a
+# `platform_parts/__init__.py` that imports a directory which is not there.
+packages = [
+  "super_agent",
+  "super_agent.platform_parts",
+  "super_agent.platform_parts.linux",
+  "super_agent.platform_parts.windows",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

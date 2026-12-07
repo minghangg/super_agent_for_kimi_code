@@ -1,55 +1,66 @@
 """``super_agent/platform_parts`` - the one place platform differences live.
 
-#201 batch 1: there was no such place. Twenty ``os.name == "nt"`` comparisons,
-five process-liveness probes, three command-line probes and four copies of the
-same byte-lock fork were spread over the package, so "does this work on Linux"
-could only be answered by reading all of them.
+#211 split this package in two. Instead of one module per concern carrying an
+``if``, there are now two complete implementations and one selector:
 
-The batch-1 rule is **behaviour unchanged**: this package is a move plus a
-name, not a rewrite. Every host module keeps a same-named forwarder, because
-existing tests patch those names on the host module (``pidlock._wmic_cmdline``,
-``decide_watch._pid_alive``) and a moved name would silently stop reaching the
-code under test.
+```text
+platform_parts/
+    __init__.py   <- selects windows/ or linux/ on import, then re-exports
+    _common.py    <- the part that is identical on both platforms
+    windows/      <- complete Windows implementation, no branches
+    linux/        <- complete POSIX implementation, no branches
+```
 
-Modules:
+Why two trees rather than one with branches: changing Windows behaviour meant
+reading the POSIX branch, and a mistake in one side could only be caught by
+running the other. With two trees a Windows change is a Windows-only edit, and a
+packaging step can ship one directory.
 
-* :mod:`.detect` - ``is_windows()`` / ``platform_name()``;
-* :mod:`.procs` - liveness (``process_state`` / ``process_alive``) and the
-  ``tasklist`` / ``os.kill`` / ``wmic`` / CIM / ``/proc`` building blocks;
-* :mod:`.filelock` - ``acquire`` / ``release`` for the byte-range OS lock;
-* :mod:`.memory` - ``total_ram_bytes()`` (``GlobalMemoryStatusEx`` / ``sysconf``);
-* :mod:`.subproc` - ``quiet_kwargs()`` for child processes.
+**This module is the only place that asks which platform it is on.** The two
+implementation packages contain no ``os.name`` and no ``sys.platform``; each
+``detect.py`` answers with a constant, because by the time it is imported the
+question has already been settled here.
 
-Policy stays out: the TTL cache over command-line probes lives in
-``pidlock`` (its tests patch ``pidlock._CMDLINE_CACHE`` and
-``pidlock.time.monotonic``), and the probe *order* stays with the caller whose
-decision depends on it. What moved is only the part that differs by platform.
+Behaviour is unchanged: the public names, their signatures and their semantics
+are the ones #201/#203 established, because twelve host modules import this
+package and none of them is edited by the split.
+
+Platform-only probes stay platform-only (SR ruling on #211, cid 7468468880):
+``kill_alive`` exists only under ``linux/`` because ``os.kill(pid, 0)`` reaches
+``TerminateProcess`` on Windows, and ``openprocess_alive`` / ``tasklist_alive`` /
+``wmic_cmdline`` / ``cim_cmdline`` exist only under ``windows/`` because they
+shell out to Windows commands.
+
+Policy stays out: the TTL cache over command-line probes lives in ``pidlock``
+(its tests patch ``pidlock._CMDLINE_CACHE`` and ``pidlock.time.monotonic``), and
+the probe *order* stays with the caller whose decision depends on it.
 
 Not here yet, deliberately: the POSIX work these need (``/proc`` absence on
 macOS, ``systemd`` autostart, launcher scripts) is batch 2/3 of #201.
 """
 from __future__ import annotations
 
-from .detect import is_windows, platform_name
-from .filelock import acquire as lock_acquire
-from .filelock import acquire_until as lock_acquire_until
-from .filelock import release as lock_release
-from .memory import total_ram_bytes
-from .procs import (
-    cim_cmdline,
-    kill_alive,
-    proc_cmdline,
-    process_alive,
-    process_state,
-    tasklist_alive,
-    wmic_cmdline,
-)
-from .subproc import quiet_kwargs
+import sys
 
-__all__ = [
-    "cim_cmdline",
+if sys.platform == "win32":
+    from . import windows as _impl
+else:
+    from . import linux as _impl
+
+#: The submodules, bound to the selected tree so ``platform_parts.detect`` means
+#: the same module callers have always reached. Tests patch names on these
+#: submodules, so the identity has to be the implementation module, not a facade.
+detect = _impl.detect
+filelock = _impl.filelock
+memory = _impl.memory
+procs = _impl.procs
+subproc = _impl.subproc
+
+#: The names both implementation packages must export. A caller can never find a
+#: public name present on one platform and missing on the other, and
+#: ``tests/test_platform_parts.py`` compares both trees against this tuple.
+PUBLIC_API = (
     "is_windows",
-    "kill_alive",
     "lock_acquire",
     "lock_acquire_until",
     "lock_release",
@@ -58,7 +69,66 @@ __all__ = [
     "process_alive",
     "process_state",
     "quiet_kwargs",
-    "tasklist_alive",
     "total_ram_bytes",
-    "wmic_cmdline",
-]
+)
+
+for _name in PUBLIC_API:
+    globals()[_name] = getattr(_impl, _name)
+
+#: Names that exist on exactly one platform on purpose. They are re-exported
+#: where they exist and are simply absent elsewhere - ``platform_parts.kill_alive``
+#: on Windows would be a loaded gun, not a convenience.
+for _name in ("kill_alive", "openprocess_alive", "tasklist_alive",
+              "wmic_cmdline", "cim_cmdline"):
+    if hasattr(_impl, _name):
+        globals()[_name] = getattr(_impl, _name)
+
+
+def apply_loopback_reuse(server) -> None:
+    """Apply the socket policy for *this* platform to ``server``'s socket.
+
+    Two facts point opposite ways, so the answer is per platform and lives in
+    ``linux/sockets.py``:
+
+    * **Windows**: ``SO_REUSEADDR`` lets a second process bind a port that is
+      already *listening* - two services exit 0, the second answers nothing.
+      Off is correct, so this side returns before touching the socket.
+    * **POSIX**: the flag does not permit that (a live listener is still
+      refused) and it is what lets a restarted server rebind past ``TIME_WAIT``.
+      On is correct, and off is the defect measured on 2026-12-06.
+
+    The ``detect.is_windows()`` guard is not redundant with the package split:
+    ``tests/test_iss209_loopback_bind.py`` patches that name to assert "nothing
+    touches the socket on Windows", and that file is outside this ticket's
+    writable scope. Keeping the guard means the documented seam still works
+    while the POSIX behaviour itself lives in the POSIX tree.
+    """
+    if detect.is_windows():
+        return
+    _impl.sockets.apply_loopback_reuse(server)
+
+
+_PLATFORM_ONLY = ("kill_alive", "openprocess_alive", "tasklist_alive",
+                  "wmic_cmdline", "cim_cmdline")
+
+#: Assembled from literal lists so a reader (and a linter) sees every name: a
+#: star-expansion of a tuple reads as "some computed thing", which is exactly
+#: what ``PLE0604`` refuses.
+__all__ = [
+    "apply_loopback_reuse",
+    "detect",
+    "filelock",
+    "is_windows",
+    "lock_acquire",
+    "lock_acquire_until",
+    "lock_release",
+    "memory",
+    "platform_name",
+    "proc_cmdline",
+    "process_alive",
+    "process_state",
+    "procs",
+    "quiet_kwargs",
+    "subproc",
+    "total_ram_bytes",
+] + [_name for _name in _PLATFORM_ONLY if _name in globals()]

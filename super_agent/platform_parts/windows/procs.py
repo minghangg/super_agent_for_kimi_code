@@ -1,40 +1,37 @@
-"""Process liveness and command-line probes, written once.
+"""Windows liveness and command-line probes: ``OpenProcess`` first, ``tasklist`` second.
 
-Why a module of its own: #201 found **five** separate ``_pid_alive``
-implementations (``pidlock``, ``decide_watch``, ``dev_quota``, ``at_cli``,
-``wss_bus``) and **three** command-line probes, each with its own idea of what
-"cannot tell" means. Four of the five answered "not alive" on *any* exception,
-which turns a transient probe failure into "the incumbent is gone" - the silent
-wrong answer ``fail_loud.md`` §2.3 forbids. One answer here means one place to
-fix, and one place a POSIX branch has to satisfy.
+No branch lives here: this module *is* the Windows path. ``process_state`` asks
+``OpenProcess`` because it spawns nothing, and only falls back to ``tasklist``
+when a stripped ctypes cannot even open ``kernel32``.
 
-Three answers are kept distinct on purpose:
+There is deliberately **no ``kill_alive``** on this side. Its implementation is
+``os.kill(pid, 0)``, and CPython documents that on Windows a non-console signal
+reaches ``TerminateProcess`` - asking "is this alive" would kill it. Keeping the
+name out of this package is the point of the split, not an oversight.
 
-* ``True``  - the pid is alive;
-* ``False`` - the pid is provably gone (``ProcessLookupError``, no such task);
-* ``None``  - the probe itself failed (spawn error, timeout).
-
-Callers that only want a boolean use :func:`process_alive`; callers that must
-not mistake "unknown" for "dead" use :func:`process_state`.
-
-Only the *building blocks* live here. Which probe to try in which order stays
-with the caller whose decision depends on it - ``pidlock`` asks ``wmic`` then
-CIM because a missing answer there would clear a live lock - so the order is
-visible where it matters instead of hidden behind one global policy.
+``proc_cmdline`` answers ``None`` here: Windows has no ``/proc``, and ``None``
+means "this probe cannot ask", which is a different answer from ``""``
+("the command line is empty").
 """
 from __future__ import annotations
 
-import os
 import subprocess
-from pathlib import Path
 
-from .detect import is_windows
+from .subproc import quiet_kwargs
+
+#: ``ERROR_ACCESS_DENIED``: the pid exists, this account may not query it.
+_ERROR_ACCESS_DENIED = 5
+
+#: ``ERROR_INVALID_PARAMETER``: the pid is provably gone.
+_ERROR_INVALID_PARAMETER = 87
+
+#: ``STILL_ACTIVE``: the only exit code that means "a live process", not a
+#: leftover object a handle can still open.
+_STILL_ACTIVE = 259
 
 
 def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess | None:
     """Run a probe, answering ``None`` when the probe itself could not run."""
-    from .subproc import quiet_kwargs
-
     try:
         return subprocess.run(argv, capture_output=True, text=True,
                               timeout=timeout, check=False,
@@ -46,23 +43,18 @@ def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess | None:
 def openprocess_alive(pid: int) -> bool | None:
     """``OpenProcess`` + ``GetExitCodeProcess`` - no child process, so cheapest.
 
-    The exit code matters: a handle can open on a process that has already
-    exited, and only ``STILL_ACTIVE`` (259) says the pid is a live one rather
-    than a leftover object. Answers ``None`` when ctypes could not ask at all
-    (a stripped build), which lets the caller fall back to ``tasklist``.
-
     **A refused handle is not a dead pid.** ``OpenProcess`` fails with
-    ``ERROR_ACCESS_DENIED`` (5) when the process exists but belongs to another
+    ``ERROR_ACCESS_DENIED`` when the process exists but belongs to another
     account or is a protected system process - ``tasklist`` lists those (pid 4
-    among them). Only ``ERROR_INVALID_PARAMETER`` (87) proves the pid is gone.
+    among them). Only ``ERROR_INVALID_PARAMETER`` proves the pid is gone.
     Collapsing the two read 136 of 518 live pids on this machine as dead, which
     let ``pidlock.is_stale`` take over a running engine's lock (QA P0, #201).
+
+    Answers ``None`` when ctypes could not ask at all (a stripped build), which
+    lets the caller fall back to ``tasklist``.
     """
     import ctypes
     from ctypes import wintypes
-
-    _ERROR_ACCESS_DENIED = 5
-    _ERROR_INVALID_PARAMETER = 87
 
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -86,7 +78,7 @@ def openprocess_alive(pid: int) -> bool | None:
             code = wintypes.DWORD()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return None
-            return code.value == 259
+            return code.value == _STILL_ACTIVE
         finally:
             kernel32.CloseHandle(handle)
     except (AttributeError, OSError):
@@ -108,46 +100,29 @@ def tasklist_alive(pid: int) -> bool | None:
     return bool(out) and "no tasks" not in out.lower() and str(pid) in out
 
 
-def kill_alive(pid: int) -> bool | None:
-    """``os.kill(pid, 0)`` - the POSIX probe. Signal 0 checks, never delivers."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # The pid exists; this process may not signal it.
-        return True
-    except OSError:
-        return None
-    return True
-
-
 def process_state(pid: int) -> bool | None:
     """``True`` alive / ``False`` gone / ``None`` the probe could not tell.
 
-    On Windows ``OpenProcess`` is asked first because it spawns nothing; only a
-    ctypes that cannot even open ``kernel32`` falls back to ``tasklist``.
+    ``OpenProcess`` is asked first because it spawns nothing; only a ctypes that
+    cannot even open ``kernel32`` falls back to ``tasklist``.
     """
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
+    from .._common import coerce_pid
+
+    target = coerce_pid(pid)
+    if target is None:
         return False
-    if pid <= 0:
-        return False
-    if is_windows():
-        state = openprocess_alive(pid)
-        if state is not None:
-            return state
-        return tasklist_alive(pid)
-    return kill_alive(pid)
+    state = openprocess_alive(target)
+    if state is not None:
+        return state
+    return tasklist_alive(target)
 
 
 def process_alive(pid: int) -> bool:
     """Best-effort liveness that never signals the target.
 
-    ``None`` (could not tell) collapses to ``False`` here because the callers
-    of *this* name act on "gone": they start a fresh holder. A caller that must
-    not make that leap asks :func:`process_state` instead.
+    ``None`` (could not tell) collapses to ``False`` here because the callers of
+    *this* name act on "gone": they start a fresh holder. A caller that must not
+    make that leap asks :func:`process_state` instead.
     """
     return process_state(pid) is True
 
@@ -176,9 +151,21 @@ def cim_cmdline(pid: int) -> str | None:
 
 
 def proc_cmdline(pid: int) -> str | None:
-    """The POSIX answer: ``/proc/<pid>/cmdline``, NUL-separated."""
-    try:
-        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
-    except OSError:
-        return None
-    return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip() or None
+    """``None``: Windows has no ``/proc``, so this probe cannot ask.
+
+    ``None`` rather than ``""`` on purpose - "could not read the command line"
+    and "the command line is empty" are different facts (``fail_loud.md`` §三),
+    and every Windows caller reaches :func:`cim_cmdline` instead.
+    """
+    return None
+
+
+__all__ = [
+    "cim_cmdline",
+    "openprocess_alive",
+    "proc_cmdline",
+    "process_alive",
+    "process_state",
+    "tasklist_alive",
+    "wmic_cmdline",
+]

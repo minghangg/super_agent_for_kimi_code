@@ -174,31 +174,40 @@ class LivenessAnswers(unittest.TestCase):
         """The #201 r2 P0: ``EPERM`` is "exists, cannot ask", never "gone"."""
         from unittest import mock
 
-        with mock.patch.object(procs.os, "kill", side_effect=PermissionError()):
-            self.assertIs(procs.kill_alive(4321), True)
-        with mock.patch.object(procs.os, "kill", side_effect=ProcessLookupError()):
-            self.assertIs(procs.kill_alive(4321), False)
-        with mock.patch.object(procs.os, "kill", side_effect=OSError("probe broke")):
-            self.assertIsNone(procs.kill_alive(4321),
+        from super_agent.platform_parts import linux
+
+        with mock.patch.object(linux.procs.os, "kill", side_effect=PermissionError()):
+            self.assertIs(linux.procs.kill_alive(4321), True)
+        with mock.patch.object(linux.procs.os, "kill", side_effect=ProcessLookupError()):
+            self.assertIs(linux.procs.kill_alive(4321), False)
+        with mock.patch.object(linux.procs.os, "kill", side_effect=OSError("probe broke")):
+            self.assertIsNone(linux.procs.kill_alive(4321),
                               "an unknown probe failure is not 'gone'")
 
-    def test_the_dispatch_asks_kill_only_off_windows(self):
-        """One switch: Windows goes to ``OpenProcess``, POSIX to ``os.kill``."""
+    def test_the_two_trees_ask_their_own_probe(self):
+        """One selection at import time: each tree asks only its own OS.
+
+        #211 replaced the old ``patch.object(procs, "is_windows")`` seam - there
+        is no in-module switch left. The property it protected is asserted
+        directly instead: the Windows tree never calls ``os.kill`` (which would
+        terminate the target) and the POSIX tree never calls ``OpenProcess``.
+        """
         from unittest import mock
 
-        with mock.patch.object(procs, "is_windows", return_value=True), \
-                mock.patch.object(procs, "openprocess_alive", return_value=True) as win, \
-                mock.patch.object(procs, "kill_alive") as posix:
-            self.assertIs(procs.process_state(1234), True)
-        win.assert_called_once_with(1234)
-        posix.assert_not_called()
+        from super_agent.platform_parts import linux, windows
 
-        with mock.patch.object(procs, "is_windows", return_value=False), \
-                mock.patch.object(procs, "kill_alive", return_value=True) as posix, \
-                mock.patch.object(procs, "openprocess_alive") as win:
-            self.assertIs(procs.process_state(1234), True)
-        posix.assert_called_once_with(1234)
+        with mock.patch.object(linux.procs.os, "kill") as kill, \
+                mock.patch.object(windows.procs, "openprocess_alive") as win:
+            self.assertIs(linux.procs.process_state(1234), True)
+        kill.assert_called_once_with(1234, 0)
         win.assert_not_called()
+
+        with mock.patch.object(windows.procs, "openprocess_alive",
+                               return_value=True) as win, \
+                mock.patch.object(linux.procs.os, "kill") as kill:
+            self.assertIs(windows.procs.process_state(1234), True)
+        win.assert_called_once_with(1234)
+        kill.assert_not_called()
 
 
 if __name__ == "__main__":
