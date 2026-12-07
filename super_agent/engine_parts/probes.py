@@ -61,6 +61,44 @@ def current_head(root: Path | None = None) -> str:
         return ""
 
 
+def head_problem(root: Path | None = None) -> str:
+    """Why :func:`current_head` answered ``""`` - ``""`` when it did not.
+
+    Three causes look identical in ``code_commit``, and only one of them is a
+    fault:
+
+    * **not a git checkout** - a ``git archive`` tree, a copied directory, a
+      wheel install. There is no commit to report and none is expected. This is
+      the common case in an end-to-end acceptance run and it is *not* an error.
+    * **git is not on PATH** - an environment fault; the engine still runs, but
+      version pinning is unavailable.
+    * **a git checkout with an unreadable HEAD** - a real fault.
+
+    A caller that prints a bare ``unknown`` makes all three read the same, which
+    is how an acceptance run came to treat "no commit here" as a failed
+    criterion. Asking this question separately is what lets the message say
+    which one happened.
+    """
+    root = root or repo_root()
+    try:
+        inside = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True, text=True, timeout=3, check=False,
+            **quiet_subprocess_kwargs())
+    except (OSError, subprocess.SubprocessError):
+        return f"git is not runnable ({root})"
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        return f"not a git work tree ({root}) - no commit to report"
+    head = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+        capture_output=True, text=True, timeout=3, check=False,
+        **quiet_subprocess_kwargs())
+    if head.returncode != 0:
+        return (f"git work tree without a readable HEAD ({root}): "
+                f"{(head.stderr or '').strip()[:120] or 'no message'}")
+    return ""
+
+
 def code_version(root: Path | None = None) -> tuple[str, bool | None]:
     """``(commit, dirty)``; ``dirty`` is ``None`` when it could not be told.
 

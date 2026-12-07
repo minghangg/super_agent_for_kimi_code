@@ -20,7 +20,7 @@ from .. import health, timefmt
 
 
 def process(store, *, now=None, process_alive=None, current_head=None,
-            parse_ts=None, tz: str | None = None) -> tuple:
+            head_problem=None, parse_ts=None, tz: str | None = None) -> tuple:
     """Fault 1: a dead pid lock, or a health record with no live engine."""
     from ..pidlock import process_alive as _alive
     alive = process_alive or _alive
@@ -58,7 +58,7 @@ def process(store, *, now=None, process_alive=None, current_head=None,
             return ("process", True,
                     f"engine.pid pid={pid} alive since={info.get('started_at')} "
                     f"last_loop_age_s={age_s} code_commit={running_commit or 'unknown'} "
-                    f"HEAD={head or 'unknown'}",
+                    f"HEAD={head or _why_no_head(head_problem)}",
                     "fail", "process-dead")
         if startup_failed:
             return ("process", False,
@@ -197,6 +197,23 @@ def _parse(value: str):
 
 def _no_head() -> str:
     return ""
+
+
+def _why_no_head(head_problem) -> str:
+    """``unknown`` plus the reason, when the caller can supply one.
+
+    A bare ``unknown`` reads as "could not be told", which for a ``git archive``
+    tree is false: nothing was asked that has an answer. Carrying the reason
+    turns three causes into three readable answers, and an acceptance run can
+    then see that "no commit here" is expected rather than a failed criterion.
+    """
+    if head_problem is None:
+        return "unknown"
+    try:
+        why = head_problem()
+    except Exception:  # noqa: BLE001  a diagnostic must not break the line
+        return "unknown"
+    return f"unknown ({why})" if why else "unknown"
 
 
 def bus_check(bus) -> tuple:

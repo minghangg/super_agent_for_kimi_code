@@ -197,6 +197,11 @@ def _current_head() -> str:
     return probes.current_head()
 
 
+def _head_problem() -> str:
+    """Forwarder: :func:`engine_parts.probes.head_problem`."""
+    return probes.head_problem()
+
+
 def _code_version() -> tuple[str, bool | None]:
     """Forwarder: :func:`engine_parts.probes.code_version`."""
     return probes.code_version()
@@ -3730,7 +3735,9 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
         Nothing is injected that the module can read itself; ``current_head`` is
         passed because a test patches the engine-level name.
         """
-        return doctor_mod.process(self.store, current_head=_current_head, tz=self.cfg.get("display_tz"))
+        return doctor_mod.process(self.store, current_head=_current_head,
+                                  head_problem=_head_problem,
+                                  tz=self.cfg.get("display_tz"))
 
     # ------------------------------------------------------ session truth (ISS-27)
     def _session_stream(self) -> tuple[Path, Path]:
