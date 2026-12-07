@@ -403,6 +403,20 @@ class NoSecondOpinion(unittest.TestCase):
 class PublicApiParity(unittest.TestCase):
     """#211 criterion 1: the two trees promise the same public surface."""
 
+    def _resolve(self, tree, name: str):
+        """The callable behind ``name``, looked up module by module.
+
+        The package export is the contract, but a rename inside a submodule would
+        leave a stale export behind and a rename in only one tree would leave the
+        other tree's signature untouched. Resolving through the submodules as
+        well makes both drift cases red instead of green.
+        """
+        for module in (tree, tree.detect, tree.filelock, tree.memory,
+                       tree.procs, tree.subproc):
+            if name in getattr(module, "__all__", ()) or hasattr(module, name):
+                return getattr(module, name)
+        self.fail(f"{name} is promised by {tree.__name__} but defined nowhere")
+
     def test_both_trees_export_the_same_public_api(self):
         self.assertEqual(set(windows.PUBLIC_API), set(linux.PUBLIC_API))
         self.assertEqual(set(platform_parts.PUBLIC_API), set(windows.PUBLIC_API))
@@ -412,22 +426,38 @@ class PublicApiParity(unittest.TestCase):
 
         for name in windows.PUBLIC_API:
             with self.subTest(name=name):
-                win = getattr(windows, name)
-                lin = getattr(linux, name)
+                win = self._resolve(windows, name)
+                lin = self._resolve(linux, name)
                 self.assertEqual(
                     inspect.signature(win), inspect.signature(lin),
                     f"{name} has diverged between the trees")
                 self.assertTrue(callable(win))
+
 
     def test_the_dangerous_probe_is_posix_only(self):
         """#211 criterion 7: ``os.kill(pid, 0)`` must never reach Windows.
 
         This is the one asymmetry worth a dedicated case: importing
         ``kill_alive`` under Windows is not a naming drift, it is a loaded gun.
+        The criterion is about the *directory*, not just the package export, so
+        the check is textual - a definition inside ``windows/`` fails even if
+        nobody re-exports it.
         """
         self.assertTrue(hasattr(linux, "kill_alive"))
         self.assertFalse(hasattr(windows, "kill_alive"))
         self.assertNotIn("kill_alive", windows.__all__)
+        tree = Path(__file__).resolve().parent.parent / "super_agent" / "platform_parts" / "windows"
+        hits = [
+            f"{path.relative_to(tree).as_posix()}:{number}"
+            for path in tree.rglob("*.py")
+            for number, line in enumerate(
+                path.read_text(encoding="utf-8").splitlines(), 1)
+            # The module docstring explains *why* the name is absent there;
+            # prose is not an implementation.
+            if "kill_alive" in line and not line.lstrip().startswith(("#", "There", "``"))
+            and "kill_alive(" in line
+        ]
+        self.assertEqual(hits, [], "kill_alive must not be implemented under windows/")
 
     def test_each_tree_owns_its_platform_only_probes(self):
         for name in ("openprocess_alive", "tasklist_alive", "wmic_cmdline",
