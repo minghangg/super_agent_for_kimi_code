@@ -155,10 +155,10 @@ OBSERVE = "observe"
 #   ``assignments._verdict_after_person``), so an unreadable replay still
 #   parks.
 #
-# ``close_reconcile`` stays out: that state means the close-out was already
-# judged unproven, so a pass arriving there would contradict the evidence chain
-# and has to be a person's call. ``completed`` stays out for the same reason,
-# with the state machine's "late event is audited, never a restart" on top.
+# ``close_reconcile`` stays out here: that state means the close-out was already
+# judged unproven, so a pass there would contradict the evidence chain, and
+# ``completed`` stays out for the same reason. ``_review_target`` adds it on its
+# own (#210): this list says what a verdict may *move*, not where it may land.
 REVIEW_TARGET_STATES = ("working", "waiting_review", "blocked",
                         "waiting_release", "waiting_person")
 
@@ -962,9 +962,8 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
                        comment: dict) -> tuple[dict | None, str]:
         """Worker delivery under review, or the exact QA-only Assignment.
 
-        Worker candidates always win, preserving the normal flow. The fallback
-        requires the comment's session key to name the QA Assignment; an
-        arbitrary QA comment cannot commandeer another QA's stage.
+        Worker candidates win; the fallback needs the comment's own QA key.
+        ``close_reconcile`` counts too (#210): pass on record, Issue still open.
         """
         assignment = None
         requirement_error = ""
@@ -980,7 +979,7 @@ class Engine(AtRoutes, ReviewRoutes, RefusedRoutes):
                       if str(rec.get("thread") or "") == thread
                       and str(rec.get("role") or "") == "worker"
                       and rec.get("delivery_comment_id") is not None
-                      and str(rec.get("status") or "") in REVIEW_TARGET_STATES]
+                      and str(rec.get("status") or "") in REVIEW_TARGET_STATES + ("close_reconcile",)]
         if candidates:
             return max(candidates,
                        key=lambda r: int(r.get("delivery_comment_id") or 0)), ""

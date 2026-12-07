@@ -21,7 +21,8 @@ Rows:
 * **B** - the normal order is word for word unchanged, and at-most-once holds;
 * **C** - the word table is not loosened;
 * **D** - no delivery on record is still unmatched;
-* **D'** - ``close_reconcile`` is still unmatched;
+* **D'** - ``close_reconcile`` is a candidate (a verdict there is refused, not
+  lost) - #210;
 * **E** - a refused verdict in a hold state writes a visible ``[user]`` event.
 
 Run: ``python -m pytest tests/test_iss68_seq.py -q``
@@ -434,7 +435,16 @@ class VariantD_NoDeliveryNoCandidate(Base):
                          ("working", "waiting_review", "blocked",
                           "waiting_release", "waiting_person"))
 
-    def test_close_reconcile_is_not_a_candidate(self):
+    def test_close_reconcile_is_a_candidate_but_the_hold_still_refuses(self):
+        """#210: a verdict after the pass must find the delivery, not vanish.
+
+        ``close_reconcile`` is a hold - the pass is on record, the Issue is not
+        closed - so a newer verdict still has an assignment to judge. The
+        candidate widening stops the silent ``review.unmatched``; the refusal
+        is what keeps a hold from being moved by a bare comment
+        (:func:`super_agent.assignments.reopen` is the only exit and it demands
+        a newer reject, a newer delivery and a live session).
+        """
         self.bind_both()
         engine = self.engine()
         index = self.index(engine)
@@ -446,10 +456,18 @@ class VariantD_NoDeliveryNoCandidate(Base):
             "last_review_comment_id": 9100, "tombstone": {"archived": True},
         }
         engine.store.save_index(index)
-        self.source.add(9200, PASS_LINE, author="qa")
+        self.source.add(9200, "[QA] 结论：不通过 <!-- fix_needed: true -->",
+                        author="qa")
         engine.run_once()
-        self.assertIn("review.unmatched", self.types())
+        types = self.types()
+        self.assertNotIn("review.unmatched", types)
+        self.assertIn("assignment.qa_refused_after_hold", types)
         self.assertEqual(self.rec(engine)["status"], "close_reconcile")
+        frames = [p for e, p in self.bus.injected
+                  if e == "event.agent.project_pm"]
+        self.assertTrue(frames, "the PM must hear about the refused verdict")
+        self.assertEqual(int(frames[-1]["review_comment_id"]), 9200)
+        self.assertEqual(frames[-1]["verdict"], "reject")
 
 
 class VariantE_HoldRefusalIsVisible(Base):
