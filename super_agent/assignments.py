@@ -88,6 +88,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from .engine_parts import review_hold as hold_mod
 from .engine_parts import review_readings as readings_mod
 
 ACTIVE_STATES = ("queued", "working", "waiting_review", "waiting_release",
@@ -453,8 +454,8 @@ def on_delivery(assignment: dict, delivery_cid, name: str,
     Four outcomes, each its own answer so the caller can log one event:
 
     * **terminal** - nothing changes (``late_event``);
-    * **``close_reconcile``** - a newer delivery means the work continues, so the
-      row leaves the hold through :func:`_leave_hold` and the delivery is
+    * **``close_reconcile``** - a newer delivery means the work continues, so
+      the row leaves the hold (``engine_parts.review_hold``) and the delivery is
       recorded like any other (#210). This is not "a late comment": the hold was
       waiting for a close that the new delivery says is not owed. Dropping it
       there is how #209/#211 r4/r5 deliveries never reached ``delivery_cids``
@@ -476,7 +477,7 @@ def on_delivery(assignment: dict, delivery_cid, name: str,
     if status == "waiting_release":
         return {"changed": False, "reason": "late delivery after a QA pass"}
     if status == "close_reconcile":
-        _leave_hold(assignment)
+        hold_mod.leave_hold(assignment, now=now())
     if status == "waiting_requirement":
         return {"changed": False, "refused": True,
                 "reason": "requirement revision is not approved for this assignment"}
@@ -604,8 +605,9 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
       and one live session, none of which a bare comment supplies.
 
     * ``close_reconcile`` takes a **reject** only, through
-      :func:`_leave_hold` (#210). That state is "QA passed, the Issue is not
-      closed yet" - a normal middle, not an end. Refusing there was the defect:
+      ``engine_parts.review_hold.leave_hold`` (#210). That state is "QA passed,
+      the Issue is not closed yet" - a normal middle, not an end. Refusing there
+      was the defect:
       the reject was refused, ``qa_verdict`` stayed ``pass``, ``qa_gate`` let the
       close through, and the thread completed with the QA return in a log line
       nobody reads. A repeat ``pass`` is still refused (it is not news), and
@@ -648,7 +650,7 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
         if verdict != "reject":
             return {"changed": False, "refused": True,
                     "reason": "review after the hold state"}
-        _leave_hold(assignment)
+        hold_mod.leave_hold(assignment, now=now())
         status = "working"
     delivery = assignment.get("delivery_comment_id")
     if delivery_cid is not None:
@@ -684,34 +686,6 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
     assignment["qa_verdict"] = "reject"
     assignment["review_comment_id"] = review_cid
     return {"changed": True, "status": "working", "reason": "qa reject"}
-
-
-def _leave_hold(assignment: dict) -> None:
-    """Take a ``close_reconcile`` row back to ``working`` (#210).
-
-    The hold is not an end state - it means "QA passed, the Issue is not closed
-    yet". A newer reject, or a newer delivery, is evidence that the close the
-    hold was heading for is no longer owed, so the row goes back to work.
-
-    **Three fields, not just the status.** ``close_reconcile`` rows carry the
-    archive stamp the release pass wrote (``archived_at`` plus a tombstone with
-    ``archived: True``). Leaving them there makes
-    :func:`super_agent.engine_parts.closeout.is_archived` answer "ended", so
-    ``open_now`` drops the row from every in-flight count and the close-out
-    scan skips it: the status would say ``working`` while the ledger said the
-    work was over, which is exactly the silent completion this change removes.
-    ``archived_reason``/``closed_out_at`` belong to the close-out stamp and go
-    with it; ``review_readings``, the delivery history and ``qa_verdict`` are
-    left to the caller, which is about to write them.
-    """
-    assignment["status"] = "working"
-    assignment["updated_at"] = now()
-    for key in ("archived_at", "closed_out_at", "archived_reason"):
-        assignment.pop(key, None)
-    tomb = assignment.get("tombstone")
-    if isinstance(tomb, dict):
-        assignment["tombstone"] = {k: v for k, v in tomb.items()
-                                   if k not in ("archived", "read_back")}
 
 
 def _cid_eq(left, right) -> bool:
