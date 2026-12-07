@@ -374,37 +374,30 @@ class NoSecondOpinion(unittest.TestCase):
         ``is_windows`` allowed there is its own definition and re-export. The
         selector in ``platform_parts/__init__.py`` is deliberately outside this
         scan: asking the question once is its whole job.
+
+        Read with ``ast`` rather than by text: a docstring that *explains* the
+        name is not a call, and a text scan cannot tell the two apart.
         """
+        import ast
+
         root = Path(__file__).resolve().parent.parent / "super_agent" / "platform_parts"
         hits = []
         for tree in ("windows", "linux"):
             for path in (root / tree).rglob("*.py"):
-                lines = path.read_text(encoding="utf-8").splitlines()
-                for number, line in enumerate(lines, 1):
-                    code = line.split("#", 1)[0]
-                    if "os.name" in code or "sys.platform" in code:
-                        hits.append(f"{path.relative_to(root).as_posix()}:{number}")
-                    # ``is_windows`` may only be *defined* or *re-exported*, never
-                    # asked: a call in either tree would be a branch by another
-                    # name, which is what the split removes. Docstrings talk
-                    # about the name; only executable lines are scanned for it.
-                    stripped = code.strip()
-                    if ("is_windows(" in code and not stripped.startswith("def ")
-                            and not _inside_docstring(lines, number)):
-                        hits.append(
-                            f"{path.relative_to(root).as_posix()}:{number}")
+                source = path.read_text(encoding="utf-8")
+                relative = path.relative_to(root).as_posix()
+                for node in ast.walk(ast.parse(source)):
+                    if isinstance(node, ast.Call) and isinstance(
+                            node.func, ast.Name) and node.func.id == "is_windows":
+                        hits.append(f"{relative}:{node.lineno}")
+                    if isinstance(node, ast.Attribute) and node.attr in (
+                            "name", "platform") and getattr(
+                            node.value, "id", None) == "os":
+                        hits.append(f"{relative}:{node.lineno}")
+                    if isinstance(node, ast.Attribute) and node.attr == "platform" \
+                            and getattr(node.value, "id", None) == "sys":
+                        hits.append(f"{relative}:{node.lineno}")
         self.assertEqual(hits, [], "a platform branch inside an implementation tree")
-
-
-def _inside_docstring(lines: list[str], number: int) -> bool:
-    """Is line ``number`` (1-based) inside a triple-quoted string?
-
-    A cheap forward scan: count the triple-quote delimiters before the line.
-    An odd count means the line sits inside one, which is where prose about the
-    platform layer lives.
-    """
-    text = "\n".join(lines[:number - 1])
-    return (text.count('"""') + text.count("'''")) % 2 == 1
 
 
 class PublicApiParity(unittest.TestCase):
