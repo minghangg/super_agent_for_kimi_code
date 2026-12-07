@@ -21,8 +21,10 @@ Rows:
 * **B** - the normal order is word for word unchanged, and at-most-once holds;
 * **C** - the word table is not loosened;
 * **D** - no delivery on record is still unmatched;
-* **D'** - ``close_reconcile`` is a candidate (a verdict there is refused, not
-  lost) - #210;
+* **D'** - ``close_reconcile`` is a candidate: a reject leaves the hold and is
+  applied, a repeat pass is still refused - #210;
+* **D2** - a new delivery on ``close_reconcile`` reopens the work, drops the
+  archive stamp **and** revokes the old pass (r3 P0);
 * **E** - a refused verdict in a hold state writes a visible ``[user]`` event.
 
 Run: ``python -m pytest tests/test_iss68_seq.py -q``
@@ -524,8 +526,41 @@ class VariantD2_DeliveryLeavesTheHold(Base):
         self.assertEqual(rec["status"], "working")
         self.assertFalse(rec.get("archived_at"),
                          "the archive stamp would hide the reopened work")
+        self.assertEqual(rec.get("qa_verdict") or "", "",
+                         "the old pass would vouch for code nobody reviewed")
+        self.assertFalse(asg.qa_gate(rec)[0],
+                         "a new delivery nobody reviewed must not be closable")
         from super_agent.engine_parts import closeout
         self.assertTrue(closeout.open_now(rec, asg.ACTIVE_STATES))
+
+    def test_a_replayed_delivery_does_not_move_the_row(self):
+        """A duplicate id reports ``changed: False`` - it must change nothing.
+
+        ``collect.py`` re-reads old comments and relies on ``on_delivery`` being
+        idempotent on the comment id. Leaving the hold before the duplicate
+        check broke that: the call answered "already recorded" while the row had
+        already lost its stamp and verdict (QA 7483907013 §5).
+        """
+        self.bind_both()
+        engine = self.engine()
+        index = self.index(engine)
+        index.setdefault("assignments", {})[ASG] = {
+            "id": ASG, "thread": THREAD, "issue": 1, "role": "worker",
+            "sid": "session_w1", "session_key": "wk-probe-1",
+            "status": "close_reconcile", "qa_verdict": "pass",
+            "delivery_comment_id": 9001, "delivery_cids": [9001],
+            "review_comment_id": 9100, "last_review_comment_id": 9100,
+            "tombstone": {"archived": True},
+            "archived_at": "2026-12-07T00:00:00+00:00",
+        }
+        engine.store.save_index(index)
+        rec = index["assignments"][ASG]
+        out = asg.on_delivery(rec, 9001, "wk-probe-1", "marker")
+        self.assertFalse(out["changed"])
+        self.assertEqual(out["reason"], "same delivery already recorded")
+        self.assertEqual(rec["status"], "close_reconcile")
+        self.assertEqual(rec["qa_verdict"], "pass")
+        self.assertEqual(rec["archived_at"], "2026-12-07T00:00:00+00:00")
 
     def test_waiting_release_still_audits_a_late_delivery(self):
         self.bind_both()

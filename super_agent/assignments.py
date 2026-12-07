@@ -476,8 +476,6 @@ def on_delivery(assignment: dict, delivery_cid, name: str,
         return {"changed": False, "reason": "assignment already completed"}
     if status == "waiting_release":
         return {"changed": False, "reason": "late delivery after a QA pass"}
-    if status == "close_reconcile":
-        hold_mod.leave_hold(assignment, now=now())
     if status == "waiting_requirement":
         return {"changed": False, "refused": True,
                 "reason": "requirement revision is not approved for this assignment"}
@@ -493,9 +491,17 @@ def on_delivery(assignment: dict, delivery_cid, name: str,
     # Already-recorded means "this cid is somewhere in the history", not "it
     # equals the newest one": a replay of c1 after c1,c2,c3 must be a no-op, or
     # it appends a duplicate and re-sends the waiting_review notice.
+    #
+    # The check is **before** anything that writes, and that ordering is the
+    # contract ``collect.py`` relies on when it re-reads old comments: a replay
+    # must not move the row. Leaving the hold first meant a duplicate id, which
+    # reports ``changed: False``, still cleared the row's stamp and verdict
+    # (QA 7483907013 §5).
     if cid is None or cid in cids:
         return {"changed": False, "reason": "same delivery already recorded"}
     left_hold = status == "close_reconcile"
+    if left_hold:
+        hold_mod.leave_hold(assignment, now=now())
     _append_delivery(assignment, cid)
     assignment["delivery_marker"] = name
     assignment["matched_by"] = matched_by
