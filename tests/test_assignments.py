@@ -738,13 +738,33 @@ class Verdicts(unittest.TestCase):
         rec["qa_verdict"] = "pass"
         self.assertEqual(asg.complete(rec)["status"], "completed")
 
-    def test_late_delivery_in_a_hold_state_is_only_audited(self):
-        for status in ("waiting_release", "close_reconcile"):
-            rec = self.record(status=status, qa_verdict="pass")
-            out = asg.on_delivery(rec, 9999, "wk-probe-1", "marker")
-            self.assertFalse(out["changed"])
-            self.assertEqual(out["reason"], "late delivery after a QA pass")
-            self.assertEqual(rec["status"], status)
+    def test_waiting_release_audits_a_late_delivery(self):
+        rec = self.record(status="waiting_release", qa_verdict="pass")
+        out = asg.on_delivery(rec, 9999, "wk-probe-1", "marker")
+        self.assertFalse(out["changed"])
+        self.assertEqual(out["reason"], "late delivery after a QA pass")
+        self.assertEqual(rec["status"], "waiting_release")
+
+    def test_close_reconcile_takes_a_new_delivery_back_to_working(self):
+        """#210: the hold is "pass recorded, Issue not closed", not an end.
+
+        Dropping the delivery here is why #209/#211 r4/r5 never reached
+        ``delivery_cids`` and the PM answered ``delivery_unknown``. The archive
+        stamp goes with the status: ``closeout.open_now`` reads ``archived_at``
+        first, so a row that keeps it is "ended" whatever its status says.
+        """
+        rec = self.record(status="close_reconcile", qa_verdict="pass",
+                          archived_at="2026-12-07T00:00:00+00:00",
+                          tombstone={"archived": True, "read_back": True})
+        out = asg.on_delivery(rec, 9999, "wk-probe-1", "marker")
+        self.assertTrue(out["changed"])
+        self.assertEqual(rec["status"], "working")
+        self.assertIn(9999, asg.assignment_cids(rec))
+        self.assertFalse(rec.get("archived_at"))
+        self.assertNotIn("archived", rec.get("tombstone") or {})
+        from super_agent.engine_parts import closeout
+        self.assertTrue(closeout.open_now(rec, asg.ACTIVE_STATES),
+                        "a row back at work must count as work again")
 
     def test_completed_assignment_audits_a_late_event(self):
         rec = self.record(status="completed", qa_verdict="pass")

@@ -435,16 +435,48 @@ class VariantD_NoDeliveryNoCandidate(Base):
                          ("working", "waiting_review", "blocked",
                           "waiting_release", "waiting_person"))
 
-    def test_close_reconcile_is_a_candidate_but_the_hold_still_refuses(self):
-        """#210: a verdict after the pass must find the delivery, not vanish.
+    def test_close_reconcile_takes_a_reject_and_refuses_a_repeat_pass(self):
+        """#210 (r2, SR ruling 7482311644): the hold is left by a reject.
 
-        ``close_reconcile`` is a hold - the pass is on record, the Issue is not
-        closed - so a newer verdict still has an assignment to judge. The
-        candidate widening stops the silent ``review.unmatched``; the refusal
-        is what keeps a hold from being moved by a bare comment
-        (:func:`super_agent.assignments.reopen` is the only exit and it demands
-        a newer reject, a newer delivery and a live session).
+        ``close_reconcile`` means "QA passed, the Issue is not closed yet" - a
+        normal middle. A reject landing there must move the row back to work and
+        clear the old ``pass``, or ``qa_gate`` lets the close through and the
+        thread completes with the QA return in a log line. A repeat ``pass`` is
+        still refused: it is not news.
         """
+        self.bind_both()
+        engine = self.engine()
+        index = self.index(engine)
+        index.setdefault("assignments", {})[ASG] = {
+            "id": ASG, "thread": THREAD, "issue": 1, "role": "worker",
+            "sid": "session_w1", "session_key": "wk-probe-1",
+            "status": "close_reconcile", "qa_verdict": "pass",
+            "delivery_comment_id": 9001, "review_comment_id": 9100,
+            "last_review_comment_id": 9100, "tombstone": {"archived": True},
+            "archived_at": "2026-12-07T00:00:00+00:00",
+        }
+        engine.store.save_index(index)
+        self.source.add(9200, "[QA] 结论：不通过 <!-- fix_needed: true -->",
+                        author="qa")
+        engine.run_once()
+        types = self.types()
+        rec = self.rec(engine)
+        self.assertNotIn("review.unmatched", types)
+        self.assertNotIn("assignment.qa_refused_after_hold", types)
+        self.assertIn("assignment.qa_review", types)
+        self.assertEqual(rec["status"], "working")
+        self.assertEqual(rec["qa_verdict"], "reject")
+        self.assertTrue(asg.qa_gate(rec)[0] is False,
+                        "the close must be blocked, not merely logged")
+        self.assertFalse(rec.get("archived_at"),
+                         "the archive stamp would keep the row out of work")
+        frames = [p for e, p in self.bus.injected
+                  if e == "event.agent.project_pm"]
+        self.assertTrue(frames, "the PM must hear about the return")
+        self.assertEqual(int(frames[-1]["review_comment_id"]), 9200)
+        self.assertEqual(frames[-1]["verdict"], "reject")
+
+    def test_a_repeat_pass_on_the_hold_is_refused(self):
         self.bind_both()
         engine = self.engine()
         index = self.index(engine)
@@ -456,18 +488,63 @@ class VariantD_NoDeliveryNoCandidate(Base):
             "last_review_comment_id": 9100, "tombstone": {"archived": True},
         }
         engine.store.save_index(index)
-        self.source.add(9200, "[QA] 结论：不通过 <!-- fix_needed: true -->",
-                        author="qa")
+        self.source.add(9200, PASS_LINE, author="qa")
         engine.run_once()
-        types = self.types()
-        self.assertNotIn("review.unmatched", types)
-        self.assertIn("assignment.qa_refused_after_hold", types)
+        self.assertIn("assignment.qa_refused_after_hold", self.types())
         self.assertEqual(self.rec(engine)["status"], "close_reconcile")
-        frames = [p for e, p in self.bus.injected
-                  if e == "event.agent.project_pm"]
-        self.assertTrue(frames, "the PM must hear about the refused verdict")
-        self.assertEqual(int(frames[-1]["review_comment_id"]), 9200)
-        self.assertEqual(frames[-1]["verdict"], "reject")
+
+
+class VariantD2_DeliveryLeavesTheHold(Base):
+    """#210 r2: a new delivery on ``close_reconcile`` reopens the work.
+
+    The state means "QA passed, the Issue is not closed yet", so a newer
+    delivery is a new round, not a late comment. Dropping it is how #209/#211
+    r4/r5 never reached ``delivery_cids`` and the PM answered
+    ``delivery_unknown``.
+    """
+
+    def test_a_new_delivery_is_recorded_and_returns_to_working(self):
+        self.bind_both()
+        engine = self.engine()
+        index = self.index(engine)
+        index.setdefault("assignments", {})[ASG] = {
+            "id": ASG, "thread": THREAD, "issue": 1, "role": "worker",
+            "sid": "session_w1", "session_key": "wk-probe-1",
+            "status": "close_reconcile", "qa_verdict": "pass",
+            "delivery_comment_id": 9001, "delivery_cids": [9001],
+            "review_comment_id": 9100, "last_review_comment_id": 9100,
+            "tombstone": {"archived": True, "read_back": True},
+            "archived_at": "2026-12-07T00:00:00+00:00",
+        }
+        engine.store.save_index(index)
+        self.source.add(9200, "[WK:wk-probe-1] round 2")
+        engine.run_once()
+        rec = self.rec(engine)
+        self.assertIn(9200, asg.assignment_cids(rec))
+        self.assertEqual(rec["status"], "working")
+        self.assertFalse(rec.get("archived_at"),
+                         "the archive stamp would hide the reopened work")
+        from super_agent.engine_parts import closeout
+        self.assertTrue(closeout.open_now(rec, asg.ACTIVE_STATES))
+
+    def test_waiting_release_still_audits_a_late_delivery(self):
+        self.bind_both()
+        engine = self.engine()
+        index = self.index(engine)
+        index.setdefault("assignments", {})[ASG] = {
+            "id": ASG, "thread": THREAD, "issue": 1, "role": "worker",
+            "sid": "session_w1", "session_key": "wk-probe-1",
+            "status": "waiting_release", "qa_verdict": "pass",
+            "delivery_comment_id": 9001, "delivery_cids": [9001],
+            "review_comment_id": 9100, "last_review_comment_id": 9100,
+            "tombstone": {"archived": True},
+        }
+        engine.store.save_index(index)
+        self.source.add(9200, "[WK:wk-probe-1] late")
+        engine.run_once()
+        rec = self.rec(engine)
+        self.assertEqual(rec["status"], "waiting_release")
+        self.assertEqual(asg.assignment_cids(rec), [9001])
 
 
 class VariantE_HoldRefusalIsVisible(Base):

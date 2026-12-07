@@ -27,7 +27,8 @@ The transitions, in full (a row is a test)::
 
     #   from                              trigger                     to
     1   queued|working|waiting_review     [WK:name] delivery          waiting_review
-    2   waiting_release|close_reconcile   late [WK:]                  unchanged (audit)
+    2   waiting_release                   late [WK:]                  unchanged (audit)
+    2b  close_reconcile                   any [WK:] delivery          working (#210)
     3   waiting_review                    [QA] pass                   waiting_release
     4   waiting_review                    [QA] reject                 working
     5   working                           [QA] pass                   waiting_release
@@ -39,9 +40,10 @@ The transitions, in full (a row is a test)::
     9   waiting_release                   four conditions, two rounds completed
     10  waiting_release                   any condition false         close_reconcile
     11  close_reconcile                   four conditions, two rounds completed
-    12  close_reconcile                   reject + newer delivery     working
-                                                                      + live session
-    13  close_reconcile                   only some of the three      unchanged
+    12  close_reconcile                   reject                      working (#210) -
+                                                                      pass/empty still
+                                                                      refused below
+    13  close_reconcile                   pass / no verdict           unchanged (refused)
     14  blocked                           [WK:] newer than tombstone  waiting_review
     15  completed                         any late event              unchanged (audit)
     16  blocked                           cli unblock                 working
@@ -86,15 +88,18 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from .engine_parts import review_readings as readings_mod
+
 ACTIVE_STATES = ("queued", "working", "waiting_review", "waiting_release",
                  "close_reconcile", "blocked", "waiting_person",
                  "waiting_requirement")
 TERMINAL_STATES = ("completed", "cancelled")
 PARTICIPANT_ROLES = ("worker", "qa")
 
-# A hold state waits for the supervisor to close the Issue; a delivery that
-# arrives there is late and is only audited (a new ``[WK:]`` must not restart
-# work the QA already accepted).
+# Hold states wait for the supervisor to close the Issue. A ``[WK:]`` delivery
+# arriving at ``waiting_release`` is still late (the short window after the pass),
+# but at ``close_reconcile`` it is a new round and the row leaves the hold
+# (#210) - the comment cannot say "audit only" for both.
 HOLD_STATES = ("waiting_release", "close_reconcile")
 NO_SID_REASON = "no sid recorded"
 
@@ -448,8 +453,15 @@ def on_delivery(assignment: dict, delivery_cid, name: str,
     Four outcomes, each its own answer so the caller can log one event:
 
     * **terminal** - nothing changes (``late_event``);
-    * **hold state** (``waiting_release``/``close_reconcile``) - a late
-      delivery is audited, never a restart;
+    * **``close_reconcile``** - a newer delivery means the work continues, so the
+      row leaves the hold through :func:`_leave_hold` and the delivery is
+      recorded like any other (#210). This is not "a late comment": the hold was
+      waiting for a close that the new delivery says is not owed. Dropping it
+      there is how #209/#211 r4/r5 deliveries never reached ``delivery_cids``
+      and the PM verdict then answered ``delivery_unknown``;
+    * **``waiting_release``** - still a hold that takes nothing: that is the
+      short window between the QA pass and the supervisor's close, and a
+      delivery arriving there really is late;
     * **blocked** - the exit is *not* "a newer comment"; it is "a newer comment
       than the blocked one, or a block that a missing sid caused". The tombstone
       carries ``cid`` **and** ``attempt``: the same delivery failing twice bumps
@@ -461,8 +473,10 @@ def on_delivery(assignment: dict, delivery_cid, name: str,
     status = str(assignment.get("status") or "")
     if status in TERMINAL_STATES:
         return {"changed": False, "reason": "assignment already completed"}
-    if status in HOLD_STATES:
+    if status == "waiting_release":
         return {"changed": False, "reason": "late delivery after a QA pass"}
+    if status == "close_reconcile":
+        _leave_hold(assignment)
     if status == "waiting_requirement":
         return {"changed": False, "refused": True,
                 "reason": "requirement revision is not approved for this assignment"}
@@ -480,14 +494,18 @@ def on_delivery(assignment: dict, delivery_cid, name: str,
     # it appends a duplicate and re-sends the waiting_review notice.
     if cid is None or cid in cids:
         return {"changed": False, "reason": "same delivery already recorded"}
+    left_hold = status == "close_reconcile"
     _append_delivery(assignment, cid)
     assignment["delivery_marker"] = name
     assignment["matched_by"] = matched_by
-    assignment["status"] = "waiting_review"
+    # A delivery that leaves the hold re-opens the work: it is not "waiting for
+    # a QA look at code the QA already passed", it is a new round (#210).
+    assignment["status"] = "working" if left_hold else "waiting_review"
     assignment["updated_at"] = now()
     if verdict:
         assignment["qa_verdict"] = verdict
-    return {"changed": True, "reason": "waiting_review"}
+    return {"changed": True, "status": assignment["status"],
+            "reason": "working after the hold" if left_hold else "waiting_review"}
 
 
 def blocked_exit(assignment: dict, delivery_cid) -> dict:
@@ -585,7 +603,13 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
       :func:`reopen` exists for - it demands a newer review, a newer delivery
       and one live session, none of which a bare comment supplies.
 
-    ``close_reconcile`` and ``completed`` take nothing.
+    * ``close_reconcile`` takes a **reject** only, through
+      :func:`_leave_hold` (#210). That state is "QA passed, the Issue is not
+      closed yet" - a normal middle, not an end. Refusing there was the defect:
+      the reject was refused, ``qa_verdict`` stayed ``pass``, ``qa_gate`` let the
+      close through, and the thread completed with the QA return in a log line
+      nobody reads. A repeat ``pass`` is still refused (it is not news), and
+      ``completed`` still takes nothing.
 
     Every refusal above returns ``refused: True``. The caller turns that into an
     event: a verdict that lands and is not applied is exactly the shape that
@@ -593,7 +617,7 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
     comment.
     """
     status = str(assignment.get("status") or "")
-    if status in TERMINAL_STATES or status == "close_reconcile":
+    if status in TERMINAL_STATES:
         return {"changed": False, "refused": True,
                 "reason": "review after the hold state"}
     if status == "waiting_requirement":
@@ -603,7 +627,7 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
         return {"changed": False, "refused": True,
                 "reason": "flow change is waiting for supervisor recovery"}
     verdict = str(review.get("verdict") or "")
-    edited = _is_edited(assignment, review_cid, verdict)
+    edited = readings_mod.is_edited(assignment, review_cid, verdict)
     # A comment that has already been read and has **not** changed is a replay,
     # whatever the current state is. It is not news, so it must not be
     # reported - the short-circuit below is about "we have seen this exact
@@ -612,11 +636,20 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
     # This is what keeps a re-read of already-answered comments from growing a
     # refusal row every round: with the state check below they used to re-enter
     # as "a hold took nothing from me".
-    if _reading_of(assignment, review_cid) is not None and not edited:
+    if readings_mod.reading_of(assignment, review_cid) is not None and not edited:
         return {"changed": False, "reason": "same review already recorded"}
     same_cid = _cid_eq(assignment.get("last_review_comment_id"), review_cid)
     if same_cid and not edited:
         return {"changed": False, "reason": "same review already recorded"}
+    if status == "close_reconcile":
+        # The hold is "QA passed, the Issue is not closed yet". Only a reject
+        # leaves it (#210): the pass already on record is not news, and letting
+        # a second pass through would re-announce a release.
+        if verdict != "reject":
+            return {"changed": False, "refused": True,
+                    "reason": "review after the hold state"}
+        _leave_hold(assignment)
+        status = "working"
     delivery = assignment.get("delivery_comment_id")
     if delivery_cid is not None:
         delivery = delivery_cid
@@ -633,7 +666,7 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
     assignment["last_review_comment_id"] = review_cid
     assignment["review_verified"] = bool(verified)
     assignment["updated_at"] = now()
-    _remember_reading(assignment, review_cid, verdict)
+    readings_mod.remember_reading(assignment, review_cid, verdict)
     if not verdict:
         assignment["status"] = "waiting_person"
         return {"changed": True, "status": "waiting_person",
@@ -653,6 +686,34 @@ def on_review(assignment: dict, review: dict, *, review_cid, verified: bool = Tr
     return {"changed": True, "status": "working", "reason": "qa reject"}
 
 
+def _leave_hold(assignment: dict) -> None:
+    """Take a ``close_reconcile`` row back to ``working`` (#210).
+
+    The hold is not an end state - it means "QA passed, the Issue is not closed
+    yet". A newer reject, or a newer delivery, is evidence that the close the
+    hold was heading for is no longer owed, so the row goes back to work.
+
+    **Three fields, not just the status.** ``close_reconcile`` rows carry the
+    archive stamp the release pass wrote (``archived_at`` plus a tombstone with
+    ``archived: True``). Leaving them there makes
+    :func:`super_agent.engine_parts.closeout.is_archived` answer "ended", so
+    ``open_now`` drops the row from every in-flight count and the close-out
+    scan skips it: the status would say ``working`` while the ledger said the
+    work was over, which is exactly the silent completion this change removes.
+    ``archived_reason``/``closed_out_at`` belong to the close-out stamp and go
+    with it; ``review_readings``, the delivery history and ``qa_verdict`` are
+    left to the caller, which is about to write them.
+    """
+    assignment["status"] = "working"
+    assignment["updated_at"] = now()
+    for key in ("archived_at", "closed_out_at", "archived_reason"):
+        assignment.pop(key, None)
+    tomb = assignment.get("tombstone")
+    if isinstance(tomb, dict):
+        assignment["tombstone"] = {k: v for k, v in tomb.items()
+                                   if k not in ("archived", "read_back")}
+
+
 def _cid_eq(left, right) -> bool:
     """``True`` when both sides are the same comment id (int-normalised).
 
@@ -666,55 +727,6 @@ def _cid_eq(left, right) -> bool:
         return int(left) == int(right)
     except (TypeError, ValueError):
         return False
-
-
-# Where the *reading* of each review comment is kept: ``{cid: verdict}``. It is
-# the only way to tell an in-place edit from a replay, because the comment id
-# does not move when a QA fixes the wording. Without it, "did this comment
-# change" can only be guessed from the assignment's current state, which is a
-# different question - and the wrong one: #65's QA fixed a comment that was
-# **older** than the watermark, so any "newer than the watermark" rule refuses
-# exactly the case the issue is about.
-READINGS = "review_readings"
-
-
-def _readings(assignment: dict) -> dict:
-    table = assignment.get(READINGS)
-    if not isinstance(table, dict):
-        table = assignment[READINGS] = {}
-    return table
-
-
-def _reading_of(assignment: dict, review_cid) -> str | None:
-    """The verdict this comment read last time, or ``None`` if never read."""
-    table = assignment.get(READINGS)
-    if not isinstance(table, dict):
-        return None
-    try:
-        key = str(int(review_cid))
-    except (TypeError, ValueError):
-        return None
-    value = table.get(key)
-    return None if value is None else str(value)
-
-
-def _remember_reading(assignment: dict, review_cid, verdict: str) -> None:
-    try:
-        key = str(int(review_cid))
-    except (TypeError, ValueError):
-        return
-    _readings(assignment)[key] = str(verdict or "")
-
-
-def _is_edited(assignment: dict, review_cid, verdict: str) -> bool:
-    """Is this the same comment, read differently than last time?
-
-    An edit is **the same comment id with a different reading**. Anything else
-    - a new id, an unreadable line both times, a byte-identical replay - is not
-    an edit, so the replay guard still short-circuits it.
-    """
-    previous = _reading_of(assignment, review_cid)
-    return previous is not None and previous != str(verdict or "")
 
 
 def _verdict_after_person(assignment: dict, verdict: str, review_cid,
@@ -766,7 +778,7 @@ def _verdict_after_person(assignment: dict, verdict: str, review_cid,
             cid if cid is not None and (last is None or cid > last) else last)
         assignment["review_verified"] = bool(verified)
         assignment["updated_at"] = now()
-        _remember_reading(assignment, review_cid, "")
+        readings_mod.remember_reading(assignment, review_cid, "")
         return {"changed": False, "refused": True,
                 "reason": "no readable verdict after waiting_person"}
     on_record = (_cid_eq(cid, last)
@@ -784,7 +796,7 @@ def _verdict_after_person(assignment: dict, verdict: str, review_cid,
         assignment["qa_verdict"] = "pass"
         assignment["review_comment_id"] = cid
         assignment["updated_at"] = now()
-        _remember_reading(assignment, review_cid, verdict)
+        readings_mod.remember_reading(assignment, review_cid, verdict)
         return {"changed": True, "status": "waiting_release", "reason": "qa pass"}
     assignment["last_review_comment_id"] = cid
     assignment["review_verified"] = bool(verified)
@@ -792,7 +804,7 @@ def _verdict_after_person(assignment: dict, verdict: str, review_cid,
     assignment["qa_verdict"] = "reject"
     assignment["review_comment_id"] = cid
     assignment["updated_at"] = now()
-    _remember_reading(assignment, review_cid, verdict)
+    readings_mod.remember_reading(assignment, review_cid, verdict)
     return {"changed": True, "status": "working", "reason": "qa reject"}
 
 
@@ -814,7 +826,7 @@ def _pass_after_hold(assignment: dict, verdict: str, review_cid, verified: bool,
     unreadable, stale). The caller writes an event for them; a hold state that
     swallows a verdict is how the verdict gets lost.
     """
-    _remember_reading(assignment, review_cid, verdict)
+    readings_mod.remember_reading(assignment, review_cid, verdict)
     if verdict != "pass":
         return {"changed": False, "refused": True,
                 "reason": "review after the hold state"}
