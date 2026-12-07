@@ -66,4 +66,20 @@ def proc_cmdline(pid: int) -> str | None:
     return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip() or None
 
 
+
+def __getattr__(name: str):
+    """Name the tree a probe belongs to instead of a bare ``AttributeError``.
+
+    The rest of the platform layer is split across two trees, so half the probe
+    names are absent here on purpose. ``_foreign`` explains which one owns the
+    name; anything else keeps Python's default behaviour.
+    """
+    from .._foreign import foreign_probe_error
+
+    error = foreign_probe_error("linux", name)
+    if error is not None:
+        raise error
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = ["kill_alive", "proc_cmdline", "process_alive", "process_state"]

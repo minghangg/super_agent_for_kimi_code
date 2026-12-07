@@ -33,9 +33,19 @@ class Detect(unittest.TestCase):
         self.assertEqual(linux.platform_name(), "posix")
 
     def test_the_package_selects_the_tree_for_this_host(self):
-        expected = "windows" if os.name == "nt" else "linux"
+        """The selector follows ``sys.platform``; the answer follows the tree.
+
+        Reading the same signal the implementation reads (``sys.platform``, not
+        ``os.name``) is what lets this case be meaningful under a forced
+        ``sys.platform`` as well as on a real host: both spellings agree on every
+        supported platform, and the assertion fails loudly if the selector ever
+        starts reading a different one.
+        """
+        import sys
+
+        expected = "windows" if sys.platform == "win32" else "linux"
         self.assertEqual(platform_parts._impl.__name__.rsplit(".", 1)[-1], expected)
-        self.assertIs(platform_parts.is_windows(), os.name == "nt")
+        self.assertIs(platform_parts.is_windows(), expected == "windows")
         self.assertIs(platform_parts.detect, platform_parts._impl.detect)
 
 
@@ -91,7 +101,7 @@ class RefusedHandleIsNotADeadPid(unittest.TestCase):
                                create=True), \
                 mock.patch.object(ctypes, "get_last_error",
                                   return_value=error, create=True):
-            return procs.openprocess_alive(4)
+            return windows.procs.openprocess_alive(4)
 
     def test_access_denied_means_alive(self):
         self.assertIs(self._open_process_with_error(5), True,
@@ -119,14 +129,14 @@ class TasklistKeepsTheThirdAnswer(unittest.TestCase):
     """
 
     def test_a_failed_spawn_is_unknown(self):
-        with mock.patch.object(procs.subprocess, "run",
+        with mock.patch.object(windows.procs.subprocess, "run",
                                side_effect=OSError("spawn failed")):
-            self.assertIsNone(procs.tasklist_alive(4321))
+            self.assertIsNone(windows.procs.tasklist_alive(4321))
 
     def test_no_such_task_is_false(self):
         done = mock.Mock(stdout='"no tasks are running"\r\n')
-        with mock.patch.object(procs.subprocess, "run", return_value=done):
-            self.assertIs(procs.tasklist_alive(4321), False)
+        with mock.patch.object(windows.procs.subprocess, "run", return_value=done):
+            self.assertIs(windows.procs.tasklist_alive(4321), False)
 
     def test_the_chain_propagates_unknown_from_both_probes(self):
         """Windows: ``openprocess`` cannot tell, ``tasklist`` cannot either."""
@@ -175,23 +185,23 @@ class Cmdline(unittest.TestCase):
 
     def test_wmic_parses_the_value_line(self):
         done = mock.Mock(stdout="CommandLine=python -m x.exe\r\n\r\n")
-        with mock.patch.object(procs.subprocess, "run", return_value=done):
-            self.assertEqual(procs.wmic_cmdline(11), "python -m x.exe")
+        with mock.patch.object(windows.procs.subprocess, "run", return_value=done):
+            self.assertEqual(windows.procs.wmic_cmdline(11), "python -m x.exe")
 
     def test_wmic_answers_none_when_no_value_line_is_present(self):
         done = mock.Mock(stdout="\r\n")
-        with mock.patch.object(procs.subprocess, "run", return_value=done):
-            self.assertIsNone(procs.wmic_cmdline(11))
+        with mock.patch.object(windows.procs.subprocess, "run", return_value=done):
+            self.assertIsNone(windows.procs.wmic_cmdline(11))
 
     def test_cim_collapses_whitespace(self):
         done = mock.Mock(stdout="  python   -m  x  \n")
-        with mock.patch.object(procs.subprocess, "run", return_value=done):
-            self.assertEqual(procs.cim_cmdline(11), "python -m x")
+        with mock.patch.object(windows.procs.subprocess, "run", return_value=done):
+            self.assertEqual(windows.procs.cim_cmdline(11), "python -m x")
 
     def test_a_failed_probe_is_none_not_empty_string(self):
-        with mock.patch.object(procs.subprocess, "run",
+        with mock.patch.object(windows.procs.subprocess, "run",
                                side_effect=OSError("spawn failed")):
-            self.assertIsNone(procs.cim_cmdline(11))
+            self.assertIsNone(windows.procs.cim_cmdline(11))
 
 
 class ByteLock(unittest.TestCase):
@@ -265,10 +275,20 @@ class HostForwarders(unittest.TestCase):
                 self.assertTrue(lock.is_stale())
 
     def test_pidlock_forwarders_reach_the_platform_layer(self):
+        """``pidlock._wmic_cmdline`` forwards to the tree that owns ``wmic``.
+
+        ``pidlock._procs`` is ``platform_parts.procs``, which is the *selected*
+        tree - ``linux.procs`` on POSIX, and that tree deliberately has no
+        ``wmic_cmdline`` (it is a Windows command). The forwarder is only reached
+        when ``is_windows()`` is true, so the seam under test is "pidlock calls
+        the platform layer", and the Windows tree is the platform layer it can
+        call. Patching ``_procs`` says exactly that, on either host.
+        """
         from super_agent import pidlock
 
-        with mock.patch.object(pidlock._procs, "wmic_cmdline",
-                               return_value="from platform") as wmic:
+        with mock.patch.object(pidlock, "_procs", windows.procs), \
+                mock.patch.object(windows.procs, "wmic_cmdline",
+                                  return_value="from platform") as wmic:
             self.assertEqual(pidlock._wmic_cmdline(7), "from platform")
         wmic.assert_called_once_with(7)
 
@@ -298,10 +318,18 @@ class HostForwarders(unittest.TestCase):
         it.assert_called_once_with(7)
 
     def test_probes_quiet_kwargs_still_answers_through_probes(self):
+        """The forwarder reaches the selected tree, whichever tree that is.
+
+        Both halves are asserted against the tree the selector picked, so the
+        case means the same thing on either host (and under a forced
+        ``sys.platform``): Windows answers the console-hiding dict, POSIX
+        answers ``{}``. Reading ``os.name`` here would answer a different
+        question from the one the implementation asks.
+        """
         from super_agent.engine_parts import probes
 
         kwargs = probes.quiet_subprocess_kwargs()
-        if os.name == "nt":
+        if platform_parts.is_windows():
             self.assertIn("creationflags", kwargs)
             self.assertIn("startupinfo", kwargs)
         else:
@@ -458,6 +486,31 @@ class PublicApiParity(unittest.TestCase):
             and "kill_alive(" in line
         ]
         self.assertEqual(hits, [], "kill_alive must not be implemented under windows/")
+
+    def test_a_foreign_probe_name_says_which_tree_owns_it(self):
+        """A cross-tree name answers with a sentence, not a bare AttributeError.
+
+        #211 moved the probes into two trees, so half of them are absent on each
+        side by design. ``hasattr`` must still say False (absence is the
+        contract); the *message* is what changed, so a caller reading a traceback
+        learns which tree to ask instead of diffing two directories.
+        """
+        cases = [(linux.procs, "wmic_cmdline", "windows"),
+                 (windows.procs, "kill_alive", "linux")]
+        for module, name, owner in cases:
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(module, name))
+                with self.assertRaises(AttributeError) as caught:
+                    getattr(module, name)
+                self.assertIn(owner, str(caught.exception))
+                self.assertIn(name, str(caught.exception))
+
+    def test_an_unknown_name_still_raises_the_plain_error(self):
+        """Only the *other tree's* probes get the friendly message."""
+        with self.assertRaises(AttributeError) as caught:
+            self.assertIsNone(linux.procs.not_a_probe)
+        self.assertIn("has no attribute", str(caught.exception))
+        self.assertNotIn("platform tree", str(caught.exception))
 
     def test_each_tree_owns_its_platform_only_probes(self):
         for name in ("openprocess_alive", "tasklist_alive", "wmic_cmdline",
