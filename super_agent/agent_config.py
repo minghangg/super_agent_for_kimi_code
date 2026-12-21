@@ -129,7 +129,7 @@ def root_for_defaults():
 
 def config_path() -> Path:
     """The private file this checkout would read (see :mod:`agent_config_roots`)."""
-    return _roots.config_path(ENV_FILE, CHECKOUT, CONFIG_REL)
+    return _roots.config_path(ENV_FILE, CHECKOUT, CONFIG_REL, _shared_root())
 
 
 def _read(path: Path) -> dict:

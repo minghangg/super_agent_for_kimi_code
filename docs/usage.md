@@ -1,6 +1,7 @@
 # 使用说明（完整版）
 
-> 第一次装：先看 `docs/quickstart.md`（五分钟跑通单仓）。本文件是日常操作全量参考；
+> 第一次装：先看 `README.md` 的「三步启动」（`init` → 设 `SAFKC_WORKBENCH` → `start_launcher`）
+> 与 `bootstrap check/run`；本文件是日常操作全量参考；
 > 配置键含义见 `docs/config.md`；多项目机队的工作台侧手册（含 daemon 薄壳与一键脚本）
 > 由部署自带（如 `<workbench>/docs/fleet_ops_manual.md`）。路径一律用占位符：
 > `<engine>`＝本检出，`<wb>`＝工作台根，`<state>`＝运行态根。
@@ -54,10 +55,10 @@ adopt/start、每 30s 续租；**只续租不重启**——拉起用 `start`。
 
 ### wss_bus（控制面总线，daemon）
 ```bash
-python <wb>/tools/wss_bus_safkc.py --daemon     # 生产形态（注入薄壳；引擎本体无 CLI 注入）
-python <wb>/tools/wss_bus_safkc.py --status      # 判活
-python -m super_agent.wss_bus --self-test        # 离线自检（无网络）
-python -m super_agent.wss_bus --probe            # 端到端：建 wk-probe 会话→发帧→回收
+python -m super_agent.wss_bus --daemon          # 引擎自带入口（--status 判活）
+python <wb>/tools/wss_bus_safkc.py --daemon     # 工作台自带的薄壳（部署才有，safkc 仓里没有）
+python -m super_agent.wss_bus --self-test       # 离线自检（无网络）
+python -m super_agent.wss_bus --probe           # 端到端：建 wk-probe 会话→发帧→回收
 ```
 
 ### issue_cli（Issue 通道，唯一入口）

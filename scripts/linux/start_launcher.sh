@@ -77,6 +77,7 @@ if [ -z "$AGENT_CONFIG" ] || [ -z "$ALLOWLIST" ]; then
         exit 2
     fi
     while IFS='=' read -r key value; do
+        value="${value%$'\r'}"
         case "$key" in
             SAFKC_AGENT_CONFIG) [ -n "$AGENT_CONFIG" ] || AGENT_CONFIG="$value" ;;
             SAFKC_ALLOWLIST) [ -n "$ALLOWLIST" ] || ALLOWLIST="$value" ;;

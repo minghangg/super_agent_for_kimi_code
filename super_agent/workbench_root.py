@@ -163,6 +163,9 @@ def resolve_root(override=None, *, env=None, inferred=None, named=None,
     fallback this module exists to refuse.
     """
     explicit = normalize(override)
+    if not explicit:
+        from . import agent_config_roots
+        explicit = normalize(str(agent_config_roots.root_override() or ""))
     if explicit:
         return Path(explicit).resolve(), "argument"
     declared, source = declared_root(env=env, named=named, legacy=legacy)

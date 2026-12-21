@@ -152,7 +152,7 @@ def workbench_line() -> list[str]:
     if owed:
         lines.append("WARN workbench 根已解析，但 shell 还没指向它（缺 "
                      + "、".join(owed) + "）：下面的 paths 行描述的是本仓，"
-                     "不是这个根。这三个都设上再跑一次")
+                     "不是这个根。设上这个变量再跑一次")
         for line in workbench_onboarding.shell_lines(root):
             lines.append(f"  {line}")
     return lines

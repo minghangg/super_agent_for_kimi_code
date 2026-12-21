@@ -204,5 +204,47 @@ class ExitCodeFollowsTheVerdict(Base):
         self.assertIn("ok", report)
 
 
+class CheckHonoursRootFlagInACleanProcess(Base):
+    """#P0-3: ``bootstrap check --root <r>`` resolves the root without the env.
+
+    Measured before the fix: a clean environment (no ``$SAFKC_WORKBENCH``)
+    exited rc=2 with "工作台根未解析", although ``--help`` says ``--root`` is
+    the root for this command.
+    """
+
+    def _clean(self) -> dict:
+        return {k: v for k, v in os.environ.items()
+                if k not in (ROOT_ENV, agent_config.ENV_FILE, "SAFKC_ALLOWLIST")}
+
+    def test_check_with_root_flag_reports_the_root(self):
+        out = subprocess.run(
+            [sys.executable, "-m", "super_agent.bootstrap", "check",
+             "--root", str(self.root)],
+            check=False, capture_output=True, text=True, encoding="utf-8",
+            errors="replace",
+            cwd=str(Path(__file__).resolve().parents[1]), env=self._clean())
+        self.assertNotEqual(out.returncode, 2, out.stderr)
+        workbench = [line for line in out.stdout.splitlines()
+                     if "] workbench" in line]
+        self.assertTrue(workbench, out.stdout)
+        self.assertIn("[OK", workbench[0])
+        self.assertIn("source=argument", workbench[0])
+        self.assertIn(str(self.root.resolve()), workbench[0])
+
+    def test_session_root_passes_with_only_the_root_variable(self):
+        env = {k: v for k, v in os.environ.items()
+               if k not in (agent_config.ENV_FILE, "SAFKC_ALLOWLIST")}
+        env[ROOT_ENV] = str(self.root)
+        out = subprocess.run(
+            [sys.executable, "-m", "super_agent.bootstrap", "check", "--json"],
+            check=False, capture_output=True, text=True, encoding="utf-8",
+            errors="replace",
+            cwd=str(Path(__file__).resolve().parents[1]), env=env)
+        rows = {row["name"]: row for row in json.loads(out.stdout)["checks"]}
+        self.assertTrue(rows["session-root"]["ok"], rows["session-root"])
+        self.assertTrue(rows["workbench"]["ok"], rows["workbench"])
+        self.assertEqual(rows["workbench"]["detail"].count("source=env"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

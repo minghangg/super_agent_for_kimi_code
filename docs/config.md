@@ -4,7 +4,8 @@
 > 回答「这个进程怎么跑」；**代理配置**（`SAFKC_AGENT_CONFIG` 指向的 JSON，如
 > `<workbench>/config/agent.json`）回答「这台部署的机器/角色/章程是什么」。两份的
 > 合法键集合不同：写错段或键，启动即 `ConfigError` 拒起（fail-closed），不会静默忽略。
-> 校验器：`python -m super_agent.cli inspect`（只读解析报告）。
+> 校验器：`python -m super_agent.cli inspect`（只读解析报告）；完整链路预检见
+> `python -m super_agent.bootstrap check --root <root>`（只读，逐项报告缺什么）。
 
 ## 1. 引擎配置（`--config`，如 `engine.json`）
 
@@ -99,7 +100,7 @@
 | `paths.sessions_dir` | `SESS_WIRE_ROOT` | 会话 wire 根 |
 | `github.projects` | — | 多项目表（key→owner/name） |
 | `github.projects_file` | `SAFKC_PROJECTS_FILE` | 上表的文件形式 |
-| `github.allowlist_file` | `SAFKC_ALLOWLIST` | 项目策略表（**无公开默认**） |
+| `github.allowlist_file` | `SAFKC_ALLOWLIST` | 项目策略表；声明值优先，未声明时推导 `<root>/allowlist.json`（存在才用） |
 | `github.token_env` | — | `GITHUB_TOKEN` |
 | `github.token_file` | — | `<checkout>/auth/github.env` |
 | `legacy_state_dir` | — | 旧根声明（#140） |
@@ -168,7 +169,7 @@
 ## 5. 模型画像与配额（工作台文件）
 
 - `models.profiles_file` → 模型画像表：`<profile>` → provider/model/effort。
-  选用：`python tools/pick_worker_model.py --profile <name>`（工作台工具）。
+  选用：`python -m super_agent.pick_worker_model --profile <name>`（引擎自带；工作台另有同名工具时以部署为准）。
 - `quota.config_file` → 开发配额表（`dev_quota.json`）：按角色/项目的限额。
 
 ## 6. 环境变量一览
@@ -176,7 +177,8 @@
 | 变量 | 用途 |
 |---|---|
 | `SAFKC_AGENT_CONFIG` | 代理配置路径（**已开 shell 可能仍指旧根——显式传**） |
-| `SAFKC_WORKBENCH` / `SAFKC_ALLOWLIST` / `SAFKC_REPO` | 工作台根／策略表／引擎检出（启动脚本注入） |
+| `SAFKC_WORKBENCH` | 工作台根：单变量推导 `<root>/config/agent.json`、`<root>/allowlist.json`、`<root>/data` |
+| `SAFKC_ALLOWLIST` / `SAFKC_REPO` | 策略表覆盖／引擎检出（启动脚本注入；有根时 allowlist 默认已推导） |
 | `GITHUB_TOKEN` | 引擎回路唯一认的 token（私有仓匿名读=404） |
 | `PYTHONPATH=<engine checkout>` | 子进程从项目 cwd 解析 super_agent 的唯一途径 |
 | `WSS_BUS_PORT` | 总线端口覆盖（默认 58800） |

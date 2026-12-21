@@ -127,6 +127,7 @@ def _reset_module_singletons():
     # the documented default still says 58800 (measured: 59999 vs 58800).
     wss_bus.PORT = 0
     agent_config._reset_cache()
+    agent_config.set_root_override(None)
     # ``probes._CODE_VERSION`` is a fourth: it caches (commit, dirty) for the
     # life of the process, on the theory that ``git status`` is expensive and
     # every round asks. A test that ran with a patched ``subprocess.run`` or from

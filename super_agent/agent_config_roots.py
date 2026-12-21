@@ -33,6 +33,11 @@ def set_root_override(root) -> None:
     _ROOT_OVERRIDE = Path(os.path.expanduser(raw)).resolve() if raw else None
 
 
+def root_override() -> Path | None:
+    """The ``--root`` named for this process, or ``None``."""
+    return _ROOT_OVERRIDE
+
+
 def root_for_defaults(shared=None) -> Path | None:
     """The root the defaults derive from: ``--root``, then ``$SAFKC_WORKBENCH``."""
     if _ROOT_OVERRIDE is not None:
@@ -40,12 +45,12 @@ def root_for_defaults(shared=None) -> Path | None:
     return Path(shared) if shared else None
 
 
-def config_path(env_name: str, checkout: Path, rel: tuple) -> Path:
+def config_path(env_name: str, checkout: Path, rel: tuple, shared=None) -> Path:
     """The private file: explicit env, then ``<root>/config/agent.json``, then checkout."""
     raw = (os.environ.get(env_name) or "").strip()
     if raw:
         return Path(os.path.expanduser(raw)).resolve()
-    return config_path_of(root_for_defaults(), checkout, rel)
+    return config_path_of(root_for_defaults(shared), checkout, rel)
 
 
 def config_path_of(root: Path | None, checkout: Path, rel: tuple) -> Path:
@@ -76,4 +81,4 @@ def state_dir(root: Path | None) -> str:
 
 
 __all__ = ["allowlist_file", "config_path", "root_for_defaults",
-           "set_root_override", "state_dir"]
+           "root_override", "set_root_override", "state_dir"]

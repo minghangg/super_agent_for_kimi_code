@@ -22,9 +22,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from super_agent import agent_config, cli, session_root, workbench_onboarding
-
 import pytest
+
+from super_agent import agent_config, cli, session_root, workbench_onboarding
 
 ROOT_ENV = workbench_onboarding.ROOT_ENV
 CONFIG_ENV = workbench_onboarding.CONFIG_ENV
@@ -246,6 +246,52 @@ class LegacyCheckoutPathStillWorks(Base):
         self.assertEqual(agent_config.config_path(),
                          (agent_config.CHECKOUT / "new_workbench" / "config"
                           / "agent.json").resolve())
+
+
+class FreshProcessDerivesFromOneVariable(Base):
+    """#P1-1 regression, measured in a **new process** (#P0-1).
+
+    The in-process cases above pass partly because ``cli.main(["init", ...])``
+    leaves ``_ROOT_OVERRIDE`` behind, so ``config_path()`` answers from the
+    leftover override. A fresh process has no override; only the variable is
+    set. That is the real newcomer path.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.assertEqual(self.init(), 0)
+
+    def _env(self) -> dict:
+        env = {k: v for k, v in os.environ.items()
+               if k not in (CONFIG_ENV, ALLOWLIST_ENV)}
+        env[ROOT_ENV] = str(self.root)
+        return env
+
+    def _run(self, argv):
+        import subprocess
+        import sys
+
+        return subprocess.run(
+            [sys.executable, *argv], check=False, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=self._env())
+
+    def test_config_path_is_under_the_root_in_a_new_process(self):
+        out = self._run(["-c", ("from super_agent import agent_config; "
+                                "print(agent_config.config_path())")])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(Path(out.stdout.strip()).resolve(),
+                         (self.root / "config" / "agent.json").resolve())
+
+    def test_doctor_paths_line_names_the_root_config(self):
+        out = self._run(["-m", "super_agent.cli", "doctor", "--source", "none"])
+        self.assertIn("config=", out.stdout)
+        paths = [line for line in out.stdout.splitlines()
+                 if line.startswith("paths")]
+        self.assertTrue(paths, out.stdout)
+        self.assertIn(str(self.root.resolve()), paths[0])
+        self.assertNotIn("new_workbench", paths[0])
 
 
 class OnboardingPrintsTheActualPaths(Base):
