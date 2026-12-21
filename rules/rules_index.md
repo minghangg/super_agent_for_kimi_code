@@ -49,10 +49,10 @@ PY
 
 | 文件 | 角色／用途 | 关键条款 | 强制点（谁判、判什么） |
 |---|---|---|---|
-| `rules/charters/session_contract.md` | 全会话契约，所有角色适用 | §1 思考英文／输出精准；§2 写码前检查顺序；§3 一个真源；§3.1 派令≤3行；§4 AT 分支协议；§6 只用自己的身份；§8 等待用事件；§9 执行者通用规范 | `warmup` 注入；`markers.py` 解析评论首行；`keyname_scan.py` 查键名 |
-| `rules/charters/worker.md` | 一次性执行者 | §1 接单门禁；§3 实现纪律（交付必须本地 commit）；§3.0.1 超时不得替代定位；§3.0.2 测试等待要经济；§3.1 文件规模；§3.1.0 公共抽象；§3.1.0b 命名与注释；§3.1.1 超线文件边改边打扫；§4 交付评论顺序 | `tools/module_size.py` 行数闸；`tools/delivery_check.py` 交付自检；`full_suite_guard.py` **放行** `wk-*` 跑全量（交付前必跑），只拒 `pm-*` |
-| `rules/charters/qa.md` | 独立验证 | §3 验证顺序与全量时机；§3.1 文件规模审计；§4/§5 结论格式与 fix packet；§5.2 只验本单范围 | `markers.py` 读 `fix_needed`；`tools/module_size.py`；`tools/delivery_check.py` |
-| `rules/charters/pm.md` | 弱 PM · 确定性调度 | §1 唯一输入；§2 下一跳由路由器给出；§2.1 第二次退回必须停手；§3 派单唯一入口；§3.1 短令只写坐标；§3.4 建会话三目录 | `super_agent.pm_router` 出 `target_role`；`tools/pm_dispatch.py` 四步链；`markers.py` 读 `verdict` |
+| `rules/charters/session_contract.md` | 全会话契约，所有角色适用（≤80 行，只写跨项目不变量） | §1 真源与身份（派令只写坐标、评论不等于送达）；§2 分支（AT marker 仅 AT）；§3 执行者红线；§4 工具与环境；§5 失败与停手；§6 结论与测试纪律；§7 会话创建 | `warmup` 注入；`markers.py` 解析首行；`tests/test_rule_budget.py` 行数闸 |
+| `rules/charters/worker.md` | 一次性执行者（≤80 行） | §1 接单门禁；§2 T1/T2；§3 实现纪律（先想后写、交付必须本地 commit）；§4 测试与文件规模（超时×3、300 逻辑行、边改边打扫）；§5 交付评论顺序；§6 需求变化与异常 | `tools/module_size.py` 行数闸；`tools/delivery_check.py`；`full_suite_guard.py` 放行 `wk-*`、只拒 `pm-*` |
+| `rules/charters/qa.md` | 独立验证（≤80 行） | §3 验证顺序与全量时机；§4 文件规模审计；§5 版本硬门禁；§6 结论格式与 fix packet；§7 红线 | `markers.py` 读 `fix_needed`；`tools/module_size.py`；`tests/test_rule_budget.py` |
+| `rules/charters/pm.md` | 弱 PM · 确定性调度（≤80 行） | §1 唯一输入；§2 下一跳由路由器给出、第二次退回停手；§3 派单唯一入口；§3.1 短令只写坐标；§4 建会话；§5 状态；§6 禁止与汇报 | `super_agent.pm_router` 出 `target_role`；`pm_dispatch` 四步链；`markers.py` 读 `verdict` |
 | `rules/charters/supervisor.md` | 建单、批准、裁决、关单 | §0 每单先选分支；§2 用户交互；§2.1 评论不等于送达；§2.2 重启引擎三判据；§3 批准；§5 最终关单与小单 L3 欠账 | `requirements approve` 绑 hash；`cli unblock` 恢复分支切换；`ctx_gate` 看 `busy=` |
 | `rules/charters/analyst.md` | AT（需求分析师） | §2 每轮只做一个问题；§4 需求包硬性内容；§5 READY 与变更；§7 边界 | `requirements publish/validate`；`atserve` 问卷页；`issue_template_at.md` 字段模板 |
 | `rules/charters/rotation.md` | 角色换血 | §0 三条铁律（随机尾／删旧键／记录进运维单）；§1 五步流水线；§5 supervisor 换血；§6.1 运维单七步 | `rotation show/record/check`；`sessions_ledger set/archive`；`console profile` 改模型 |
@@ -71,7 +71,7 @@ PY
 |---|---|---|---|
 | `rules/shared/rules/fail_loud.md` | rules | 失败必须响，全角色适用 | §2.1 失败必须响 → 具名异常或非零退出码＋`reason`；§2.2 网络抖动容忍 3 轮且 ≤10 分钟 → `--max-failures`；§2.3 禁止看似完好一直报错 → 连续 3 轮升级；§三 四类不算回退（勿误伤） |
 | `rules/shared/rules/issue_template_at.md` | rules | AT 草稿正文与需求包字段模板 | §1 草稿正文；§2 需求包字段；§5 反例 → `requirements validate` |
-| `rules/shared/rules/newtrack_common.md` | rules | safkc 通用纪律（全角色） | §1 真源与临时件；§2 命令时限（>15 秒后台）；§3 先建单再工作；§4 版本与交付；§5 上下文与换血 |
+| `rules/shared/rules/newtrack_common.md` | rules | safkc 通用纪律（全角色） | §1 真源与临时件；§2 命令时限（>15 秒后台）；§3 先建单再工作；§4 版本与交付（requirement marker **仅 AT**）；§5 上下文与换血 |
 | `rules/shared/skills/delivery_check.md` | skills | worker 交付前自检 skill | 七条检查 → `tools/delivery_check.py`；页面模块只告警 → `is_page_module()` |
 | `rules/shared/skills/engine_incremental_architecture.md` | skills | `engine.py` 增量维护指引 | §四 四类必须去新模块；§7.1 全量归属（wk 交付前必跑／QA 上手即起／PM 禁跑）；§十一 超线文件净降 → `tools/module_size.py` |
 | `rules/rules_layers.md` | 说明 | 规则三层：全局／工作仓／项目各写什么、角色读几层、指针写法、搬家记录 | §1 判据 A／B → 两层模板；§2 角色表 → `charters.charter_layers`；§5 搬家记录 |
@@ -104,6 +104,9 @@ PY
 | `engine_incremental_architecture.md` §四 | 纯函数/常量/数据类/独立工具类不得进超线文件 | `tools/delivery_check.py` 的 `pure_fn_in_big_file` | 普通模块 block、页面模块 warn |
 
 ## 6. 政策由来（前科）
+
+P3-4 起，事故史、用户令日期、旧数字与长命令示例移入 `docs/maintainers/rule_origins.md`；
+本文件只留条款 → 机制的映射。
 
 | 事件 | 症状 | 处置 |
 |---|---|---|

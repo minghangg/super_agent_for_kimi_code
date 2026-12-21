@@ -1,7 +1,8 @@
 # 规则备选池索引
 
-本目录是**备选池**，不是生效位。生效位是 `rules/active/`，由
-`python -m super_agent.rules_init` 从本目录复制过去。
+本目录是**备选池**，不是生效位。生效位只有 `rules/charters/` 与
+`rules/shared/`；`rules/active/` 与 `python -m super_agent.rules_init` 已退出核心
+（P3-4，无生产调用），本目录只作维护者参考。
 
 - `candidates/rules/` 与 `candidates/skills/` 保留两级：挑的时候需要知道类别。
 - `rules/active/` 扁平：挑完只剩「生效 / 不生效」一个维度。

@@ -8,6 +8,80 @@ sit beside it.
 """
 from __future__ import annotations
 
+#: Top-level keys ``config.validate`` accepts. ``DEFAULTS`` answers "what a
+#: value is when absent"; this answers "is this key one the engine reads at
+#: all", which is a different question -- a typo in a declared section used to
+#: look configured while nothing read it (P1-2 B).
+#:
+#: The sections below carry their own key sets. ``None`` means "free-form,
+#: validated by the module that owns it" (``retention`` by
+#: :mod:`super_agent.workbench_retention`, ``rotation`` by the model table).
+ALLOWED_KEYS: dict[str, frozenset | None] = {
+    "": frozenset({
+        "role", "mode", "state_dir", "legacy_state_dir", "display_tz",
+        "schema_version",
+        "paths", "bus", "github", "store", "logs", "retention", "backup",
+        "engine", "workbench_ui", "readapi", "rotation",
+        # Read by the launcher and the bus leg, not defaulted in DEFAULTS.
+        "workspace_root", "wss_production_state_root",
+        # The one plugin namespace; its shape is checked by ``_plugin_problem``.
+        "sources",
+    }),
+    "paths": frozenset({"state_dir", "engine_state_dir", "project_env_dir",
+                        "sessions_dir", "trash_root"}),
+    "bus": frozenset({"host", "port", "timeout_s"}),
+    "github": frozenset({
+        "source", "repo", "fixture", "projects", "projects_file",
+        "poll_interval_s", "max_issues", "max_comments_per_issue",
+        "max_batches", "max_issue_rows", "max_batch_rows", "page_size",
+        "max_comment_pages", "delivery_recovery_every", "on_hold_labels",
+        "etag_cache", "local_cache_ttl_s", "max_concurrent", "allowlist_file",
+        # Credential *pointers*, not values: the engine resolves the token from
+        # the named environment variable or file at read time. Declared here
+        # because a deployment that names its own token source is configured,
+        # and refusing the two keys made the front page report the whole
+        # configuration as unknown. Neither key is defaulted in ``DEFAULTS``
+        # (#135 keeps ``token_env`` out of the merged table); this table only
+        # answers "may the engine read this key at all".
+        "token_env", "token_file",
+    }),
+    "store": frozenset({"max_event_lines", "max_outbox_lines", "outbox_stale_s"}),
+    "logs": frozenset({"events_max_lines", "outbox_max_lines",
+                       "wss_events_max_bytes", "ledger_split"}),
+    "retention": None,
+    "backup": frozenset({"max_total_gb", "prune_mode"}),
+    "rotation": None,
+    "readapi": frozenset({"enabled", "host", "port"}),
+    "workbench_ui": frozenset({"enabled", "host", "port", "session_days",
+                               "max_failures", "lockout_minutes"}),
+    "engine": frozenset({
+        "allowlist", "at_question_port", "at_question_page", "at_send",
+        "at_service", "cooldown_s", "assignments", "session_events_path",
+        "session_state_dir", "workbench_root", "lwa_root",
+        "session_console_path", "project_allowlist", "creation_mode",
+        "archived_crosscheck", "model_profiles_path",
+        "charter_root", "max_closed_thread_checks",
+        "session_archive_cmd", "supervisor_sid", "supervisor_keys",
+        "release_timeout_s", "worker_liveness_enabled", "worker_liveness_rounds",
+        "worker_liveness_interval_s", "allow_empty_cursor",
+        # Stall and marker knobs the engine reads; declared here so a
+        # deployment that sets them is not refused for being early.
+        "pm_stall_rounds", "at_stall_rounds", "decide_watch_wait_s",
+        "escalation_markers", "user_markers", "urgent_markers",
+        "launcher_stop_budget_s",
+    }),
+}
+
+#: The only place an arbitrary key is accepted: ``sources.<provider>.options``
+#: is where a future source plugin keeps its own settings, and the engine cannot
+#: know those names. Everything else must be declared in ``ALLOWED_KEYS``.
+PLUGIN_SECTION = "sources"
+PLUGIN_ENTRY_KEYS = frozenset({"options"})
+
+#: A leading underscore is documentation, not configuration: the sample files
+#: carry ``_comment`` / ``_comment_bus`` beside the keys they explain.
+COMMENT_PREFIX = "_"
+
 DEFAULTS: dict = {
     "role": "supervisor",
     "mode": "observe",
@@ -143,21 +217,14 @@ DEFAULTS: dict = {
         # is what stops a closed session from being treated as a live binding.
         # False = stream-only (no server call; used by tests that stay offline).
         "archived_crosscheck": True,
-        # Model profile table (ISS-32). "" = not configured: choose_profile then
-        # falls back to the built-in default pair and no file is read.
+        # Model profile table (ISS-32). "" = not configured: the profile picker
+        # then falls back to the built-in default pair and no file is read.
         "model_profiles_path": "",
-        # A-1 (ISS-57): the contract file a new session reads first.
-        # "" = fall back to the inert ping.
-        "contract_path": "",
         # The charter root and the prefix -> charter-file tables (#98). The
         # public defaults are empty: a private deployment's charter names are
         # not published here. ``dispatch_cli`` reads the two tables through
         # ``agent_config``; ``charter_root`` is what the console lookup uses.
         "charter_root": "",
-        # Where the dispatch console lives (``-m super_agent.dispatch_cli`` by
-        # default). Read by ``dispatch_adapter.build``; declaring it here keeps
-        # it inside ``validate`` instead of sneaking in as an unknown key.
-        "dispatch": {"console": ""},
         # How many held threads one round asks the close reconciliation about.
         # ``waiting_release`` and ``close_reconcile`` are the only states that
         # need it, so the cap bounds a poll loop rather than all assignments.

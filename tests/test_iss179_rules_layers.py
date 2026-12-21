@@ -455,7 +455,7 @@ class TestQaReturn(_Base):
 
     # ---------------------------------------------------------------- P1-5
     def test_p1_5_the_inventory_table_covers_every_item(self):
-        from super_agent import workbench_config_inventory as inventory
+        from super_agent import workbench_config_charter as inventory
 
         table = inventory.rows(service.OPERATIONS, service.READ_ONLY_OPERATIONS)
         self.assertEqual(inventory.summary(table)["gap"], 0, table)

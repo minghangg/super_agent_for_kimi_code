@@ -46,6 +46,7 @@ from . import (
 )
 from . import config as config_mod
 from . import config_paths as path_rules
+from . import outbox_guard
 from . import reporter as reporter_mod
 from . import store as store_mod
 from .bus_client import BusClient
@@ -173,7 +174,21 @@ def _recover(engine) -> dict:
 
 
 def _recovery_refusal(result: dict) -> int:
-    """Forwarder: see :func:`run_guard.recovery_refusal`."""
+    """Forwarder: see :func:`run_guard.recovery_refusal`.
+
+    An outbox refusal gets its own code and repair hint here. ``Engine.startup``
+    turns the exception into ``{"ok": False, "error": ...}``, so the main
+    handler never sees the class - and "recovery failed" alone does not tell a
+    person which file to repair. The round still does not start (fail-closed).
+    """
+    error = str(result.get("error") or "")
+    if error.startswith("OutboxRefused"):
+        print(f"outbox refused: {error}", file=sys.stderr)
+        print("  repair or restore outbox_state.json (or a backup) by hand, "
+              "then run again. It is never rewritten or quarantined "
+              "automatically: an empty state would allow a duplicate send.",
+              file=sys.stderr)
+        return 6
     return run_guard.recovery_refusal(result)
 
 
@@ -229,8 +244,17 @@ def cmd_once(args) -> int:
 
 
 # ----------------------------------------------------------------------- run
-def _wait(stop_event: threading.Event, seconds: float, sleep) -> None:
-    """Sleep in slices so a stop request lands within ~0.2s, not a full interval."""
+def _wait(stop_event: threading.Event, seconds: float, sleep=None) -> None:
+    """Sleep between rounds, in slices, so a stop lands within ~0.2s.
+
+    This is ``cli``'s own contract and it is **asserted** by
+    ``tests/test_run_loop.py::test_r1_interval_is_honoured``: the injected clock
+    is called in pieces no larger than ``_WAIT_SLICE``, and the pieces sum to
+    the interval. ``runloop.wait`` deliberately does the opposite (one call with
+    the whole interval) because its callers pass a no-op clock to mean "do not
+    wait"; two callers, two meanings, so this one stays here instead of
+    forwarding.
+    """
     remaining = max(0.0, float(seconds))
     while remaining > 0 and not stop_event.is_set():
         chunk = min(remaining, _WAIT_SLICE)
@@ -310,7 +334,18 @@ def cmd_status(args) -> int:
                       session_api=_session_api(getattr(args, "session_api", None)))
     # --outbox 只加东西，不改变默认输出；brief 的「取回」命令靠它才真的取得到
     show_all = bool(getattr(args, "all", False))
-    report = engine.status(outbox=bool(getattr(args, "outbox", False)), all=show_all)
+    try:
+        report = engine.status(outbox=bool(getattr(args, "outbox", False)),
+                               all=show_all)
+    except outbox_guard.OutboxRefused as exc:
+        # A bounded line with the file and the reason, not a traceback: the
+        # index items are still not printed, because an unreadable outbox means
+        # the answer to "what needs me" is unknown, not empty.
+        print(f"outbox unreadable: {exc.path} ({exc.kind}): {exc.reason}",
+              file=sys.stderr)
+        print("  repair or restore outbox_state.json, then run status again.",
+              file=sys.stderr)
+        return 6
     print(f"status  role={engine.role} mode={report['mode']} "
           f"external_actions={report['external_actions']}")
     if not report["items"]:
@@ -475,19 +510,50 @@ def cmd_unblock(args) -> int:
     The engine has no path out of ``blocked`` other than a newer delivery, so a
     person needs an explicit command: it writes ``unblocked_at`` and keeps the
     tombstone (the next failure needs it to bump the attempt counter).
+
+    P4-2: the read-modify-write happens **inside** ``engine.pid``
+    (:meth:`Store.locked_write`), because this command used to read, mutate and
+    save with no lock at all -- and a round completing in between wrote its own
+    index over this one, dropping either the unblock or the round's rows.
     """
     _cfg, store = _build(args)
-    index = store.load_index()
-    rec = (index.get("assignments") or {}).get(args.id)
-    if not isinstance(rec, dict):
-        print(f"unblock: no assignment {args.id}", file=sys.stderr)
+    # The refusal reason is produced **inside** the lock and must survive the
+    # closure: re-deriving it from a second read after release could report a
+    # state that has moved again, and the mutation itself is the only place
+    # that knows why it declined. A one-slot dict, not ``nonlocal``: the value
+    # is captured whether the mutation returns, returns ``None``, or raises
+    # before the write (``locked_write`` leaves the file untouched then).
+    refusal: dict[str, str] = {}
+
+    def mutate(index):
+        rec = (index.get("assignments") or {}).get(args.id)
+        if not isinstance(rec, dict):
+            return None
+        moved = asg_mod.unblock(rec, args.reason or "")
+        if moved.get("changed"):
+            return rec
+        refusal["reason"] = str(moved.get("reason") or "").strip()
+        return None
+
+    try:
+        rec, _back = store.locked_write(mutate)
+    except store_mod.IndexRefused as exc:
+        print(f"unblock: {exc}", file=sys.stderr)
+        return 4
+    if rec is None:
+        # Re-read only to say which status the row is in: the lock is already
+        # released and nothing was written, so this is a report, not a second
+        # decision. The *why* comes from the mutation above, never from here.
+        reason = refusal.get("reason") or ""
+        index = store.load_index()
+        held = (index.get("assignments") or {}).get(args.id)
+        if not isinstance(held, dict):
+            print(f"unblock: no assignment {args.id}", file=sys.stderr)
+        else:
+            detail = f" ({reason})" if reason else ""
+            print(f"unblock: {args.id} is {held.get('status')}{detail}",
+                  file=sys.stderr)
         return 1
-    moved = asg_mod.unblock(rec, args.reason or "")
-    if not moved.get("changed"):
-        print(f"unblock: {args.id} is {rec.get('status')} ({moved.get('reason')})",
-              file=sys.stderr)
-        return 1
-    store.save_index(index)
     store.log_event({"type": "assignment.unblocked", "at": _now(),
                      "assignment": args.id, "thread": rec.get("thread"),
                      "reason": args.reason or ""})
@@ -515,10 +581,29 @@ def cmd_resume_read(args) -> int:
         print("resume-read: --by is required (who is lifting the pause)",
               file=sys.stderr)
         return 2
-    engine = _engine(cfg, store, _bus(cfg), source=NullSource(),
-                     session_api=_session_api(getattr(args, "session_api", None)))
-    out = engine.resume_read(args.issue, by=str(args.by), detail=str(args.note or ""),
-                             max_pages=getattr(args, "max_pages", None))
+    # P4-2: this command writes the index, so it takes the same lock every
+    # other operator writer takes. It used to run unlocked -- the one entry the
+    # writer table still listed as a gap.
+    lock = PidLock(store.pid_path, argv=["super_agent", "resume-read"])
+    try:
+        acquired, info = lock.try_acquire()
+    except (LockError, OSError) as exc:
+        print(f"resume-read: engine.pid unusable ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return 4
+    if not acquired:
+        print("resume-read: the engine holds engine.pid "
+              f"(pid={info.get('pid')}); stop it first - a second writer is how "
+              "a round's rows get dropped", file=sys.stderr)
+        return 4
+    try:
+        engine = _engine(cfg, store, _bus(cfg), source=NullSource(),
+                         session_api=_session_api(getattr(args, "session_api", None)))
+        out = engine.resume_read(args.issue, by=str(args.by),
+                                 detail=str(args.note or ""),
+                                 max_pages=getattr(args, "max_pages", None))
+    finally:
+        lock.release()
     if out.get("number") is None:
         print(f"resume-read: {out.get('reason')}", file=sys.stderr)
         return 2
@@ -726,14 +811,42 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _ensure_common_defaults(args) -> None:
     for name in ("config", "state_dir", "mode", "role", "source", "allowlist",
-                 "session_api", "accept_empty_index"):
+                 "session_api", "accept_empty_index", "root"):
         if not hasattr(args, name):
             setattr(args, name, None)
 
 
+def _apply_root(args) -> None:
+    """Make ``--root`` derive config, allowlist and state for **this command**.
+
+    One variable's worth of meaning, applied before the loader is asked: the
+    same effect ``$SAFKC_WORKBENCH`` has, without exporting anything. A
+    subcommand's own ``--root`` (``init``/``inspect``/``backup``) wins over the
+    top-level one; both are this-command-only.
+    """
+    from . import agent_config
+
+    root = getattr(args, "root", None) or getattr(args, "root_override", None)
+    if not root:
+        agent_config.set_root_override(None)
+        return
+    # ``inspect``/``init``/``backup`` read ``args.root`` themselves; a top-level
+    # value has to reach them through the same name.
+    if not getattr(args, "root", None):
+        args.root = root
+    agent_config.set_root_override(root)
+
+
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    # ``--root`` is accepted before the subcommand too, so an engine command
+    # needs no exported variables: ``super_agent --root <root> once``.
+    parser.add_argument("--root", dest="root_override", default=None,
+                        help="workbench root for this command only "
+                             "(same derivation as $SAFKC_WORKBENCH)")
+    args = parser.parse_args(argv)
     _ensure_common_defaults(args)
+    _apply_root(args)
     try:
         return args.func(args)
     except store_mod.IndexRefused as exc:
@@ -745,6 +858,17 @@ def main(argv=None) -> int:
               "again. To rebuild from empty instead, rerun with "
               "--accept-empty-index.", file=sys.stderr)
         return 5
+    except outbox_guard.OutboxRefused as exc:
+        # ``once`` / ``run`` / ``status --outbox`` / ``doctor`` reach the
+        # unreadable outbox on their own paths. One handler here keeps all four
+        # from printing a traceback, and the exit code is distinct from
+        # ``IndexRefused`` (5) so a script can tell which file is broken.
+        print(f"outbox refused: {exc}", file=sys.stderr)
+        print("  repair or restore outbox_state.json (or a backup) by hand, "
+              "then run again. It is never rewritten or quarantined "
+              "automatically: an empty state would allow a duplicate send.",
+              file=sys.stderr)
+        return 6
     except config_mod.ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2

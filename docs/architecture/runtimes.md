@@ -4,7 +4,9 @@
 
 ## 一、现在是什么
 
-只有 Kimi Code 一个运行时，但**读侧已经有统一入口，写侧没有**。这是本层最需要看清的一处。
+**两个运行时已注册**：`kimi_code`（生产，包装八个方法）与 `claude_code`（P6-5 的第二实现，证明协议可扩展）。读侧已有统一入口（`bus.py`），写侧仍散在各处——这是本层最需要看清的一处。
+
+> `claude_code` 的**真实往返未验证**：本机 `claude --version` 应答 2.1.209，但 `claude -p` 在 25 秒内无任何输出（交互式认证／信任门禁）。已验证的是形状：注册、`check_runtime()` 通过、四个缺席动词抛 `UnsupportedCapability`、未知名字拒绝而不是回退 Kimi（`tests/test_p6_5_second_runtime.py`）。
 
 ### 读侧：已经收敛
 
@@ -28,7 +30,6 @@
 |---|---|
 | 建会话 + warmup | `dispatch_cli.create_session()`（`dispatch_cli.py:530`） |
 | 投递一轮 | `dispatch_cli.run_turn()`（`:845`）、`wait_rounds()`（`:809`） |
-| 结构化调度面 | `dispatch_adapter.DispatchAdapter`：`create_worker`／`create_qa`／`bind_assignment`／`send`／`fetch`／`archive` |
 | 控制面 | `console.py`：`abort`／`send`／`steer`／`stop`／`tasks`／`pending`／`archive`／`takeover`／`restore`／`profile`／`cron` |
 | 会话台账 | `sessions_ledger.py`、`session_ledger.py`、`session_broker.py` |
 | 事件流 | `sess_events.py`（`emit()`、`read_events()`、`apply_state_dir()`） |
@@ -99,9 +100,34 @@
 
 `super_agent/runtimes/__init__.py` 里的 `check_runtime(obj)` **按 `RUNTIME_METHODS` 逐方法 `callable(getattr(...))` 核形状**，不是 `isinstance`。`isinstance(obj, Runtime)` 会抛 `TypeError`——`Runtime` 没有 `@runtime_checkable`，理由同 `datasources`：那装饰器只比对方法名、不读签名，会把 `def send(self, text)` 判成合格。
 
-**本单不注册任何真实实现**——现状的写侧没有单一边界对象可注册。因此 `RUNTIME_NAMES` 是**空字典**（`dict[str, type] = {}`），并在模块文档字符串写明原因。测试对它按 `.items()` 迭代，空的时候该用例空过（vacuous），非空时才真正逐个校验——所以「登记一个不合格的实现」会立刻变红。
+**P6-3 起注册真实实现**：`RUNTIME_NAMES` 第一项是 `kimi_code`（`runtimes/kimi_code.py:KimiCodeRuntime`）。它**包装**现有函数，不重写 HTTP；`check_runtime()` 从此对真实对象作答，而不是对空注册表 vacuous 通过。缺席的名字由 `build_runtime()` 抛 `UnsupportedCapability`，绝不回退 Kimi——那会把一个项目的工作跑在别人的运行时上。
 
-这一点与 `datasources` 不同：那边能拿三个现有源做对照，这边没有对照物。**空注册表要能解释，不能靠编一个适配器来凑。**
+| 协议方法 | 包装的函数 | 失败语义 |
+|---|---|---|
+| `start_session` | `dispatch_cli.create_session`（`prompt` 非空再 `send`） | 没 sid ⇒ `RuntimeError` |
+| `send` | `dispatch_cli.current_ordinal`＋`submit_prompt`＋`await_turn_start` | 未受理 ⇒ `RuntimeError`；`queued` 也会等到 `ordinal` 增长 |
+| `wait` | `dispatch_cli.wait_rounds` | 超时是**结果**（`timed_out=True`），不是异常 |
+| `steer` | `direct.steer` | 无活跃 turn ⇒ `RuntimeError` |
+| `abort` | `direct.cancel_session` | 没停到东西 ⇒ `RuntimeError` |
+| `archive` | `direct.archive_session`（自带 `results[].ok` 判据） | 未确认 ⇒ `RuntimeError` |
+| `status` | `direct.status` | 空回答 ⇒ `RuntimeError` |
+| `profile` | `dispatch_cli.apply_profile` | 一个轴都没给 ⇒ `ValueError` |
+
+`base`/`token` 由 `dispatch_cli.discover_base`/`read_token` 解析一次，**本模块不拼任何 URL**（测试按 AST 扫描常量钉住）。
+
+**P6-5 起注册第二个实现**：`runtimes/claude_code.py:ClaudeCodeRuntime`，`provider = "claude_code"`。
+
+| 协议方法 | 实现 | 失败语义 |
+|---|---|---|
+| `start_session` | `claude -p --session-id <uuid>` | 回来的 id 与请求的不一致 ⇒ `RuntimeError` |
+| `send` | `claude -p --resume <uuid> <text>` | 非零退出／非 JSON ⇒ `RuntimeError`；空 turn ⇒ `ValueError` |
+| `wait` | `--print` 同步返回，无事可等 | 超时预算为 0 ⇒ `{"timed_out": True}`（结果，不是异常） |
+| `status` | id 形态自证（UUID 属于本运行时） | 空串或 Kimi 形状的 id ⇒ `RuntimeError` |
+| `steer`／`abort`／`archive`／`profile` | 不实现 | 一律 `UnsupportedCapability("claude_code:<verb>")` |
+
+- **Engine／PM／IssueSource 零改动**：`ProjectSpec.agent_runtime` 点名即可，`build_runtime()` 按名字取实现。
+- **两套身份不混用**：Kimi 是 `session_<uuid>`，Claude 是裸 UUID；跨运行时的 id 会被 `status` 拒绝，所以不可能把一边的会话派到另一边。
+- **诚实标注**：真实往返**未验证**——本机 `claude -p` 在 25 秒内无任何输出（认证／信任门禁，不是协议应答）。已验证的是注册、契约形状、四个缺席动词的显式拒绝、未知名字不回退 Kimi。
 
 ## 三、加一个新的怎么加
 
@@ -118,12 +144,13 @@
 
 | 步 | 动作 | 判据 |
 |---|---|---|
-| 1 | `runtimes/__init__.py` 定义 `Runtime` 协议（**本单完成**） | 协议可 import、ruff 干净 |
-| 2 | 把 `bus.py` 的读面抽成 `runtimes/kimi_code/read.py`，`bus` 保留转发 | 4 个消费者导入不变 |
-| 3 | 把 `dispatch_cli` 的建／发／等抽成 `runtimes/kimi_code/dispatch.py` | `dispatch_adapter` 的 10 个方法签名不变 |
-| 4 | 把 `console.py` 的控制面抽成 `runtimes/kimi_code/control.py` | 子命令表不变 |
+| 1 | `runtimes/__init__.py` 定义 `Runtime` 协议（**P6-1 完成**） | 协议可 import、ruff 干净 |
+| 2 | `runtimes/kimi_code.py` 包装八个方法，`RUNTIME_NAMES` 注册它（**P6-3 完成**） | `check_runtime()` 对真实对象通过；八方法调用面有测试 |
+| 3 | 删掉设计期的死层（**P6-4 完成**）：`dispatch_adapter` 的八个动词全部返回 `unsupported_verb`，生产零调用者，已整模块删除；归档只剩 `engine_parts/archive` 一个后端 | 生产调用方不经任何永久失败的 facade |
+| 3b | 调用点逐步改走 `build_runtime()`（**未开工**） | 每个生产调用方都经运行时对象；旧入口只到停止式切换 |
+| 4 | 目录搬迁（`bus`／`dispatch_cli`／`console` 的读面与控制面） | 三个大模块的导入面不变 |
 
-**为什么本单只做第 1 步**：第 2–4 步要动 `bus`／`dispatch_cli`／`console` 三个大模块的导入面，且 `dispatch_cli`（1370 物理行）、`console`（1298 物理行）都已超线。按 `worker.md` §3.1.1，改这两个文件要**边改边打扫**，那是独立的一单，不该塞进「零行为改动」的架构梳理里。
+**为什么第 3、4 步不在本单**：要动 `bus`／`dispatch_cli`／`console` 三个大模块的导入面，且 `dispatch_cli`、`console` 都超 300 逻辑行；按 `worker.md` §3.1.1 改它们要边改边打扫，属独立一单。本单只交付「有对象可注册」和「注册了」。
 
 ### 反例（会被退回的写法）
 
@@ -139,4 +166,6 @@
 
 - **读侧可替换**：`bus.py` 是唯一入口，换实现改一处。
 - **写侧不可替换**：**7 个模块**各自说话（另 3 个只在文档字符串提到），换运行时是逐个改。
-- **本单只立协议**：`Runtime` 定义了「一个运行时该提供什么」，但**没有**把现有代码收敛到它下面。谁能说「已完成迁移」，以 `RUNTIME_NAMES` 非空为准。
+- **有生产实现**：`kimi_code` 已注册并包装八个方法；`ProjectSpec.agent_runtime` 默认 `kimi_code`，随子配置下发。
+- **死层已删**：`dispatch_adapter`（八个动词全部 `unsupported_verb`）已于 P6-4 整模块删除；它的两个专用配置键 `engine.dispatch.console`、`engine.contract_path` 一并退场，会话契约改由 `charters.contract_file` 唯一回答。
+- **调用点尚未全改**：`dispatch_cli`／`console` 仍是生产入口，运行时对象是并行可用的第二入口；把它们改成唯一入口需要动三个超大模块，属独立一单。

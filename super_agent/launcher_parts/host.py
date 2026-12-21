@@ -32,7 +32,8 @@ async def _null_service(stop_event) -> None:
 
 
 def register_c2(cfg, store, rn, *, runner_mod, bus, interval, budget, enable,
-                supervisor=None) -> None:
+                supervisor=None, headless: bool = False,
+                owner: str = "") -> None:
     """The decide_watch consumer leg, or a disabled row naming what is missing.
 
     A **single** :class:`launcher_parts.c2.C2Leg` is registered, not a fresh
@@ -47,6 +48,12 @@ def register_c2(cfg, store, rn, *, runner_mod, bus, interval, budget, enable,
     does": ``engine.supervisor_sid`` -> ``sessions.json`` -> ``supervisor_keys``.
     Either way the row says which one is in force, because an empty field reads as
     "no recipient" - a different and false story.
+
+    ``headless`` (P5 S1) declares a project process: the leg is a client of the
+    shared daemon and refuses ``bus=None``. That refusal is reported on the row
+    as a disabled leg rather than escaping as a traceback - the same "a leg that
+    cannot start says why" rule as the missing-injection branch. ``owner`` names
+    the project, so a second project cannot rebind this process's heartbeat.
     """
     from . import components as parts
     from .c2 import C2Leg
@@ -59,7 +66,15 @@ def register_c2(cfg, store, rn, *, runner_mod, bus, interval, budget, enable,
         return
     from .. import decide_watch as dw
 
-    config, _waits, _port = parts.decide_watch_config(cfg, store, bus=bus)
+    try:
+        config, _waits, _port = parts.decide_watch_config(
+            cfg, store, bus=bus, headless=headless)
+    except Exception as exc:          # noqa: BLE001  a refusal is a row, not a crash
+        row = rn.register("decide_watch", _null_body, kind=runner_mod.THREAD,
+                          interval=interval, budget=budget, enabled=False)
+        row.health.last_error = f"{type(exc).__name__}: {exc}"
+        row.health.supervisor = _supervisor_label(supervisor)
+        return
     missing = dw.missing_injections(config)
     if missing:
         row = rn.register("decide_watch", _null_body, kind=runner_mod.THREAD,
@@ -67,8 +82,10 @@ def register_c2(cfg, store, rn, *, runner_mod, bus, interval, budget, enable,
         row.health.last_error = f"未注入 {', '.join(missing)}"
         row.health.supervisor = _supervisor_label(supervisor)
         return
-    leg = C2Leg(cfg, store, bus=bus, supervisor=supervisor)
+    leg = C2Leg(cfg, store, bus=bus, supervisor=supervisor, headless=headless,
+                owner=owner)
     row = rn.register("decide_watch", leg, kind=runner_mod.THREAD,
+                      severity="critical",
                       interval=interval, budget=budget)
     row.health.supervisor = _supervisor_label(supervisor)
     # Why the three session paths fell back to the engine root, or "" (#139
@@ -108,7 +125,11 @@ def register_at(cfg, store, rn, *, runner_mod, budget, enable, transport) -> Non
                           budget=budget, enabled=False)
         row.health.last_error = reason
         return
-    rn.register("at", service.body, kind=runner_mod.SERVICE, budget=budget)
+    # AT is critical only when this deployment enabled it (#P4-1): a leg that
+    # was switched off cannot be a reason to stop the host, and hard-coding
+    # "always optional" would hide a broken AT on a deployment that needs it.
+    rn.register("at", service.body, kind=runner_mod.SERVICE, budget=budget,
+                severity="critical")
 
 
 def register_reporter(cfg, store, rn, *, runner_mod, interval, budget, enable) -> None:
@@ -120,6 +141,7 @@ def register_reporter(cfg, store, rn, *, runner_mod, interval, budget, enable) -
         row.health.last_error = "disabled"
         return
     rn.register("reporter", lambda: parts.reporter_refresh(cfg, store),
+                severity="optional",
                 kind=runner_mod.THREAD, interval=interval, budget=budget)
 
 
@@ -158,7 +180,8 @@ def register_readapi(cfg, store, rn, *, runner_mod, budget, enable,
             await asyncio.to_thread(server.shutdown)
             await asyncio.to_thread(server.server_close)
 
-    rn.register("readapi", readapi_body, kind=runner_mod.SERVICE, budget=budget)
+    rn.register("readapi", readapi_body, kind=runner_mod.SERVICE, budget=budget,
+                severity="optional")
 
 
 def _issue_reader(cfg, store):

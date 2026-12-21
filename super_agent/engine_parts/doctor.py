@@ -84,9 +84,10 @@ def process(store, *, now=None, process_alive=None, current_head=None,
                 f"(last_loop_at={timefmt.local(snap.get('last_loop_at'), tz)}, "
                 f"pid={snap.get('pid')}); "
                 f"the process died without a clean exit", "fail", "process-dead")
-    if snap.get("last_loop_at"):
+    if snap.get("phase") == "stopped" and (
+            snap.get("pid") is not None or snap.get("last_loop_at")):
         return ("process", True,
-                "engine stopped cleanly (last_loop_at="
+                f"engine stopped cleanly (last_loop_at="
                 f"{timefmt.local(snap.get('last_loop_at'), tz)}, "
                 f"pid={snap.get('pid')})", "warn", "process-dead")
     return ("process", True,
@@ -230,8 +231,18 @@ def bus_check(bus) -> tuple:
 
 
 def outbox_check(store) -> tuple:
-    """``outbox-stuck``: an action past its stale budget that nobody looked at."""
-    stuck = store.stuck_outbox()
+    """``outbox-stuck``: an action past its stale budget that nobody looked at.
+
+    A state file that cannot be read is reported as its own failure, not as
+    "nothing is overdue": the empty answer is the one that reads as healthy.
+    The detail carries the path and the reason, and is bounded like every
+    other line here, so a doctor run never ends in a traceback.
+    """
+    try:
+        stuck = store.stuck_outbox()
+    except Exception as exc:  # noqa: BLE001  a check reports, never raises
+        return ("outbox", False, _refusal_detail("outbox", store, exc),
+                "fail", "outbox-unreadable")
     if stuck:
         detail = "; ".join(f"{r.get('action_id')} {r.get('status')} "
                            f"age={r.get('age_s')}s" for r in stuck[:5])
@@ -244,12 +255,40 @@ def outbox_check(store) -> tuple:
 
 def waiting_person_check(store) -> tuple:
     """The second outbox line on its own (kept for callers that split them)."""
-    waiting = store.waiting_person()
+    try:
+        waiting = store.waiting_person()
+    except Exception as exc:  # noqa: BLE001  a check reports, never raises
+        return ("waiting-person", False, _refusal_detail("waiting-person", store, exc),
+                "fail", "outbox-unreadable")
     return ("waiting-person", not waiting,
             "none" if not waiting else
             f"{len(waiting)} action(s) need a person: " + "; ".join(
                 f"{r.get('action_id')} ({r.get('reason') or 'no remote confirmation'})"
                 for r in waiting[:5]), "fail", "waiting-person")
+
+
+def _clip(text: str, limit: int = 240) -> str:
+    """One bounded line: a long OS error must not swamp the doctor table."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _refusal_detail(name: str, store, exc: BaseException) -> str:
+    """One bounded line naming the file and the reason for an unreadable outbox.
+
+    ``Store.outbox_problem`` is the probe that already answers "why", so it is
+    asked first and the caught error is only the fallback. Truncated to keep
+    the doctor line readable when the OS error is long.
+    """
+    problem = ""
+    try:
+        problem = str(store.outbox_problem() or "")
+    except Exception:  # noqa: BLE001  the fallback below still names the file
+        problem = ""
+    if not problem:
+        problem = f"{getattr(store, 'outbox_state_path', 'outbox_state.json')}: " \
+                  f"{type(exc).__name__}: {exc}"
+    return f"{name} 不可读，无法判断（{_clip(problem)}）"
 
 
 def cursor_check(cursor: dict, problem: str, issue_number) -> tuple:

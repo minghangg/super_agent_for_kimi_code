@@ -16,6 +16,7 @@ from pathlib import Path
 
 from super_agent import config
 from super_agent.engine import Engine
+from super_agent.engine_parts import issue_state as issue_state_mod
 from super_agent.store import Store
 
 
@@ -49,22 +50,22 @@ class IssueStateCache(unittest.TestCase):
     def test_closed_is_cached_without_a_second_probe(self):
         src = StateSource("closed", "open")
         engine = make_engine(src, self.tmp.name)
-        self.assertEqual(engine._issue_state(7), "closed")
-        self.assertEqual(engine._issue_state(7), "closed")
+        self.assertEqual(issue_state_mod.host_state(engine, lambda: "t")(7), "closed")
+        self.assertEqual(issue_state_mod.host_state(engine, lambda: "t")(7), "closed")
         self.assertEqual(src.calls, 1)
 
     def test_unknown_is_never_cached(self):
         src = StateSource("raise", "open")
         engine = make_engine(src, self.tmp.name)
-        self.assertEqual(engine._issue_state(7), "unknown")
-        self.assertEqual(engine._issue_state(7), "open")
+        self.assertEqual(issue_state_mod.host_state(engine, lambda: "t")(7), "unknown")
+        self.assertEqual(issue_state_mod.host_state(engine, lambda: "t")(7), "open")
         self.assertEqual(src.calls, 2)
 
     def test_open_is_never_cached(self):
         src = StateSource("open", "closed")
         engine = make_engine(src, self.tmp.name)
-        self.assertEqual(engine._issue_state(7), "open")
-        self.assertEqual(engine._issue_state(7), "closed")
+        self.assertEqual(issue_state_mod.host_state(engine, lambda: "t")(7), "open")
+        self.assertEqual(issue_state_mod.host_state(engine, lambda: "t")(7), "closed")
         self.assertEqual(src.calls, 2)
 
 

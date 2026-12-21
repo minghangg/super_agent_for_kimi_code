@@ -43,11 +43,19 @@ def render_unit(spec: Spec, exe: str) -> str:
     (``no``): a login autostart that dies silently is the exact failure this
     module exists to make visible, and the read-back can then also assert the
     policy instead of only the path.
+
+    ``StartLimitIntervalSec``/``StartLimitBurst`` cap that restart (#P4-1): the
+    launcher now exits non-zero on a failed policy, and an uncapped
+    ``Restart=on-failure`` would restart it forever on a fault retrying cannot
+    fix. Five starts in ten minutes, then systemd leaves it in ``failed`` where
+    ``doctor`` can see it.
     """
     lines = [
         "[Unit]",
         f"Description={spec.name} (SAFKC login autostart)",
         "After=network-online.target",
+        "StartLimitIntervalSec=600",
+        "StartLimitBurst=5",
         "",
         "[Service]",
         "Type=simple",

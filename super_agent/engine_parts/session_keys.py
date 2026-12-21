@@ -123,6 +123,18 @@ def authored_by(data: dict, claimed: str, sid: str) -> bool:
     return sid_of(data, claimed) == sid
 
 
+def host_escalation_is_self_authored(host, index, comment: dict) -> bool:
+    """``escalation_is_self_authored`` with the host's sid, cfg and map.
+
+    The three host facts are read at call time, so a test that replaces
+    ``_supervisor_sid`` or ``_session_map`` still decides - which is what the
+    engine method did before this moved here.
+    """
+    return escalation_is_self_authored(
+        host._supervisor_sid(index), comment, host.cfg,
+        session_map=lambda path: host._session_map(path))
+
+
 def escalation_is_self_authored(sid: str, comment: dict, cfg: dict, *,
                                 session_map) -> bool:
     """Would an escalation frame ring the session that wrote it?

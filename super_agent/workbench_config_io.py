@@ -1,5 +1,10 @@
 """Config export and import: the migration package, one conflict rule each (#179).
 
+Merged in from ``workbench_config_paths`` (2026-12-09): the containment rule
+(``contained``/``under_auth``/``root_label``) sits here because this module is
+what applies it — every incoming package name is a string claiming to be a path,
+and the export needs the same three answers for its own labels.
+
 Why this module exists
 ----------------------
 Two operations, one shape, and both fail in ways that cost data.
@@ -21,7 +26,7 @@ would contradict the one order that matters here, and silently stripping would
 leave a package that looks complete and is not.
 
 **Import arrives from somewhere**, and every name in it is a string claiming to be
-a path. :func:`super_agent.workbench_config_paths.contained` is the single rule for
+a path. :func:`super_agent.workbench_config_io.contained` is the single rule for
 that: resolve first, then require the result to stay inside the deployment. It is
 what stops ``../escape.json`` and ``x/../auth/github.env`` (QA cid 7385400228
 P0-2/P0-3) — a prefix test cannot, because a prefix is not a location.
@@ -36,7 +41,6 @@ import os
 from pathlib import Path
 
 from . import workbench_backup_plan as plan_mod
-from . import workbench_config_paths as paths_mod
 from .workbench_result import result
 
 #: Credential **pointer** fields: kept, made portable (see :func:`_redact`). The
@@ -50,7 +54,7 @@ POINTER_FIELDS = ("github.token_file", "github.token_env")
 DROPPED_FIELDS = POINTER_FIELDS
 
 #: Directory whose **whole content** the package carries (ruling §1). Not a prefix
-#: check on incoming names — that is :mod:`super_agent.workbench_config_paths`.
+#: check on incoming names — that is :mod:`super_agent.workbench_config_io`.
 AUTH_DIR = "auth"
 
 #: The banner every package carries, printed into ``README.md`` at the package
@@ -229,7 +233,7 @@ def auth_payload(root) -> tuple[dict, list[str]]:
     for path in sorted(base.rglob("*")):
         if not path.is_file():
             continue
-        rel = paths_mod.root_label(root, path)
+        rel = root_label(root, path)
         try:
             out[rel] = base64.b64encode(path.read_bytes()).decode("ascii")
         except OSError as exc:
@@ -294,7 +298,7 @@ def prepare_import(root, body: dict) -> dict:
 
     Two checks, in this order, because the second one reads files:
 
-    1. **containment** — :func:`super_agent.workbench_config_paths.contained`, so a
+    1. **containment** — :func:`super_agent.workbench_config_io.contained`, so a
        name that resolves outside the deployment (``../x``, an absolute path) or
        into ``auth/`` is refused with the reason. ``auth`` is a legitimate
        destination *for this package* (ruling §1/§3), so it is **not** refused — the
@@ -318,24 +322,24 @@ def prepare_import(root, body: dict) -> dict:
                       errors=["auth 应是对象：{相对路径: base64 或正文}"])
     rows = []
     for name in sorted(auth):
-        target, problem = paths_mod.contained(root, str(name))
+        target, problem = contained(root, str(name))
         if problem:
             return result("config_import", ok=False, code="bad_path",
                           evidence={"file": str(name)},
                           errors=[f"不接受 {name}：{problem}"])
-        if not paths_mod.under_auth(target):
+        if not under_auth(target):
             return result("config_import", ok=False, code="bad_auth",
                           evidence={"file": str(name)},
                           errors=[(f"auth 段只能放 auth/ 下的文件：{name} 解析到 "
-                                   f"{paths_mod.root_label(root, target)}")])
+                                   f"{root_label(root, target)}")])
     for name in sorted(files):
         text = str(name)
-        target, problem = paths_mod.contained(root, text)
+        target, problem = contained(root, text)
         if problem:
             return result("config_import", ok=False, code="bad_path",
                           evidence={"file": text},
                           errors=[f"不接受 {text}：{problem}"])
-        if paths_mod.under_auth(target):
+        if under_auth(target):
             # A credential file is **bytes**, carried base64 (or pasted by hand as
             # text). The object rule below is about JSON documents, and applying it
             # here made every package fail with ``bad_file`` (QA P0-5's own repro).
@@ -388,6 +392,64 @@ def merge(current: dict, incoming: dict) -> dict:
     return merged
 
 
-__all__ = ["AUTH_DIR", "BANNER", "DROPPED_FIELDS", "POINTER_FIELDS", "README_BODY",
-           "auth_payload", "conflicts", "export", "export_paths", "merge",
-           "prepare_import", "scan_text"]
+#: The credential directory's name. A **segment** of a resolved path, which is why
+#: it is checked after resolution: ``x/../auth`` is the same directory as ``auth``.
+AUTH_SEGMENT = "auth"
+
+#: Longest relative name a package may carry. A guard against a path built from a
+#: runaway string, not a policy about how deep a workbench may nest.
+MAX_REL_LEN = 512
+
+
+def contained(root, rel: str) -> tuple[Path | None, str]:
+    """``(path, "")`` when ``rel`` lands inside ``root``; ``(None, reason)`` when not.
+
+    ``resolve()`` is what makes this a rule rather than a string test: it collapses
+    ``..``, follows a symlink, and answers the question the caller actually has
+    ("which file will be written") instead of the one the text suggests.
+    """
+    text = str(rel or "")
+    if not text.strip():
+        return None, "文件名为空"
+    if len(text) > MAX_REL_LEN:
+        return None, f"路径过长（{len(text)} 字符，上限 {MAX_REL_LEN}）"
+    base = Path(root).resolve()
+    try:
+        candidate = (base / text).resolve()
+    except (OSError, ValueError) as exc:
+        return None, f"{text!r} 解析失败：{type(exc).__name__}: {exc}"
+    try:
+        candidate.relative_to(base)
+    except ValueError:
+        return None, (f"{text!r} 解析后落在工作台根之外（{candidate}）："
+                      "导入只写本部署之内")
+    return candidate, ""
+
+
+def under_auth(path) -> bool:
+    """Whether a **resolved** path sits in an ``auth/`` directory.
+
+    Checked on every segment, not just the first: ``data/auth/x`` is the same
+    hazard as ``auth/x``, and that is the rule the backup's exclusion already
+    carries (``workbench_backup_plan.is_excluded``).
+    """
+    return AUTH_SEGMENT in Path(path).parts
+
+
+def root_label(root, path) -> str:
+    """``path`` relative to ``root`` as ``/``-joined text; unchanged when outside.
+
+    A response never carries a deployment's absolute path, and every package
+    label is built here so that rule is spelled once.
+    """
+    try:
+        return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+    except (ValueError, OSError):
+        return str(path)
+
+
+
+__all__ = ["AUTH_DIR", "AUTH_SEGMENT", "BANNER", "DROPPED_FIELDS",
+           "MAX_REL_LEN", "POINTER_FIELDS", "README_BODY", "auth_payload",
+           "conflicts", "contained", "export", "export_paths", "merge",
+           "prepare_import", "root_label", "scan_text", "under_auth"]

@@ -284,14 +284,14 @@ class Gate:
         intercept, then authorise" twice, and the two copies would drift about
         which comes first.
         """
-        from . import workbench_ui_drain as drain_mod
+        from . import workbench_ui_write as write_mod
 
         answer = self.intercept(handler, verb, parts)
         if answer is not None:
             return answer
         refused = self.authorise(handler, parts.path, parts.query)
         if refused is not None and verb != "GET":
-            drain_mod.drain_body(handler)
+            write_mod.drain_body(handler)
         return refused
 
     def intercept(self, handler, verb: str, parts) -> Answer | None:

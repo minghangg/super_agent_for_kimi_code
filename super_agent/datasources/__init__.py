@@ -47,11 +47,23 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-#: The keys every comment dict must carry. Order is not significant; presence is.
-COMMENT_KEYS = ("id", "issue", "body", "author", "created_at", "session_key")
-
-#: Methods a read-side source must answer. Order matches :class:`IssueSource`.
-SOURCE_METHODS = ("issues", "comments", "paged", "title", "flow", "issue_state")
+from ..launcher_parts.backends import UnsupportedCapability  # re-exported
+from .checks import (
+    COMMENT_KEYS,
+    SOURCE_METHODS,
+    WHOLE_LISTING_SOURCES,
+    WRITER_CAPABILITIES,
+    check_comments,
+    check_issue_listing,
+    check_page_result,
+    check_source,
+    check_writer,
+    declared_whole,
+    listing_is_declared_whole,
+    missing_methods,
+    require_capability,
+)
+from .contract import IssueListing, PageResult, as_issue_listing, as_page_result
 
 
 @runtime_checkable
@@ -111,15 +123,21 @@ class IssueSource(Protocol):
     #: Stable name of this source, used in configuration and in logs.
     provider: str
 
-    def issues(self, limit: int = 20) -> list[int]:
-        """Open issues, newest first, capped at ``limit``."""
+    def issues(self, limit: int = 20) -> IssueListing:
+        """Open issues, newest first, capped at ``limit`` - with completeness."""
 
-    def comments(self, issue: int) -> list[dict]:
-        """Every comment on one issue, in ascending id order."""
+    def comments(self, issue: int) -> PageResult:
+        """Every comment on one issue; ``pagination_complete`` is the claim.
+
+        A source that cannot prove it read the whole listing answers with
+        ``pagination_complete=False`` (the rows it did read are still there), or
+        raises. Returning the first page as a plain list is the defect P6-1
+        removes: the rows look complete and nothing in the shape disagrees.
+        """
 
     def paged(self, issue: int, *, since_id: int = 0,
-              max_pages: int = 10) -> list[dict]:
-        """Comments after ``since_id``, within a page budget."""
+              max_pages: int = 10) -> PageResult:
+        """Comments after ``since_id``, within a page budget, with its claims."""
 
     def title(self, issue: int) -> str:
         """The issue title, or ``""`` when there is none."""
@@ -145,6 +163,10 @@ class IssueWriter(Protocol):
     """
 
     provider: str
+    #: The write verbs this writer really implements. A verb absent here must
+    #: raise :class:`UnsupportedCapability` when called - never return ``None``,
+    #: ``{}`` or ``0``, which all read as "it worked".
+    capabilities: tuple = ()
 
     def comment(self, issue: int, body: str) -> int:
         """Post a comment and return its id; raise if it was not posted."""
@@ -152,55 +174,11 @@ class IssueWriter(Protocol):
     def close(self, issue: int) -> None:
         """Close the issue; raise if it is still open."""
 
+    def create(self, title: str, body: str = "") -> int:
+        """Create an issue and return its number, or raise."""
 
-def missing_methods(obj, names) -> list[str]:
-    """``names`` that ``obj`` does not answer as callables; empty means complete.
-
-    One implementation, two callers (:func:`check_source` and
-    ``GithubIssueSource.__init__``). A second copy is how the two drift apart:
-    one grows ``flow`` in the list and the other keeps the old six.
-    """
-    return [name for name in names if not callable(getattr(obj, name, None))]
-
-
-def check_source(source) -> list[str]:
-    """Problems with ``source`` as an :class:`IssueSource`; empty means fine.
-
-    Shape only: which methods exist and are callable. No probe call is made, so
-    this is safe to run against a live source with no budget spent.
-
-    Returns problems rather than raising so a caller can report all of them at
-    once. Known asymmetry, deliberately reported rather than hidden:
-    ``github.source.BrokenSource`` has no ``flow`` method — it raises from the
-    five it does have. So it fails this check, which is the honest answer: it
-    stands in for a source that could not be constructed and is not one.
-    """
-    missing = missing_methods(source, SOURCE_METHODS)
-    if not missing:
-        return []
-    label = getattr(source, "provider", "") or type(source).__name__
-    return [f"{label} 不是完整的 IssueSource：缺可调用方法 {', '.join(missing)}"]
-
-
-def check_comments(rows) -> list[str]:
-    """Problems with comment rows against :data:`COMMENT_KEYS`; empty is fine.
-
-    Takes rows the caller already holds, so nothing is fetched here either. Only
-    the first row is inspected: a source either produces the shape or it does
-    not, and listing every row would bury the one sentence that matters.
-    """
-    if not isinstance(rows, list):
-        return [f"评论应为 list，实际是 {type(rows).__name__}"]
-    if not rows:
-        return []
-    row = rows[0]
-    if not isinstance(row, dict):
-        return [f"评论元素应为 dict，实际是 {type(row).__name__}"]
-    missing = [key for key in COMMENT_KEYS if key not in row]
-    if missing:
-        return [f"评论缺键 {', '.join(missing)}（契约键见 COMMENT_KEYS）"]
-    return []
-
+    def label(self, issue: int, name: str) -> None:
+        """Add one label; raise when it was not added."""
 
 class GithubIssueSource:
     """A GitHub ``LiveSource`` seen through :class:`IssueSource` (#206).
@@ -233,15 +211,49 @@ class GithubIssueSource:
                 f"GithubIssueSource 需要完整的读侧源，缺：{', '.join(missing)}")
         self._source = source
 
-    def issues(self, limit: int = 20) -> list[int]:
-        return self._source.issues(limit)
+    def issues(self, limit: int = 20) -> IssueListing:
+        """Forwarded, normalised: completeness comes from the wrapped source.
 
-    def comments(self, issue: int) -> list[dict]:
-        return self._source.comments(issue)
+        ``issues_with_labels`` is asked when the source has it, so a listing
+        walk's own ``listing_complete()``/``listing_reason()`` are the claim;
+        a source that only answers ``issues()`` must already return an
+        :class:`IssueListing` - a plain list is refused (P6-1).
+        """
+        source = self._source
+        with_labels = getattr(source, "issues_with_labels", None)
+        if callable(with_labels):
+            numbers, labels = with_labels(limit)
+            complete = bool(getattr(source, "listing_complete", lambda: False)())
+            reason = str(getattr(source, "listing_reason", lambda: "")() or "")
+            return IssueListing(numbers=list(numbers), labels=dict(labels or {}),
+                                complete=complete, reason=reason)
+        if listing_is_declared_whole(source):
+            complete, why = declared_whole(source)
+            return IssueListing(numbers=list(source.issues(limit)), labels={},
+                                complete=complete, reason=why)
+        return as_issue_listing(source.issues(limit))
+
+    def comments(self, issue: int) -> PageResult:
+        """Forwarded, normalised: ``PagedComments`` become a :class:`PageResult`.
+
+        A declared whole-listing source may answer with a plain list; the claim
+        it may make is the one in :data:`WHOLE_LISTING_SOURCES`, never "True"
+        chosen here.
+        """
+        answer = self._source.comments(issue)
+        bare_list = (isinstance(answer, list)
+                     and not hasattr(answer, "pagination_complete"))
+        if bare_list and listing_is_declared_whole(self._source):
+            complete, why = declared_whole(self._source)
+            return PageResult(rows=list(answer), pagination_complete=complete,
+                              contiguous=complete, pages=[],
+                              stop_reason="" if complete else why)
+        return as_page_result(answer)
 
     def paged(self, issue: int, *, since_id: int = 0,
-              max_pages: int = 10) -> list[dict]:
-        return self._source.paged(issue, since_id=since_id, max_pages=max_pages)
+              max_pages: int = 10) -> PageResult:
+        return as_page_result(
+            self._source.paged(issue, since_id=since_id, max_pages=max_pages))
 
     def title(self, issue: int) -> str:
         return self._source.title(issue)
@@ -253,15 +265,32 @@ class GithubIssueSource:
         return self._source.issue_state(issue)
 
 
+#: The registry (P6-2) is imported **last**: it uses this module's adapter and
+#: shapes, so importing it earlier makes both modules partially initialised.
+from . import registry
+
 __all__ = [
     "COMMENT_KEYS",
     "SOURCE_METHODS",
+    "WHOLE_LISTING_SOURCES",
+    "WRITER_CAPABILITIES",
     "Comment",
     "GithubIssueSource",
+    "IssueListing",
     "IssueSource",
     "IssueWriter",
     "Marker",
+    "PageResult",
+    "UnsupportedCapability",
+    "as_issue_listing",
+    "as_page_result",
     "check_comments",
+    "check_issue_listing",
+    "check_page_result",
     "check_source",
+    "check_writer",
+    "listing_is_declared_whole",
     "missing_methods",
+    "registry",
+    "require_capability",
 ]

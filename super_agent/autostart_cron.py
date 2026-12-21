@@ -68,10 +68,10 @@ def write_crontab(text: str) -> None:
         raise CronError(f"crontab - 写入失败（rc={rc}）：{err.strip()[:200]}")
 
 
-def verify(spec: Spec, exe: str) -> list[str]:
+def verify(spec: Spec, exe: str, *, read=None) -> list[str]:
     """``[]`` iff the crontab holds exactly one line for ``spec.name`` and it matches."""
     try:
-        text = read_crontab()
+        text = (read or read_crontab)()
     except CronError as exc:
         return [str(exc)]
     found = autostart_unit.cron_lines(text, spec.name)
@@ -84,11 +84,19 @@ def verify(spec: Spec, exe: str) -> list[str]:
     return []
 
 
-def install(spec: Spec, exe: str, *, dry_run: bool = False) -> int:
-    """Add ``@reboot`` for ``spec``, then re-read the crontab and compare."""
+def install(spec: Spec, exe: str, *, dry_run: bool = False,
+            read=None, write=None) -> int:
+    """Add ``@reboot`` for ``spec``, then re-read the crontab and compare.
+
+    ``read``/``write`` are the crontab seams, both injectable. The **same**
+    pair reaches the read, the write and the read-back: an install that reads a
+    fake crontab and writes the real one is the defect this signature removes.
+    """
+    read = read or read_crontab
+    write = write or write_crontab
     line = autostart_unit.render_cron_line(spec, exe)
     try:
-        current = read_crontab()
+        current = read()
     except CronError as exc:
         print(f"[autostart] {exc}", file=sys.stderr)
         return EXIT_INSTALL_FAILED
@@ -104,12 +112,12 @@ def install(spec: Spec, exe: str, *, dry_run: bool = False) -> int:
     if replaced:
         print(f"[autostart] 已安装但内容不一致 ⇒ 覆盖（替换 {replaced} 条）")
     try:
-        write_crontab(new_text)
+        write(new_text)
     except CronError as exc:
         print(f"[autostart] {exc}", file=sys.stderr)
         return EXIT_INSTALL_FAILED
 
-    fails = verify(spec, exe)
+    fails = verify(spec, exe, read=read)
     if fails:
         print("[autostart] 写入后回读校验失败：", file=sys.stderr)
         for item in fails:
@@ -119,11 +127,14 @@ def install(spec: Spec, exe: str, *, dry_run: bool = False) -> int:
     return 0
 
 
-def uninstall(spec: Spec, *, dry_run: bool = False) -> int:
+def uninstall(spec: Spec, *, dry_run: bool = False, read=None,
+              write=None) -> int:
     """Remove ``spec``'s marker line and prove none is left."""
     name = spec.name
+    read = read or read_crontab
+    write = write or write_crontab
     try:
-        current = read_crontab()
+        current = read()
     except CronError as exc:
         print(f"[autostart] {exc}", file=sys.stderr)
         return EXIT_UNINSTALL_FAILED
@@ -140,12 +151,12 @@ def uninstall(spec: Spec, *, dry_run: bool = False) -> int:
         return 0
     new_text, removed = autostart_unit.strip_cron_entry(current, name)
     try:
-        write_crontab(new_text)
+        write(new_text)
     except CronError as exc:
         print(f"[autostart] {exc}", file=sys.stderr)
         return EXIT_UNINSTALL_FAILED
     try:
-        leftover = autostart_unit.cron_lines(read_crontab(), name)
+        leftover = autostart_unit.cron_lines(read(), name)
     except CronError as exc:
         print(f"[autostart] 卸载后无法回读：{exc}", file=sys.stderr)
         return EXIT_UNINSTALL_FAILED

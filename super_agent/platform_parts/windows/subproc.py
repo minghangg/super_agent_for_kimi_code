@@ -20,6 +20,8 @@ byte-for-byte what it was.
 """
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 
 
@@ -40,4 +42,63 @@ def quiet_kwargs() -> dict:
     return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": startup}
 
 
-__all__ = ["quiet_kwargs"]
+__all__ = ["graceful_kwargs", "graceful_signal", "quiet_kwargs", "signal_pid"]
+
+
+def graceful_kwargs() -> dict:
+    """Spawn options that let a parent **gracefully** stop this child later.
+
+    ``CREATE_NEW_PROCESS_GROUP`` gives the child its own console group, so
+    ``CTRL_BREAK_EVENT`` reaches only it (and its own children) as ``SIGBREAK``.
+    Without it the only available stop is ``TerminateProcess``, which skips every
+    ``finally`` in the child -- so a host could never stop a launcher cleanly.
+
+    Not a fallback and not a behaviour change for existing callers: it is a new
+    option the bootstrap host asks for explicitly.
+    """
+    return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+
+
+def _console_break(pid) -> tuple[bool, str]:
+    """Raise ``CTRL_BREAK_EVENT`` on *pid*'s console group; ``(sent, why)``.
+
+    ``os.kill`` with a console-event constant is not a hard kill: Windows
+    delivers it to the process group *pid* names, and the target's own handler
+    (``SIGBREAK``) decides what happens. ``CREATE_NEW_PROCESS_GROUP`` at spawn is
+    what scopes it to one group; a pid that never asked for one has no group of
+    its own, and the event then reaches whatever group the pid belongs to.
+
+    ``TerminateProcess`` is deliberately not the fallback: it skips every
+    ``finally`` in the child, which is the outcome the graceful path exists to
+    avoid.
+    """
+    event = getattr(signal, "CTRL_BREAK_EVENT", None)
+    if event is None or not hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+        return False, "CTRL_BREAK_EVENT/CREATE_NEW_PROCESS_GROUP 不可用"
+    try:
+        os.kill(int(pid), event)
+    except (OSError, ValueError, TypeError) as exc:
+        return False, f"CTRL_BREAK_EVENT 投递失败：{type(exc).__name__}: {exc}"
+    return True, "CTRL_BREAK_EVENT"
+
+
+def graceful_signal(proc) -> tuple[bool, str]:
+    """Deliver ``CTRL_BREAK_EVENT`` to ``proc``'s group; ``(sent, description)``.
+
+    ``Popen.send_signal`` refuses ``SIGBREAK`` on Windows (``ValueError:
+    Unsupported signal``), so the console event is raised directly on the pid the
+    handle owns. ``CREATE_NEW_PROCESS_GROUP`` scopes it to that group, which is
+    why this cannot reach the parent or another directory's launcher.
+    """
+    return _console_break(proc.pid)
+
+
+def signal_pid(pid: int) -> tuple[bool, str]:
+    """Deliver ``CTRL_BREAK_EVENT`` to *pid*'s group; ``(sent, description)``.
+
+    Same channel as :func:`graceful_signal`, for a caller holding only a pid. The
+    group scoping comes from how the target was spawned (``graceful_kwargs``), so
+    a pid from any other source keeps its own group and the event reaches that
+    group - which is why a hard kill is not substituted here.
+    """
+    return _console_break(pid)

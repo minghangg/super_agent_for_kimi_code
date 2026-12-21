@@ -66,9 +66,13 @@ PUBLIC_API = (
     "lock_release",
     "platform_name",
     "proc_cmdline",
+    "graceful_kwargs",
+    "graceful_signal",
     "process_alive",
     "process_state",
     "quiet_kwargs",
+    "signal_pid",
+    "terminate_tree",
     "total_ram_bytes",
 )
 
@@ -129,6 +133,8 @@ __all__ = [
     "process_state",
     "procs",
     "quiet_kwargs",
+    "signal_pid",
     "subproc",
+    "terminate_tree",
     "total_ram_bytes",
 ] + [_name for _name in _PLATFORM_ONLY if _name in globals()]

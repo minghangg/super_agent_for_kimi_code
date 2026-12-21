@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, rebuild]
   pull_request:
     branches: [main]
 
@@ -41,9 +41,17 @@ jobs:
         # wrong answer. CI-only on purpose: it is a lint tool for delivered
         # files, not something the engine imports at run time, so it must not
         # enter `pyproject.toml`'s runtime dependencies.
+        #
+        # `setuptools` is here for one file: `tests/test_packaging_wheel.py`
+        # imports `setuptools.config.pyprojecttoml` to ask the build backend
+        # what `[tool.setuptools.packages.find]` expands to. `pip install -e .`
+        # gets setuptools into an isolated *build* environment, not into the
+        # interpreter that runs pytest, and Python 3.12's `venv` no longer
+        # installs it by default -- so both rows went red on an ImportError
+        # while the declaration under test was correct.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e . pytest pytest-xdist ruff
+          python -m pip install -e . pytest pytest-xdist ruff setuptools
       - name: Lock and liveness parity (#203)
         # The exit condition for batch 2, and therefore deliberately NOT
         # allowed to fail: green with zero skips on BOTH platforms. `-rs` prints
@@ -70,3 +78,90 @@ jobs:
         run: python tools/privacy_gate.py
       - name: Privacy gate (all reachable refs)
         run: python tools/privacy_gate.py --refs all
+
+  package-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and install the wheel outside the checkout
+        # What this step answers that the editable matrix cannot: the
+        # distribution. `pip install -e .` reads the source tree, so a wheel
+        # missing a subpackage or the `rules/`+`scripts/` trees stays green
+        # there -- that is how `engine_parts` shipped as an empty directory for
+        # months (P0-1) and how an installed wheel could not create a session
+        # (P0-2).
+        #
+        # The build subject is `git archive HEAD`, not the working tree: a
+        # stray `build/`, `*.egg-info` or uncommitted file must not be able to
+        # make this pass.
+        run: |
+          python -m pip install --upgrade pip build
+          # `$RUNNER_TEMP` is `D:\a\_temp` on Windows. Passing that to bash,
+          # tar and Python mixes separators and, inside a `-c` string, turns
+          # `\a` into a BEL escape -- so one POSIX spelling is computed here and
+          # used everywhere below.
+          TMP="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || printf '%s' "$RUNNER_TEMP")"
+          mkdir -p "$TMP/safkc-src"
+          git archive HEAD | tar -x -C "$TMP/safkc-src"
+          python -m build "$TMP/safkc-src" --wheel --outdir "$TMP/safkc-dist"
+          python -m venv "$TMP/safkc-wheel-venv"
+          if [[ -x "$TMP/safkc-wheel-venv/Scripts/python.exe" ]]; then
+            PY="$TMP/safkc-wheel-venv/Scripts/python.exe"
+          else
+            PY="$TMP/safkc-wheel-venv/bin/python"
+          fi
+          "$PY" -m pip install "$TMP"/safkc-dist/*.whl
+          # Outside the checkout on purpose: an import that only works because
+          # `super_agent/` is in the cwd is not an installed package.
+          cd "$TMP"
+          "$PY" -c "import super_agent.cli, super_agent.launcher, super_agent.datasources, super_agent.runtimes, super_agent.engine_parts, super_agent.github, super_agent.launcher_parts, super_agent.decide_watch_parts, super_agent.wss_bus_parts, super_agent.runner_parts, super_agent.platform_parts.linux, super_agent.platform_parts.windows"
+          # P0-2: the two shipped trees must be in the wheel, and the launch
+          # templates must be byte-identical to the git source. Paths arrive as
+          # argv so no Windows separator is ever parsed as a Python escape.
+          cat > "$TMP/resources.py" <<'PY'
+          import hashlib, pathlib, sys
+          from super_agent import package_resources as r
+          from super_agent.charters import charter_layers
+
+          src = pathlib.Path(sys.argv[1])
+          report = r.health()
+          assert report["ok"], f"安装损坏：{report['problems']}"
+          for platform, rel in r.LAUNCH_TEMPLATES.items():
+              installed = r.launch_template(platform).read_bytes()
+              shipped = (src / rel).read_bytes()
+              assert hashlib.sha256(installed).digest() == hashlib.sha256(shipped).digest(), (
+                  f"{platform} 启动模板与 git 源文件不一致：{r.launch_template(platform)} vs {src / rel}")
+          layers = charter_layers("wk-demo", cwd=sys.argv[2])
+          assert layers[0], f"contract 层缺失：{layers}"
+          assert layers[1], f"baseline 层缺失：{layers}"
+          print(f"resources ok root={report['root']} layers={layers}")
+          PY
+          "$PY" "$TMP/resources.py" "$TMP/safkc-src" "$TMP"
+          ROOT="$TMP/safkc-workbench"
+          "$PY" -m super_agent.cli init --root "$ROOT"
+          # All three variables, not just the root: measured on Windows, a root
+          # alone left the runtime in `<site-packages>/data` and the round still
+          # exited 0 with `degraded: true` -- a green smoke that ran nowhere.
+          # The assertion below is what makes that failure visible.
+          SAFKC_WORKBENCH="$ROOT" \
+          SAFKC_AGENT_CONFIG="$ROOT/config/agent.json" \
+          SAFKC_ALLOWLIST="$ROOT/allowlist.json" \
+            "$PY" -m super_agent.cli once --mode observe --source none
+          test -f "$ROOT/data/health.json" || {
+            echo "FAIL observe 没有在 $ROOT/data 写 health.json（运行态落到了别处）" >&2
+            exit 1
+          }
+          test ! -d "$TMP/data" || {
+            echo "FAIL observe 把运行态写进了 $TMP/data（应只在工作台根下）" >&2
+            exit 1
+          }

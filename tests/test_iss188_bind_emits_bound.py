@@ -27,6 +27,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from super_agent import agent_config
 from super_agent import assignments as asg
 from super_agent import pm_dispatch_state as state
 from super_agent import session_events, session_ledger
@@ -68,8 +69,26 @@ class BindEmitsSessionBound(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        # The archive check reads this machine's config and event stream. Point
+        # both at paths that do not exist, so a local ``session.archived`` row
+        # cannot decide a question about this scratch session. The explicit
+        # state-dir variable is cleared for the same reason: a value inherited
+        # from the shell would make ``cfg={}`` resolve a writable stream.
+        self._env = {key: os.environ.get(key) for key in
+                     ("SESS_EVENTS_STATE_DIR", "LWA_STATE_DIR",
+                      "SAFKC_AGENT_CONFIG")}
+        for key in ("SESS_EVENTS_STATE_DIR", "LWA_STATE_DIR"):
+            os.environ.pop(key, None)
+        os.environ["SAFKC_AGENT_CONFIG"] = str(self.root / "no-agent.json")
+        agent_config._reset_cache()
 
     def tearDown(self):
+        for key, value in self._env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        agent_config._reset_cache()
         self.tmp.cleanup()
 
     def cfg(self) -> dict:
@@ -167,7 +186,7 @@ class BindEmitsSessionBound(unittest.TestCase):
         made: list[str] = []
         failed = {"once": True}
 
-        def fake_create(name, cwd, timeout=300):
+        def fake_create(name, cwd, timeout=300, **_kw):
             made.append(name)
             return {"sid": SID, "last": "activated (x in 3.0s)", "name": name}
 

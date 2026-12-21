@@ -22,7 +22,6 @@ header at all, so the questionnaire carries its value in the body.
 """
 from __future__ import annotations
 
-from . import workbench_ui_drain as drain_mod
 from . import workbench_ui_questions_write as questions_write
 from . import workbench_ui_write as write_mod
 
@@ -43,7 +42,7 @@ def dispatch(handler) -> None:
     if qid is not None:
         answer(handler, qid)
         return
-    drain_mod.drain_body(handler)
+    write_mod.drain_body(handler)
     handler._json(405, {"error": "read-only surface",
                         "detail": "本路径只接受 GET；写操作只有 /api/config/... "
                                   "下的 preview/apply，以及 /questions/<id> 的作答",
@@ -54,7 +53,7 @@ def dispatch(handler) -> None:
 def config_write(handler, found: tuple[str, str]) -> None:
     """One configuration write: the CSRF header, then the body, then the plan."""
     if not str(handler.headers.get(write_mod.CSRF_HEADER) or "").strip():
-        drain_mod.drain_body(handler)
+        write_mod.drain_body(handler)
         handler._json(403, {"error": "csrf header required",
                             "detail": f"写请求必须带 {write_mod.CSRF_HEADER} 头"})
         return

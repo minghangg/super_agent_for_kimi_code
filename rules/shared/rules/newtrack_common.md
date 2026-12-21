@@ -25,7 +25,7 @@
 
 ## 4. 版本与交付
 
-worker、QA、PM 相关评论携带唯一 requirement marker。旧 revision、旧 hash、旧问卷和旧 outbox 不推进当前状态。
+**AT 单**的 worker、QA、PM 评论携带唯一 requirement marker；**普通单不伪造版本包、不写该标记**。旧 revision、旧 hash、旧问卷和旧 outbox 不推进当前状态。
 
 T2 不降级。反例必须能真实失败。不能用全绿自述替代独立 QA。
 

@@ -1,6 +1,8 @@
 *.pyc
 __pycache__/
 .venv/
+build/
+dist/
 .pytest_cache/
 state/
 data/
@@ -29,3 +31,6 @@ new_workbench/
 # 整目录忽略，不只 rules/：55 个文件在加入忽略规则之前就已入库（#167 项 3），
 # 只忽略子目录会让 `git add -A` 把它们重新加回来。本地内容保留，不需要就删。
 backup/
+
+# 构建残留（rules/ 等的副本）：不入库、不浏览。
+build/

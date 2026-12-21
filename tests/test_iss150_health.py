@@ -9,9 +9,10 @@ Criteria here:
 from __future__ import annotations
 
 import json
+import os
 import unittest
 
-from health_support import Health, section_tag, stamp
+from health_support import ROOT, Health, section_tag, stamp
 
 from super_agent import (
     workbench_ui_health,
@@ -187,6 +188,84 @@ class TestDeadProcess(Health):
         """``None`` on both halves stays ``ok``: absence is not a verdict."""
         self.assertEqual(self.level({"found": True, "degraded": False,
                                      "last_loop_age_s": 5.0}), "ok")
+
+
+class TestProjectionIsTheJudge(Health):
+    """The engine block's health facts come from ``health_projection.project``.
+
+    One judge, not two: ``/healthz`` already answers from that projection, and a
+    page that re-probes the pid or re-ages the heartbeat is a second rule that
+    can disagree with it (and did: a stopped engine read as 「正常」).
+    """
+
+    def test_the_view_calls_the_projection(self):
+        from unittest import mock
+
+        from super_agent import health_projection
+
+        self.health()
+        with mock.patch.object(workbench_ui_view.health_projection, "project",
+                               wraps=health_projection.project) as judged:
+            workbench_ui_view.engine(self.root, {}, self.root / "config" / "agent.json", "")
+        judged.assert_called_once()
+        snapshot, kwargs = judged.call_args.args[0], judged.call_args.kwargs
+        self.assertEqual(snapshot.get("pid"), os.getpid())
+        self.assertIn("now", kwargs)
+        self.assertIn("process_state", kwargs)
+
+    def test_the_view_keeps_no_pid_or_heartbeat_branch_of_its_own(self):
+        """No local judge: it never probes a pid, and the verdict follows the
+        projection even when the snapshot says the opposite."""
+        from unittest import mock
+
+        source = (ROOT / "super_agent" / "workbench_ui_view.py").read_text(encoding="utf-8")
+        self.assertNotIn("process_alive(", source, "视图不得自己探 pid")
+        # A snapshot that a local rule would call dead — a bogus pid, a cold
+        # loop — while the projection says alive. The verdict must follow the
+        # projection, which is the only way "one judge" can be observed.
+        self.health(pid=999999, last_loop_at=stamp(3600), running=True)
+        judged = {"engine_alive": True, "running": True, "ready": True,
+                  "degraded": False, "last_error": "", "components": {},
+                  "phase": "running", "pid": 999999, "last_seen_at": stamp(1),
+                  "process_alive": True, "heartbeat_fresh": True,
+                  "last_loop_age_s": 1.0}
+        with mock.patch.object(workbench_ui_view.health_projection, "project",
+                               return_value=judged):
+            block = workbench_ui_view.engine(
+                self.root, {}, self.root / "config" / "agent.json", "")
+        self.assertEqual(block["verdict"], "healthy", block["verdict"])
+        self.assertIs(block["alive"], True)
+
+    def test_the_block_publishes_the_projection_facts(self):
+        self.health()
+        block = self.view()["engine"]
+        self.assertIs(block["alive"], True)
+        self.assertIs(block["process_alive"], True)
+        self.assertIs(block["heartbeat_fresh"], True)
+        self.assertLessEqual(block["last_loop_age_s"], 60.0)
+
+    def test_a_normal_stop_reads_stopped_not_dead(self):
+        """A clean stop is not a crash: an old loop and no liveness are expected."""
+        self.health(phase="stopped", running=False, last_loop_at=stamp(3600))
+        block = self.view()["engine"]
+        self.assertEqual(block["verdict"], "stopped", block["verdict"])
+        self.assertEqual(block["level"], "ok", "正常停止不得判成 crash")
+        self.assertNotIn(section_tag("engine", "bad"), self.page())
+
+    def test_a_failed_stop_keeps_its_error_visible(self):
+        self.health(phase="stopped", running=False, degraded=True,
+                    last_error="source fatal")
+        block = self.view()["engine"]
+        self.assertEqual(block["verdict"], "failed")
+        self.assertTrue(block["degraded"])
+        self.assertEqual(block["last_error"], "source fatal")
+        self.assertEqual(block["level"], "bad")
+
+    def test_a_stalled_engine_is_not_confused_with_a_stop(self):
+        self.health(last_loop_at=stamp(600), running=True)
+        block = self.view()["engine"]
+        self.assertEqual(block["verdict"], "stalled")
+        self.assertIs(block["heartbeat_fresh"], False)
 
 
 class TestCommitComparison(unittest.TestCase):

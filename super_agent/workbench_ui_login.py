@@ -68,9 +68,9 @@ def read_form(handler) -> tuple[bytes | None, gate_mod.Answer | None]:
 
 def drain(handler) -> int:
     """Discard the declared body. Re-exported: the gate's one import."""
-    from . import workbench_ui_drain as drain_mod
 
-    return drain_mod.drain_body(handler)
+    from . import workbench_ui_write as write_mod
+    return write_mod.drain_body(handler)
 
 
 def _render(gate, mode: str, message: str, typed: dict) -> str:

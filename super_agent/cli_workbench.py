@@ -65,11 +65,10 @@ def render_init(out: dict, *, as_json: bool = False) -> int:
     print(f"initialized {ev['root']}  created={len(ev['created'])} entries")
     for name in ev["created"]:
         print(f"  + {name}")
-    lines = workbench_onboarding.shell_lines(ev["root"])
-    print("next: 在同一个 shell 里设这三个变量，再跑 doctor 核对"
-          "（只设根不够：另两个不设时 doctor 描述的是本仓，不是你刚建的根）")
-    for line in lines:
-        print(f"  {line}")
+    # #P1-1: one variable is the step. The other two are derived by the loader,
+    # so printing them as required steps taught newcomers to export three.
+    print("next: 设这一个变量，再跑 doctor 核对（config/allowlist 由根推导）：")
+    print(f"  {workbench_onboarding.ROOT_ENV}={ev['root']}")
     return 0
 
 

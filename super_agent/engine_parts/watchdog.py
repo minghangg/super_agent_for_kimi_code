@@ -24,6 +24,8 @@ reader that only wants the decision.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 
 
@@ -280,3 +282,64 @@ def held_candidates(index: dict, *, issue_state) -> list[tuple]:
             continue
         out.append((aid, rec))
     return out
+
+
+@dataclass(frozen=True)
+class StallContext:
+    """The PM/AT route, event and person-row seams used by one stall notice."""
+
+    store: object
+    route_pm_frame: Callable[..., dict]
+    route_at_frame: Callable[..., dict]
+    note_undeliverable: Callable[..., None]
+    pm_needs_person: Callable[..., None]
+    now: Callable[[], str]
+
+
+def host_fire_stall(host, now, index: dict, thread: str, *, issue,
+                    comment_id, seq: int, table: str, entry: dict,
+                    kind: str, assignment: str, body_text: str,
+                    row_reason: str, row_detail: str) -> dict:
+    """``fire_stall`` with this host's route, notice and person seams."""
+    return fire_stall(
+        StallContext(store=host.store, route_pm_frame=host._route_pm_frame,
+                     route_at_frame=host._route_at_frame,
+                     note_undeliverable=host._note_undeliverable,
+                     pm_needs_person=host._pm_needs_person, now=now),
+        index, thread, issue=issue, comment_id=comment_id, seq=seq,
+        table=table, entry=entry, kind=kind, assignment=assignment,
+        body_text=body_text, row_reason=row_reason, row_detail=row_detail)
+
+
+def fire_stall(ctx: StallContext, index: dict, thread: str, *, issue,
+               comment_id, seq: int, table: str, entry: dict, kind: str,
+               assignment: str, body_text: str, row_reason: str,
+               row_detail: str) -> dict:
+    """Send one PM/AT stall notice and remember the outcome for this hold."""
+    action_key = f"{kind}_stall:{thread}:{seq}"
+    verdict = {"state": "blocked", "matched": f"{kind}_stall"}
+    if kind == "pm":
+        result = ctx.route_pm_frame(
+            index, thread, int(issue or 0), {"id": comment_id}, verdict,
+            exception=True, reason=f"no pm verdict in {entry['rounds']} rounds",
+            action_key=action_key, body_text=body_text)
+    else:
+        result = ctx.route_at_frame(
+            index, thread, int(issue or 0), {"id": 0}, verdict,
+            exception=True, kind="at_stall",
+            reason=f"no at verdict in {entry['rounds']} rounds",
+            action_key=action_key, body_text=body_text)
+    ctx.store.log_event({
+        "type": f"{kind}.stall", "at": ctx.now(), "thread": thread,
+        "assignment": assignment or None, "rounds": entry["rounds"],
+        "hold_seq": seq, "dispatched": bool(result.get("dispatched")),
+        "reason": result.get("reason") or ""})
+    if not result.get("dispatched"):
+        ctx.note_undeliverable(
+            index, thread, comment_id,
+            f"{kind} stall notice could not be delivered: "
+            f"{result.get('reason') or 'unknown'}", issue=issue,
+            assignment=assignment or None,
+            once_key=f"{kind}stall:{thread}:{seq}")
+    ctx.pm_needs_person(index, thread, comment_id, row_reason, row_detail)
+    return remember(result, entry, seq)

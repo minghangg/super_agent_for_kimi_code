@@ -160,6 +160,28 @@ def proc_cmdline(pid: int) -> str | None:
     return None
 
 
+def terminate_tree(pid: int) -> tuple[bool, str]:
+    """Force-stop ``pid`` **and its own children**: ``taskkill /PID /T /F``.
+
+    ``/T`` walks the children of *this* pid and nothing else, which is why it is
+    the only cleanup shape this module offers: matching a process *name* would
+    reach an unrelated project's process. ``/F`` is deliberate here - the
+    graceful path is :func:`signal_pid` (one ``CTRL_BREAK_EVENT``), and this
+    function is reached only after that budget expired.
+
+    ``(handled, state)``: ``(True, "taskkill")`` when the command reported
+    success, ``(False, reason)`` otherwise. A process already gone makes
+    ``taskkill`` exit non-zero; the caller treats that as its own answer.
+    """
+    done = _run(["taskkill", "/PID", str(int(pid)), "/T", "/F"], 20)
+    if done is None:
+        return False, "taskkill 无法运行"
+    if done.returncode == 0:
+        return True, "taskkill"
+    detail = (done.stderr or done.stdout or "").strip()[:200]
+    return False, f"taskkill rc={done.returncode}: {detail}"
+
+
 
 def __getattr__(name: str):
     """Name the tree a probe belongs to instead of a bare ``AttributeError``.
@@ -183,5 +205,6 @@ __all__ = [
     "process_alive",
     "process_state",
     "tasklist_alive",
+    "terminate_tree",
     "wmic_cmdline",
 ]

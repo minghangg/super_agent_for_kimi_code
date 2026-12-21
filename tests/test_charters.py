@@ -116,6 +116,20 @@ class Baseline(unittest.TestCase):
         with self.assertRaises(charters.CharterMissing):
             charters.charter_files("unknown-role-x")
 
+    def test_the_refusal_names_the_prefixes_that_would_work(self):
+        """A refusal that only says "no" makes the reader guess the scheme.
+
+        Measured: a dispatch named ``chain-wk2`` was refused with nothing to go
+        on, and the name looked like a configuration fault rather than a naming
+        mismatch. The message now carries the prefixes the map really holds.
+        """
+        with self.assertRaises(charters.CharterMissing) as caught:
+            charters.charter_files("unknown-role-x")
+        text = str(caught.exception)
+        self.assertIn("可用前缀", text)
+        for prefix in ("wk", "qa", "pm"):
+            self.assertIn(prefix, text)
+
     def test_charter_for_still_returns_empty_for_unknown_names(self):
         # The read-only callers (--fetch and friends) must not start raising.
         self.assertEqual(charters.charter_for("unknown-role-x"), "")

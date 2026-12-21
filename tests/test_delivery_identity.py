@@ -126,9 +126,13 @@ class BothDeliveriesGoOut(unittest.TestCase):
 
 class SelfTestRegistration(unittest.TestCase):
     def test_v_is_registered_and_reports_seen_keys(self):
+        # The assertions moved to ``decide_watch_selftest`` (P4-7-C); the evidence
+        # is read where it now lives, not from the host's thin entry.
         import inspect
 
-        src = inspect.getsource(dw.self_test)
+        from super_agent import decide_watch_selftest as st
+
+        src = inspect.getsource(st)
         self.assertIn('check("V"', src)
         self.assertIn("seen_keys", src)
 

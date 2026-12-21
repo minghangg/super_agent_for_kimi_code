@@ -22,6 +22,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from super_agent import config, github_source, runloop
 from super_agent.allowlist import ProjectAllowlist
@@ -101,6 +102,29 @@ class SourceFaults(unittest.TestCase):
                         "ssl: default [None]",
                         "ConnectionResetError: reset by peer"):
             self.assertEqual(source_faults.classify(message), "transient", message)
+
+    def test_github_server_errors_are_transient(self):
+        """A 5xx is the server saying "not now", not a configuration mistake.
+
+        Measured 2026-12-10: a real 503 ("No server is currently available to
+        service your request") stopped the running engine, because anything
+        unrecognised is fatal by default. One minute of upstream trouble then
+        cost a dead loop and a manual restart.
+        """
+        for message in (
+            'GitHub 503 on /repos/o/r/issues: {"message": "No server is currently '
+            'available to service your request."}',
+            "GitHub 502 on /x: Bad Gateway",
+            "GitHub 504 on /x: Gateway Timeout",
+            "GitHub 429 on /x: secondary rate limit",
+        ):
+            self.assertEqual(source_faults.classify(message), "transient", message)
+
+    def test_a_server_error_does_not_make_bad_credentials_transient(self):
+        """The 5xx rule must not swallow a real refusal."""
+        for message in ("GitHub 401: Bad credentials",
+                        "GitHub 403: Resource not accessible by personal token"):
+            self.assertEqual(source_faults.classify(message), "fatal", message)
 
     def test_everything_else_is_fatal(self):
         for message in ("GitHub 401: Bad credentials",
@@ -275,25 +299,21 @@ class LoopStops(Base):
     def test_the_clock_budget_stops_a_streak_that_rounds_allow(self):
         """``min(rounds, 10 min)``: a raised round budget cannot buy an hour."""
 
-        from datetime import datetime, timedelta, timezone
+        # The budget is read off ``super_agent.runloop.time.monotonic``, so the
+        # clock is advanced 4 minutes per round instead of relying on the host's
+        # wall clock. Three rounds fit in the 10-minute budget, the fourth does
+        # not - even though 99 rounds are allowed.
+        clock = {"t": 1000.0}
 
         class Blip:
-            rounds = 0
-
             def run_once(self):
-                Blip.rounds += 1
+                clock["t"] += 240.0
                 return {"errors": ["issues: TimeoutError: "]}
 
-        base = datetime(2026, 11, 28, tzinfo=timezone.utc)
-
-        def fake_now():
-            # 4 minutes per round: three rounds fit in the 10-minute budget,
-            # the fourth does not - even though 99 rounds are allowed.
-            return (base + timedelta(minutes=4 * Blip.rounds)).isoformat(
-                timespec="seconds")
-
-        out = runloop.run_loop(Blip(), self._store(), interval=1,
-                               max_failures=99, sleep=lambda _s: None, now=fake_now)
+        with mock.patch.object(runloop.time, "monotonic",
+                               side_effect=lambda: clock["t"]):
+            out = runloop.run_loop(Blip(), self._store(), interval=1,
+                                   max_failures=99, sleep=lambda _s: None)
         self.assertEqual(out["reason"], "max_failures")
         self.assertEqual(out["rounds"], 4, "10 minutes at 4 min/round is the ceiling")
 

@@ -46,20 +46,70 @@ _THRESHOLDS = None
 _STATE_ROOT = None
 _BOOT_ID = None
 _LOG = None
+_OWNER = ""
 
 
-def bind(*, thresholds, state_root, boot_id, log) -> None:
+def claim(owner: str) -> None:
+    """Declare which process this binding belongs to. Idempotent per owner.
+
+    Called by :func:`bind` and, earlier, by the seam that assembles the leg, so
+    a fleet mistake is refused at assembly instead of disappearing into a
+    swallowed beat. An empty owner is the legacy single-project host: it claims
+    nothing and is refused by nothing.
+    """
+    global _OWNER
+    if not owner:
+        return
+    if _OWNER and owner != _OWNER:
+        raise RuntimeError(
+            f"wss_heartbeat: 已绑定 {_OWNER} 的心跳，拒绝被 {owner} 覆盖")
+    _OWNER = owner
+
+
+def bind(*, thresholds, state_root, boot_id, log, owner: str = "") -> None:
     """Install the four seams. Idempotent, and called on every daemon entry.
 
     Bindings are callables rather than values so a ``configure()`` that moves the
     state root takes effect on the next beat - the alternative (capturing a Path
     at import time) is the "wrote production while reading isolated" bug again.
+
+    ``owner`` names the process the binding belongs to (the project key in the
+    P5 fleet). One process serves one project, so a **second** binding into an
+    already-claimed process is refused instead of overwriting the first one's
+    registry, state root and boot id - the "later project overwrote the earlier
+    project's heartbeat config" failure. That includes an **unnamed** rebind:
+    ``wss_bus._hb_bind`` writes through this same module, and it must not be
+    able to silently take the binding back from the project that owns it. An
+    empty owner on the **first** bind is the legacy single-project host, which
+    keeps working unchanged.
     """
     global _THRESHOLDS, _STATE_ROOT, _BOOT_ID, _LOG
+    if _OWNER and not owner:
+        raise RuntimeError(
+            f"wss_heartbeat: 已绑定 {_OWNER} 的心跳，拒绝被未署名的绑定覆盖")
+    claim(owner)
     _THRESHOLDS = thresholds
     _STATE_ROOT = state_root
     _BOOT_ID = boot_id
     _LOG = log
+
+
+def reset_for_tests() -> None:
+    """Drop every binding so the next ``bind`` is a first bind again.
+
+    Only for tests. The refusal this module enforces is *process-wide on
+    purpose* (one process serves one project), and pytest-xdist runs many
+    tests in one process, so a test that binds a second owner would otherwise
+    fail on the previous test's claim. Nothing in a deployment calls this: a
+    live process never un-binds, and a function that could would be a way to
+    take another project's heartbeat.
+    """
+    global _THRESHOLDS, _STATE_ROOT, _BOOT_ID, _LOG, _OWNER
+    _THRESHOLDS = None
+    _STATE_ROOT = None
+    _BOOT_ID = None
+    _LOG = None
+    _OWNER = ""
 
 
 def _thresholds():

@@ -20,6 +20,7 @@ from super_agent import cli, config
 from super_agent import store as store_mod
 from super_agent.bus_client import BusClient
 from super_agent.engine import Engine, build_engine
+from super_agent.engine_parts import issue_state as issue_state_mod
 from super_agent.github_source import (
     BrokenSource,
     FixtureSource,
@@ -406,7 +407,7 @@ class IssueState(Base):
                 raise SourceError("boom")
 
         self.engine.source = Dead(self.fixture_path)
-        self.assertEqual(self.engine._issue_state(42), "unknown")
+        self.assertEqual(issue_state_mod.host_state(self.engine, lambda: "t")(42), "unknown")
 
 
 if __name__ == "__main__":

@@ -32,8 +32,14 @@ from pathlib import Path
 
 from . import agent_config
 from . import role_config as roles_mod
+from .github.pagination import PageFetchFailed, walk_pages
+from .github.errors import SourceError
 
 API = "https://api.github.com"
+
+#: Comments per page. The API maximum, and the number the walk reads as "this
+#: page was short, so the history ended".
+COMMENTS_PER_PAGE = 100
 
 #: Label names that drive behaviour, as opposed to ones that only record state.
 HOLD_LABEL = "stage:on-hold"
@@ -114,6 +120,56 @@ def call(method: str, path: str, payload: dict | None = None, *,
     from .github import write_client
     return write_client.request_or_exit(
         url, method=method, path=path, headers=head, payload=payload)
+
+
+class PageRead:
+    """One page: the parsed body plus the headers ``Link`` rides in.
+
+    Not a tuple: ``body`` is what most callers want and ``headers`` is the one
+    extra fact a listing walk needs, so naming both keeps a caller from
+    unpacking in the wrong order.
+    """
+
+    __slots__ = ("body", "headers")
+
+    def __init__(self, body, headers: dict | None = None):
+        self.body = body
+        self.headers = dict(headers or {})
+
+
+def call_page(method: str, path: str, payload: dict | None = None, *,
+              dry_run: bool = False, env_file: str | None = None,
+              project: str | None = None,
+              table: roles_mod.RoleConfig | None = None,
+              default_roles: Path | None = None) -> PageRead:
+    """Like :func:`call`, but keeps the response headers (P4-4).
+
+    A listing walk cannot paginate without ``Link``, and :func:`call` returns
+    the body alone. This is the same request -- same headers, same token
+    source, same ``SystemExit`` text -- with the headers kept. GET only:
+    pagination is a read, and a write that needed headers would be a different
+    question.
+    """
+    if str(method).upper() != "GET":
+        raise ValueError(f"call_page is GET-only, got {method}")
+    url = f"{API}{path}"
+    if dry_run:
+        print(f"[dry-run] {method} {url}  body_keys=[]")
+        return PageRead({}, {})
+    from .github import client
+    head = headers(env_file, table or _fallback_roles(default_roles),
+                   project=project)
+    try:
+        resp = client.get(url, headers=head, timeout_s=30.0)
+    except client.HttpError as exc:
+        # Same two shapes ``request_or_exit`` raises, so an ``except
+        # SystemExit`` caller keeps seeing one kind of failure.
+        if exc.status:
+            raise SystemExit(f"GitHub API {exc.status} {method} {path}"
+                             f"：{exc.detail}") from exc
+        raise SystemExit(f"GitHub API 请求未完成（{method} {path}）"
+                         f"：{exc.kind}: {exc.detail}") from exc
+    return PageRead(resp.body, resp.headers)
 
 
 def call_raw(method: str, path: str, payload: dict | None = None, *,
@@ -227,9 +283,38 @@ def has_qa_comment(repo: str, issue: int, **kw) -> bool:
     closed (#129, 2026-11-25). The fix accepts the marker anywhere on the first
     non-empty line; it still does not accept a mention buried in prose, because
     only the first line is examined.
+
+    The comments endpoint is oldest-first and paginated, so reading page 1 alone
+    answered "no QA" for every conclusion past the 100th comment. The walk
+    follows ``Link`` to the end of the history before saying False.
+
+    A failure is never folded into ``False``: a page that cannot be read means
+    the history was not proven empty, and returning False there would turn a
+    network fault into a policy refusal on the ``close`` path. The failure keeps
+    the transport's one shape, ``SystemExit``, so the CLI's error surface does
+    not gain a second kind of crash.
     """
-    got = call("GET", f"/repos/{repo}/issues/{issue}/comments?per_page=100", **kw)
-    for row in rows(got):
+    path = f"/repos/{repo}/issues/{issue}/comments"
+
+    def page_of(n: int, url: str | None = None):
+        # ``call_page`` raises ``SystemExit`` on an HTTP error, which is a
+        # ``BaseException`` and so would slip past the walk's wrapper. Turning
+        # it into ``SourceError`` here is what gives the walk the page number
+        # and keeps the original text (same seam as ``issue_cli_query``).
+        target = url or f"{path}?per_page={COMMENTS_PER_PAGE}&page={n}"
+        try:
+            read = call_page("GET", target, **kw)
+        except SystemExit as exc:
+            raise SourceError(str(exc)) from exc
+        got = rows(read.body if read is not None else None)
+        return len(got), got, dict(getattr(read, "headers", {}) or {})
+
+    try:
+        walked = walk_pages(page_of, page_size=COMMENTS_PER_PAGE)
+    except PageFetchFailed as exc:
+        raise SystemExit(f"评论列表没有读完（{exc}）：不能判定 #{issue} 有没有 "
+                         f"[QA] 结论") from exc
+    for row in walked.rows:
         first = ""
         for line in str(row.get("body", "")).splitlines():
             if line.strip():
@@ -239,4 +324,7 @@ def has_qa_comment(repo: str, issue: int, **kw) -> bool:
             continue
         if "[QA]" in first:
             return True
+    if not walked.complete:
+        raise SystemExit(f"评论列表没有读完（{walked.reason}）：不能判定 #{issue} "
+                         f"有没有 [QA] 结论")
     return False

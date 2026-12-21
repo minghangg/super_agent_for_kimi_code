@@ -94,7 +94,8 @@ def obtain(record: dict, args, *, allowlist, create) -> tuple[str, bool, str]:
         return held, True, ""
     try:
         made = create(session_name(record, args), session_cwd(record, args, allowlist),
-                      timeout=args.timeout)
+                      timeout=args.timeout, spec=project_spec(record, args, allowlist),
+                      profile=record["role"])
     except ops.OpFailed as exc:
         raise SessionRefused(str(exc)) from None
     record["session_key"] = made["name"]
@@ -103,6 +104,30 @@ def obtain(record: dict, args, *, allowlist, create) -> tuple[str, bool, str]:
 
 def session_name(record: dict, args) -> str:
     return args.name or f"{record['role']}-{record['project']}-{record['issue']}"
+
+
+def project_spec(record: dict, args, allowlist):
+    """The :class:`~super_agent.project_spec.ProjectSpec` this session serves.
+
+    ``record['project']`` is the allowlist key the chain was started for, so the
+    spec describes **that** project even when the session is created somewhere
+    else (a QA in the shared session root). ``None`` when the entry cannot be
+    read: the caller then falls back to the old ``cwd`` derivation, which is the
+    pre-P3-2 behaviour and is announced by ``session_cwd``'s warning.
+    """
+    if getattr(args, "no_spec", False):
+        return None
+    from super_agent import project_spec as spec_mod
+    try:
+        entry = allowlist().project(record["project"]) or {}
+    except Exception:            # noqa: BLE001  a broken table is the old path's answer
+        return None
+    if not isinstance(entry, dict) or not entry:
+        return None
+    try:
+        return spec_mod.spec_from_entry(record["project"], entry)
+    except spec_mod.ProjectSpecError as exc:
+        raise SessionRefused(f"项目 {record['project']!r} 的 Spec 解析失败：{exc}") from None
 
 
 def session_cwd(record: dict, args, allowlist) -> str:
@@ -122,6 +147,12 @@ def session_cwd(record: dict, args, allowlist) -> str:
     if args.cwd:
         return str(Path(args.cwd).expanduser())
     if record["role"] == "worker":
+        # P3-2: the worker runs **in the project**, so the project's cwd is the
+        # answer here as well as in the spec. One call, so the two cannot
+        # disagree about which directory that is.
+        spec = project_spec(record, args, allowlist)
+        if spec is not None:
+            return str(spec.cwd)
         from super_agent import pm_dispatch_probe as probe
         try:
             return probe.worker_cwd(allowlist(), record["project"])

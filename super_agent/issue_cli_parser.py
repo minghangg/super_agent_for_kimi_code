@@ -155,6 +155,8 @@ def build_parser(commands: dict) -> argparse.ArgumentParser:
     p.add_argument("--last", type=int, default=0, help="只留最后 K 条")
     p.add_argument("--full", action="store_true", help="打印正文（截 --chars）")
     p.add_argument("--chars", type=int, default=2000)
+    p.add_argument("--first-page-only", action="store_true", dest="first_page_only",
+                   help="只读第 1 页（最旧一批），明确标注结果不完整")
     p.set_defaults(func=cmd_comments)
 
     p = sub.add_parser("show", help="看单（默认不截断；截断时打印总字节）")

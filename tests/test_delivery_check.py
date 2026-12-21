@@ -41,6 +41,8 @@ import delivery_text
 import module_size as ms
 import size_baseline as sb
 
+import pytest
+
 
 def _parse(text: str):
     return ast.parse(text)
@@ -340,3 +342,6 @@ class BaselineKey(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+#: ``os.chdir`` is process-wide: the lock in conftest.py serialises these.
+pytestmark = pytest.mark.chdir

@@ -33,6 +33,16 @@ TRANSIENT_MARKERS = (
     "ssl", "temporary failure in name resolution",
     "network is unreachable", "no route to host",
     "incompleteread", "remoteprotocolerror",
+    # GitHub's transient server-side failures. Measured 2026-12-10: a 503
+    # ("No server is currently available to service your request") stopped the
+    # engine on the spot, because an unknown message is fatal by default. A 5xx
+    # is the server saying "not now", not a configuration mistake, and treating
+    # it as fatal turned a minute of upstream trouble into a dead loop.
+    "502", "503", "504",
+    "no server is currently available",
+    "is currently unavailable", "server error", "bad gateway",
+    "gateway timeout", "service unavailable",
+    "secondary rate limit", "abuse detection",
 )
 
 

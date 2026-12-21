@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
         cli_archive,  # the archive pair: handlers live beside their renderers
         cli_migration,  # the migration pair: its handlers live beside its renderers
         cli_retention,  # #161: the two prune commands, beside their renderers
+        cli_resume_index,  # #213: re-verify index.json under the engine lock
     )
 
     parser = argparse.ArgumentParser(prog="super_agent",
@@ -153,6 +154,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_asc, p_aap = cli_archive.register(sub, cli_options)
     p_apr, p_bpr = cli_retention.register(sub, cli_options)
 
+    # P2-3: export/restore is one command each way, so its parser lives beside
+    # its handlers in ``migration`` rather than growing this table by a block.
+    from . import migration as migration_cli
+
+    migration_cli.register(sub, cli_options)
+
     p_unblock = sub.add_parser("unblock", help="move one blocked assignment back to working")
     cli_options.add_common(p_unblock, suppress=True)
     cli_options.index_options(p_unblock, suppress=True)
@@ -222,6 +229,13 @@ def build_parser() -> argparse.ArgumentParser:
                           help="recorded only: the page budget the operator intends "
                                "to use next (the config value still decides)")
     p_resume.set_defaults(func=cli.cmd_resume_read)
+
+    p_rindex = sub.add_parser(
+        "resume-index",
+        help="re-verify index.json under the engine lock and reopen write-back")
+    cli_options.add_common(p_rindex, suppress=True)
+    cli_options.index_options(p_rindex, suppress=True)
+    p_rindex.set_defaults(func=cli_resume_index.run)
 
     p_rec = sub.add_parser("reconcile",
                           help="three-way session check: replay x sessions.json x live")

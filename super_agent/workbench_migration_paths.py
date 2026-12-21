@@ -142,19 +142,29 @@ def walk(doc, prefix: str = ""):
                 yield dotted, value
 
 
-def rewrite_document(doc, *, source_root, target_root, remaps=None) -> dict:
+def rewrite_document(doc, *, source_root, target_root, remaps=None,
+                     pinned=None) -> dict:
     """Apply :func:`rewrite_value` to every path leaf; return the audit record.
 
     The document is **not** mutated: the copy is returned alongside the changes so
     the caller decides when a new value reaches disk. ``changes`` lists only the
     leaves that moved, because a preview that prints every unchanged key is a
     preview nobody reads.
+
+    ``pinned`` names the leaves an explicit ``--remap`` already answers. Such a
+    leaf is **skipped**: reporting it as ``unresolved`` made a preview refuse a
+    restore the operator had just given the answer for (measured — the change
+    row said the new path, the unresolved row still quoted the old one, and the
+    run stopped at ``preview_refused``).
     """
     out = _copy(doc)
     changes: list[dict] = []
     unresolved: list[dict] = []
     warnings: list[str] = []
+    pinned = dict(pinned or {})
     for dotted, raw in walk(doc):
+        if _pinned(dotted, pinned):
+            continue
         value, kind, detail = rewrite_value(
             raw, source_root=source_root, target_root=target_root, remaps=remaps)
         if kind in CHANGED:
@@ -169,6 +179,16 @@ def rewrite_document(doc, *, source_root, target_root, remaps=None) -> dict:
                                 "__PREFIX__", CHECKOUT_LAYOUT_PREFIX))
     return {"doc": out, "changes": changes, "unresolved": unresolved,
             "warnings": warnings}
+
+
+def _pinned(dotted: str, pinned: dict) -> bool:
+    """True when ``dotted`` is a leaf a caller's ``--remap`` already answers.
+
+    Matching is by suffix (``rust.cwd`` answers ``projects.rust.cwd``), the same
+    rule :func:`super_agent.deployment_bindings.apply_overrides` uses, so the
+    rewrite and the override cannot disagree about which leaf they mean.
+    """
+    return any(dotted == key or dotted.endswith("." + key) for key in pinned)
 
 
 def residual_hits(doc, needle) -> list[str]:

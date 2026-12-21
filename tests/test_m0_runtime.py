@@ -7,7 +7,6 @@ Covers the five blocks shipped together:
 * ``super_agent/store.py``    - outbox state machine and rotation without loss.
 * ``super_agent/pidlock.py``  - atomic single-instance lock and stale takeover.
 * ``super_agent/health.py``   - ``health.json`` and the five doctor faults.
-* ``super_agent/dispatch_adapter.py`` - dict-returning, JSON-only adapter.
 
 Every test uses a temporary state directory; the real ``state/`` is never
 touched. Run: ``python -m pytest tests/test_m0_runtime.py -q``
@@ -27,7 +26,7 @@ from pathlib import Path
 
 import subproc_text
 
-from super_agent import cli, config, dispatch_adapter, health
+from super_agent import cli, config, health
 from super_agent import pidlock as pidlock_mod
 from super_agent import store as store_mod
 from super_agent.allowlist import AllowlistError, ProjectAllowlist, validate
@@ -327,6 +326,12 @@ class OutboxMachine(Base):
         self.assertEqual(lines[-1]["status"], "waiting_person")
 
 
+#: How long one subprocess may take to reach the lock and answer. A fresh
+#: interpreter on a loaded box needs a few seconds; this is the "something is
+#: genuinely wrong" bound, not a performance assertion.
+RACE_BUDGET_S = 120
+
+
 class PidLockTests(Base):
     def test_second_acquire_is_refused_and_first_still_owns(self):
         first = PidLock(self.state / "engine.pid", argv=["super_agent", "run"])
@@ -385,10 +390,16 @@ class PidLockTests(Base):
         for thread in readers:
             thread.start()
         try:
+            # Under a loaded machine (the real engine and eight xdist workers on
+            # one box) a fresh interpreter can take longer than 30s to reach the
+            # lock, and a fixed join reports that as "a process never attempted"
+            # — a timer, not a fact. The budget is per-reader and generous; when
+            # it is spent the message says so instead of blaming the lock.
             for thread in readers:
-                thread.join(timeout=30)
-            self.assertFalse(any(thread.is_alive() for thread in readers),
-                             "both processes must attempt the lock")
+                thread.join(timeout=RACE_BUDGET_S)
+            stuck = [i for i, th in enumerate(readers) if th.is_alive()]
+            self.assertFalse(stuck, f"reader(s) {stuck} did not answer within "
+                                    f"{RACE_BUDGET_S}s; outs={outs}")
             self.assertEqual(sorted(outs), ["acquired", "refused"], outs)
         finally:
             for proc in procs:
@@ -513,64 +524,6 @@ class HealthAndDoctor(Base):
         self.assertEqual(rc, 1, text)
         self.assertIn("process-dead", text)
         self.assertIn("result: fail", text)
-
-
-class Adapter(Base):
-    def adapter(self, payload=None, *, creation_mode="pm_created"):
-        calls = []
-
-        def runner(argv):
-            calls.append(list(argv))
-            return 0, json.dumps(payload if payload is not None else
-                                 {"ok": True, "sid": "sess-1"}), ""
-
-        return dispatch_adapter.DispatchAdapter(creation_mode=creation_mode,
-                                                runner=runner), calls
-
-    def test_every_method_returns_the_common_shape(self):
-        adapter, calls = self.adapter()
-        results = {
-            "resolve_role_session": adapter.resolve_role_session("demo", "worker"),
-            "bind_assignment": adapter.bind_assignment({"id": "A1"}),
-            "send": adapter.send({"id": "A1"}, "ref"),
-            "fetch": adapter.fetch({"id": "A1"}),
-            "archive": adapter.archive({"id": "A1"}, "done"),
-            "reconcile_close": adapter.reconcile_close({"id": "T1"}),
-            "create_worker": adapter.create_worker({"id": "A1"}),
-            "create_qa": adapter.create_qa({"id": "A1"}),
-        }
-        for name, result in results.items():
-            with self.subTest(name=name):
-                self.assertIsInstance(result, dict)
-                self.assertTrue({"ok", "code", "session_id", "error",
-                                 "source"} <= set(result), result)
-
-    def test_creation_is_forbidden_under_pm_created(self):
-        adapter, calls = self.adapter()
-        for result in (adapter.create_worker({"id": "A1"}),
-                       adapter.create_qa({"id": "A2"})):
-            self.assertEqual(result["ok"], False)
-            self.assertEqual(result["code"], "creation_mode_forbidden")
-            self.assertEqual(result["draft"]["status"], "draft_only")
-        self.assertEqual(calls, [], "a refused creation must not spawn the console")
-
-    def test_human_text_is_never_parsed(self):
-        def runner(argv):
-            return 0, "created session abc123 for worker", ""
-
-        adapter = dispatch_adapter.DispatchAdapter(runner=runner)
-        result = adapter.resolve_role_session("demo", "worker")
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["code"], "adapter_not_json")
-
-    def test_non_zero_exit_carries_stderr(self):
-        def runner(argv):
-            return 4, "", "permission denied"
-
-        adapter = dispatch_adapter.DispatchAdapter(runner=runner)
-        result = adapter.fetch({"id": "A1"})
-        self.assertEqual(result["code"], "adapter_rc_nonzero")
-        self.assertIn("permission denied", result["error"])
 
 
 class Integration(Base):

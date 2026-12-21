@@ -20,7 +20,14 @@ import signal
 import sys
 from pathlib import Path
 
-SIGNALS = ("SIGINT", "SIGTERM")
+SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK")
+
+#: ``SIGBREAK`` is Windows' ``CTRL_BREAK_EVENT``: the only console signal a
+#: parent can deliver to a child it did **not** share a console with
+#: (``CREATE_NEW_PROCESS_GROUP`` + ``GenerateConsoleCtrlEvent``). Without it the
+#: only way to stop such a child is ``TerminateProcess``, which skips every
+#: ``finally`` - so the graceful path a host needs on Windows is this signal.
+#: It is absent on POSIX, where ``getattr`` below simply skips it.
 
 
 def now() -> str:
@@ -113,8 +120,9 @@ def flush_state(store) -> None:
         print(f"warning: could not persist state on exit: {exc}", file=sys.stderr)
 
 
-def mark_clean_stop(store, engine, *, reason: str, stalled: list | None = None) -> None:
-    """Record a deliberate stop so it does not read as a crash.
+def mark_clean_stop(store, engine, *, reason: str, stalled: list | None = None,
+                    error: str = "", degraded: bool = False) -> None:
+    """Record a deliberate stop and preserve any failure that caused it.
 
     Two writes, both of which the launcher used to skip (QA P1-1):
 
@@ -134,8 +142,11 @@ def mark_clean_stop(store, engine, *, reason: str, stalled: list | None = None) 
                      "entry": "launcher"})
     write_health = getattr(engine, "write_health", None)
     if callable(write_health):
+        fields = {"running": False}
+        if error or degraded:
+            fields.update(error=error, degraded=degraded or bool(error))
         try:
-            write_health(running=False)
+            write_health(**fields)
         except (OSError, AttributeError) as exc:
             # An engine double without a store is a test shape, not a runtime
             # one; the flag still has to go down.

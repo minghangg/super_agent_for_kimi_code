@@ -16,16 +16,52 @@ dependencies = [
   "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
-[tool.setuptools]
-# `packages` is a literal list, not `find:`, so every subpackage has to be named.
-# #211 added the two platform trees: without them the wheel would ship a
-# `platform_parts/__init__.py` that imports a directory which is not there.
-packages = [
-  "super_agent",
-  "super_agent.platform_parts",
-  "super_agent.platform_parts.linux",
-  "super_agent.platform_parts.windows",
+[tool.setuptools.packages.find]
+# Automatic discovery replaces the hand-written list: that list named four
+# packages, so the wheel shipped `super_agent/engine_parts/__init__.py` while
+# `engine.py` imported a directory that was not in the archive -- and `github`,
+# `launcher_parts`, `decide_watch_parts`, `wss_bus_parts`, `datasources` and
+# `runtimes` were missing the same way. Adding names one by one leaves the next
+# subpackage to the same accident, so the source tree is the list.
+#
+# `namespaces = true` is how `rules/` and `scripts/` reach the wheel. They hold
+# no `__init__.py` (they are a rule tree and a shell tree, not importable code),
+# and setuptools has no way to ship a top-level directory of data files into
+# site-packages. Declaring them as namespace packages puts them at
+# `<site-packages>/rules` and `<site-packages>/scripts` -- exactly where
+# `package_resources.installed_root()` looks, one level beside
+# `super_agent/` -- from the same single source in git. The cost is that
+# `import rules` resolves; nothing imports them, and the alternative (a second
+# copy in the repo, or a build hook that rewrites the archive) is worse.
+#
+# `super_agent/scripts` is excluded: it is two shell helpers inside the package
+# directory, and namespace discovery would ship it as `super_agent.scripts`.
+where = ["."]
+include = ["super_agent*", "rules*", "scripts*"]
+namespaces = true
+# Excluded explicitly, not merely unreachable through `include`: runtime roots,
+# dated snapshots and the private workbench are not distribution content, and a
+# future top-level package must not be able to pull one of them in.
+exclude = [
+  "tests*",
+  "backup*",
+  "data*",
+  "state*",
+  "auth*",
+  "new_workbench*",
+  "super_agent.scripts*",
 ]
+
+[tool.setuptools.package-data]
+# The files inside the two data trees. Without this, namespace discovery ships
+# the directory structure and no content: `rules/charters/worker.md` is data,
+# not a module, and a wheel that carries only the empty directories is the
+# "install damaged" case this batch exists to make visible.
+#
+# `.gitkeep` is listed because `rules/active/` is the effective slot
+# `rules_init` writes into, and git only tracks it by that placeholder. A wheel
+# without it is a tree whose shape differs from the checkout's.
+"*" = ["*.md", "*.sh", "*.ps1", ".gitkeep"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

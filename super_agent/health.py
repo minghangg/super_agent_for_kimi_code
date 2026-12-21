@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from .store import atomic_write_text
@@ -108,3 +109,58 @@ def enforce_invariant(out: dict, *, where: str = "health") -> dict:
 
 def _warn(message: str) -> None:
     sys.stderr.write(message + "\n")
+
+
+@dataclass(frozen=True)
+class HealthInput:
+    """The engine-owned values from which one health snapshot is projected."""
+
+    pid: int
+    mode: str
+    last_loop_at: object
+    last_successful_action_at: object
+    started_at: object
+    code_commit: object
+    worktree_dirty: object
+    active_assignments: int
+    index_error: str = ""
+    stream_error: str = ""
+    bus_last_error: str = ""
+
+
+def project(values: HealthInput, *, error: str = "", degraded: bool = False,
+            running: bool = True, phase: str = "") -> dict:
+    """Build one snapshot, deduplicating all current fault reasons."""
+    reasons: list[str] = []
+    for reason in (error, values.index_error, values.stream_error,
+                   values.bus_last_error):
+        if reason and reason not in reasons:
+            reasons.append(reason)
+    record = {"pid": values.pid, "mode": values.mode,
+              "last_loop_at": values.last_loop_at,
+              "last_successful_action_at": values.last_successful_action_at,
+              "active_assignments": values.active_assignments,
+              "degraded": bool(degraded or error or values.index_error
+                               or values.stream_error or values.bus_last_error),
+              "last_error": "; ".join(reasons), "running": bool(running),
+              "started_at": values.started_at, "code_commit": values.code_commit,
+              "worktree_dirty": values.worktree_dirty,
+              "bus_last_error": values.bus_last_error}
+    if phase:
+        record["phase"] = phase
+    return record
+
+
+def bus_error(bus) -> str:
+    """Return the current bus health fault without hiding a probe exception."""
+    probe = getattr(bus, "healthz", None)
+    if not callable(probe):
+        return ""
+    try:
+        snap = probe()
+    except Exception as exc:  # noqa: BLE001  health must retain the fault
+        return f"bus: {type(exc).__name__}: {exc}"
+    error = str((snap or {}).get("error") or "")
+    if error or (snap and not snap.get("ok")):
+        return error or "bus: not ok"
+    return ""

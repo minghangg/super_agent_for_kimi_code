@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import health, issuekey, needs, session_events, sessionkeys, timefmt
+from . import charters, health, issuekey, needs, session_events, sessionkeys, timefmt
 from .brief_contract import (
     PRIORITY_NORMAL,
     PRIORITY_SKELETON,
@@ -44,23 +44,28 @@ def _role_items(root: Path | None, role: str) -> list[Item]:
     if root is None:
         return [Item("role", PRIORITY_SKELETON,
                      "未找到工作台根目录（设 --lwa 或 $SAFKC_WORKBENCH）")]
-    wanted = [
-        f"assistants/{role}.md",
-        "playbooks/workflow_12steps.md",
-        "playbooks/closeout_checklist.md",
-        "playbooks/review_checklist.md",
-        "rules/charters/session_contract.md",
-    ]
     items = []
-    for rel in wanted:
+    # 章程不按工作台相对路径找：基线随包分发，工作台只放补充层，解析规则唯一在
+    # ``charters`` 里。按 ``rules/charters/…`` 猜路径是拆仓前的写法，工作台没有
+    # 这个目录时会把「章程已加载」报成「缺失」（#147 之后就错了，一直没人看见）。
+    try:
+        layers = charters.charter_layers(role)
+    except charters.CharterMissing as exc:
+        items.append(Item("role", PRIORITY_SKELETON,
+                          f"章程未解析（{exc}）⇒ 先修角色名或安装完整性"))
+        layers = []
+    for path in layers:
+        if path:
+            items.append(Item("role", PRIORITY_SKELETON, path))
+    for rel in ("playbooks/workflow_12steps.md",
+                "playbooks/closeout_checklist.md",
+                "playbooks/review_checklist.md"):
         path = root / rel
         if path.is_file():
             items.append(Item("role", PRIORITY_SKELETON, str(path)))
-            continue
-        fallback = ("AGENTS.md §1（身份与边界）"
-                    if rel.startswith("assistants/") else "该文件缺失，先报告")
-        items.append(Item("role", PRIORITY_SKELETON,
-                          f"{path}（未找到 ⇒ {fallback}）"))
+        else:
+            items.append(Item("role", PRIORITY_SKELETON,
+                              f"{path}（未找到 ⇒ 该文件缺失，先报告）"))
     return items
 
 

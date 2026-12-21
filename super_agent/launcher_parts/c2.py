@@ -41,6 +41,7 @@ import json
 import time
 from pathlib import Path
 
+from ..bus_client import PORT, BusError
 from .seams import config  # re-exported: the assembly is a host seam
 
 #: Default long-poll wait, matching ``decide_watch.main``'s ``--wait``.
@@ -139,11 +140,29 @@ class C2Leg:
                  dry: bool = False, wait: float | None = None,
                  supervisor: str | None = None,
                  decide_watch_config=None, wait_override: float | None = None,
-                 port_override: int | None = None) -> None:
+                 port_override: int | None = None,
+                 headless: bool = False, owner: str = "") -> None:
         self.cfg = cfg
         self.store = store
+        # S0: ``headless`` declares "this process is a client of the shared
+        # daemon, never its host" and is supplied by the headless assembly
+        # (S1). It is **not** inferred from the config: an unregistered key
+        # would look configured while nothing validated it. ``False`` (the
+        # default) keeps the legacy single-project meaning of ``bus=None``.
+        self.headless = bool(headless)
+        if bus is None and self.headless:
+            raise BusError(
+                "C2Leg: headless 模式必须注入共享 bus，拒绝回落本地 wss_bus")
         self.bus = bus
         self.port = int(port)
+        #: Which project this leg serves. The heartbeat binding refuses a
+        #: second, different owner inside one process (S0); claimed here so a
+        #: fleet mistake surfaces at construction, not in a swallowed beat.
+        self.owner = str(owner or "")
+        if self.owner:
+            from .. import wss_heartbeat
+
+            wss_heartbeat.claim(self.owner)
         self.dry = bool(dry)
         self.wait_override = wait
         # A caller that already assembled the boundary (a test rig, or a host
@@ -202,12 +221,15 @@ class C2Leg:
         if self._config is not None:
             config_obj = self._config
             waits = float(self._waits if self._waits is not None else DEFAULT_WAIT_S)
+            # 0 is not a port: fall back to the documented default exactly like
+            # ``seams.config`` does, so the two paths cannot disagree.
             resolved_port = int(self._resolved_port or self.port
-                                or getattr(self.bus, "PORT", 58800))
+                                or getattr(self.bus, "PORT", 0) or PORT)
         else:
             config_obj, waits, resolved_port = config(
                 self.cfg, self.store, bus=self.bus, port=self.port,
-                wait=self.wait_override)
+                wait=self.wait_override, headless=self.headless,
+                owner=self.owner)
             self._resolved_port = resolved_port
         dw.configure(config_obj)
         self._refuse_when_lock_held(dw)
@@ -241,7 +263,7 @@ class C2Leg:
         """The module whose registry the patrol reads: the injected bus, or ``wss_bus``."""
         from . import seams
 
-        return seams.patrol_module(self.bus, dw=dw)
+        return seams.patrol_module(self.bus, dw=dw, headless=self.headless)
 
     def _clear_heartbeat_problem(self) -> None:
         """Drop the reason once the name **is** registered (#138 P2-2).

@@ -31,7 +31,8 @@ from . import agent_config, workbench_root, workbench_trash
 #: (``paths.trash_root``, :mod:`super_agent.workbench_trash`), so its name is no
 #: longer a layout fact. ``init`` still creates the default one — see
 #: :func:`trash_dir` — because a fresh deployment configures nothing.
-DIRS = ("config", "data", "state", "handoff", "archive/issues", "backups", "auth")
+DIRS = ("config", "data", "state", "handoff", "archive/issues", "backups", "auth",
+        "sessions")
 
 #: Required by ``inspect``/``validate`` as "installed", not merely present:
 #: a workbench without these was never finished, and every path below it would
@@ -63,6 +64,10 @@ ALLOWLIST_FLOOR = {
 AGENT_FLOOR = {
     "schema_version": agent_config.SCHEMA_VERSION,
     "paths": {"state_dir": "data"},
+    # #P1-1: a relative value, anchored at the workbench root by
+    # ``session_root.session_root`` -- so a dispatcher started from any cwd
+    # creates sessions in ``<root>/sessions``, never in its own directory.
+    "agent": {"session_root": "sessions"},
 }
 
 #: ``relative path -> floor document``. One table, so a reviewer sees every file

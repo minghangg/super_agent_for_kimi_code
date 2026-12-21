@@ -49,7 +49,7 @@ from . import sessionkeys
 # **excluded** because they already own first-line prefixes of their own
 # (``[PM:TASK]`` dispatch, ``[PM]`` verdict, ``[QA]`` review) and the delivery
 # test runs before all of them - admitting ``PM`` would read every task book as
-# a delivery named ``TASK`` (#ISS-91, ``engine._triage``).
+# a delivery named ``TASK`` (#ISS-91, ``triage.engine_triage``).
 DELIVERY_PREFIXES = ("WK", "SC", "ST", "AU", "RV", "AT", "PL")
 DELIVERY_RE = re.compile(
     r"^\s*\[(" + "|".join(DELIVERY_PREFIXES) + r"):([^\]\n]{1,64})\]", re.I)

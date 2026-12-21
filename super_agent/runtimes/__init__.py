@@ -33,15 +33,18 @@ backend will never have it" (a contract answer the caller may route around) from
 ``NotImplementedError`` ("a bug in progress"). New runtimes reuse that class
 rather than inventing a second spelling.
 
-No implementation is registered
--------------------------------
-:data:`RUNTIME_NAMES` is an **empty dict** on purpose. There is no single object
-today that implements :class:`Runtime`: creating a session means
-``dispatch_cli``, sending means ``dispatch_cli``, controlling means ``console``.
-Registering a thin adapter here would produce a second entry point that nothing
-calls — the shape ``session_contract`` §3.2 calls "a capability that was never
-wired to a production path". The empty dict is the honest answer; it becomes
-non-empty when the migration in ``docs/architecture/runtimes.md`` reaches step 3.
+The production runtime is registered (P6-3)
+-------------------------------------------
+:data:`RUNTIME_NAMES` starts with the real implementation,
+``runtimes.kimi_code.KimiCodeRuntime``. It wraps ``dispatch_cli``/``direct``;
+nothing is re-implemented (the mapping table is in
+``docs/architecture/runtimes.md``). An empty registry used to stand for
+"extensibility" - a capability that was never wired - and this replaces it with
+the only honest proof: a registered object that ``check_runtime`` inspects.
+
+A future runtime registers one entry here and implements the same eight verbs.
+It does **not** need a branch in any caller: callers ask
+:func:`build_runtime` by name.
 """
 from __future__ import annotations
 
@@ -49,11 +52,14 @@ from typing import Protocol, runtime_checkable
 
 #: Operations a runtime must answer. Order matches :class:`Runtime`.
 RUNTIME_METHODS = ("start_session", "send", "wait", "steer", "abort", "archive",
-                   "status")
+                   "status", "profile")
 
-#: Registered runtime names → implementations. Empty until the write side is
-#: pulled behind one object; see the module docstring.
+#: Registered runtime names → implementations. ``kimi_code`` is first: it is the
+#: one production runtime, not a placeholder.
 RUNTIME_NAMES: dict[str, type] = {}
+
+#: The default a project runs when its spec names none.
+DEFAULT_RUNTIME = "kimi_code"
 
 
 class Runtime(Protocol):
@@ -118,6 +124,43 @@ class Runtime(Protocol):
         cannot tell must say so, not answer with an empty dict.
         """
 
+    def profile(self, sid: str, *, model: str = "", effort: str = "",
+                permission: str = "") -> dict:
+        """Change the session's model / effort / permission; return the result.
+
+        ``console.py`` already exposes this as a control-plane command, so a
+        runtime that claims completeness must answer it too. An empty argument
+        means "leave that axis unchanged". A runtime that cannot change
+        profiles raises ``UnsupportedCapability`` — it must not silently keep
+        the old profile and report success.
+        """
+
+
+def register(name: str, implementation: type) -> None:
+    """Add one runtime. Re-registering replaces it, so a test can stand in."""
+    key = str(name).strip().lower()
+    if not key:
+        raise ValueError("runtime 名不能为空")
+    if not implementation:
+        raise TypeError("runtime 实现不能为空")
+    RUNTIME_NAMES[key] = implementation
+
+
+def build_runtime(name: str = "", **options):
+    """The runtime named by ``name`` (default :data:`DEFAULT_RUNTIME`).
+
+    An unknown name raises ``UnsupportedCapability`` - a missing runtime must
+    never fall back to Kimi, because that would run a project's work on somebody
+    else's runtime.
+    """
+    from ..launcher_parts.backends import UnsupportedCapability
+
+    key = str(name or DEFAULT_RUNTIME).strip().lower()
+    implementation = RUNTIME_NAMES.get(key)
+    if implementation is None:
+        raise UnsupportedCapability(f"runtime:{key}", "agent_runtime")
+    return implementation(**options)
+
 
 @runtime_checkable
 class SessionRef(Protocol):
@@ -148,10 +191,23 @@ def check_runtime(runtime) -> list[str]:
     return [f"{label} 不是完整的 Runtime：缺可调用方法 {', '.join(missing)}"]
 
 
+#: Registered **last**: the runtime modules import this module's ``Runtime`` for
+#: their own docstring/type reference, so importing them at the top is a cycle.
+from .claude_code import ClaudeCodeRuntime
+from .kimi_code import KimiCodeRuntime
+
+register(DEFAULT_RUNTIME, KimiCodeRuntime)
+register("claude_code", ClaudeCodeRuntime)
+
 __all__ = [
+    "DEFAULT_RUNTIME",
     "RUNTIME_METHODS",
     "RUNTIME_NAMES",
+    "ClaudeCodeRuntime",
+    "KimiCodeRuntime",
     "Runtime",
     "SessionRef",
+    "build_runtime",
     "check_runtime",
+    "register",
 ]

@@ -41,7 +41,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import agent_config as agentcfg
-from . import charters, dispatch_catalog, dispatch_profile, session_root, warmup_text
+from . import (
+    charters,
+    dispatch_catalog,
+    dispatch_cli_parser,
+    dispatch_profile,
+    session_root,
+    warmup_text,
+)
 
 DEFAULT_PORTS = (58627, 58628)
 TOKEN_ENV = "KIMI_CODE_SERVER_TOKEN"
@@ -570,7 +577,7 @@ def _sess_verdict(st: int, payload: dict) -> tuple[bool, str]:
     return _request_verdict(st, payload)
 
 
-def reuse_session(base: str, token: str, sid: str) -> str:
+def reuse_session(base: str, token: str, sid: str, *, with_cwd: bool = False):
     """Point the dispatch at an existing session and return its title.
 
     An archived session is restored first: the prompts endpoint rejects a turn on
@@ -583,6 +590,7 @@ def reuse_session(base: str, token: str, sid: str) -> str:
     refuses a session that is actually in use. A rejected restore writes nothing.
     """
     info = unwrap(http_get(f"{base}/api/v1/sessions/{sid}", token), "get session")
+    session_cwd = str(info.get("cwd") or info.get("workdir") or "")
     if info.get("archived"):
         payload = http_post(f"{base}/api/v1/sessions:restore", token, {"ids": [sid]})
         ok, why = _sess_verdict(200, payload)
@@ -603,7 +611,8 @@ def reuse_session(base: str, token: str, sid: str) -> str:
     elif act == "background":
         print(f"[dispatch] WARNING: session {sid} 有后台任务在跑（activity=background）；"
               f"主轮空闲，本单可直接开始")
-    return str(info.get("title") or sid)
+    title = str(info.get("title") or sid)
+    return (title, session_cwd) if with_cwd else title
 
 
 # --- config catalog: read $KIMI_CODE_HOME/config.toml (never the live server) ----
@@ -652,6 +661,60 @@ def resolve_choice(args, parser, catalog: Catalog) -> tuple[str, str, str]:
         return dispatch_catalog.resolve(args.provider, args.model, args.effort, catalog)
     except dispatch_catalog.CatalogError as exc:
         raise DispatchError(str(exc)) from None
+
+
+def _spec_from_args(args):
+    """The :class:`~super_agent.project_spec.ProjectSpec` the new session serves.
+
+    Built from ``--project`` and ``--rules-root`` -- the two facts a caller can
+    state -- and ``None`` when neither is given, which is the pre-P3-2 path:
+    ``charter_layers`` then derives the project layer from ``cwd`` and this
+    function prints the compatibility note, because a QA created in the session
+    root gets no project layer that way.
+
+    A spec is a description, not a validation gate: a project key alone answers
+    the identity question even when the rules directory is not declared, and the
+    layer then comes back empty -- which is the fact the caller needs to see.
+    """
+    key = str(getattr(args, "project", "") or "").strip()
+    rules = str(getattr(args, "rules_root", "") or "").strip()
+    if not key and not rules:
+        role = str(getattr(args, "name", "") or "")
+        if role and charters._bound_role(role) in charters.PROJECT_BOUND:
+            print("[dispatch] ⚠ 未传项目 Spec：项目层按 --cwd 推导（P3-2 兼容路径）。"
+                  "QA/AT/PM 在 session root 创建时应传 --project 与 --rules-root，"
+                  "否则读不到目标项目的规则", file=sys.stderr)
+        return None
+    from super_agent.project_spec import ProjectSpec
+    return ProjectSpec(key=key, repo="", cwd=Path(rules) if rules else Path(),
+                       rules_root=Path(rules) if rules else None,
+                       credential_ref=str(getattr(args, "credential_ref", "") or ""))
+
+
+def _credential_for(args) -> tuple[str, str]:
+    """``(value, source)`` for this session's GitHub work; ``("", "")`` if none.
+
+    The project comes from ``--project`` -- declared, never inferred -- and the
+    resolution itself is :func:`super_agent.github.credential.resolve`, which
+    already refuses to answer with another account when a project's own file
+    exists but cannot be read (#182 QA P0-2). This function adds no second rule:
+    it only decides *which* project to ask about, and that is ``""`` when the
+    caller declared none, so a deployment with no project credentials keeps its
+    current behaviour.
+
+    The value is never printed or logged. ``source`` is a path or ``"env"``.
+    """
+    project = str(getattr(args, "project", "") or "").strip()
+    if getattr(args, "project_derived", False):
+        # A derived key is a directory name; asking the credential store about
+        # it would answer for a project that does not exist, or worse, for one
+        # that shares that name. Undeclared means "the global token".
+        project = ""
+    try:
+        from super_agent.github import credential
+        return credential.resolve_or_empty(project or None)
+    except Exception:            # noqa: BLE001  absent credentials are not this step's fault
+        return "", ""
 
 
 def _ctx_gate(sid: str, *, force: bool = False, operator: str = "") -> int:
@@ -998,141 +1061,13 @@ def guard_token(token: str, text: str) -> None:
         raise DispatchError("refusing to emit output: the bearer token value appeared in it")
 
 
+def build_parser() -> argparse.ArgumentParser:
+    """The one argument table; it lives in :mod:`super_agent.dispatch_cli_parser`."""
+    return dispatch_cli_parser.build_parser()
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Dispatch a task to a local kimi-code session and print its answer. "
-            "Defaults to provider `codebuddy` with model `cb-deepseek-v4.1-flash` at "
-            "that model's default_effort; override any of the three on the command line. "
-            "The resolved choice is always printed."
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(
-            "Examples:\n"
-            "  python dispatch.py --task \"1+1=?\"            # house default: codebuddy + cb-deepseek-v4.1-flash\n"
-            "  python dispatch.py --task \"1+1=?\" --provider DeepSeek-new \\\n"
-            "      --model DeepSeek-new/deepseek-flash --effort high        # explicit override\n"
-            "  python dispatch.py --task \"rebuild it\" --session session_15707049-…   # resume a session\n"
-        ),
-    )
-    parser.add_argument("--task", required=False, default="", help="the task text to send")
-    parser.add_argument(
-        "--cwd", default="",
-        help=("workspace dir for the session. ``session`` 取配置项 "
-              "``agent.session_root``（长命会话创建目录，与工作台根不是一回事）；"
-              "不给则用当前目录"))
-    parser.add_argument(
-        "--state-dir", default=agentcfg.state_dir(),
-        help=("运行态根目录（事件流/台账）。缺省取 paths.state_dir（agent.json），"
-              "再缺省看 SESS_EVENTS_STATE_DIR。自测必须给临时目录，否则写穿生产事件流"),
-    )
-    parser.add_argument(
-        "--stop-marker", default="",
-        help="absolute path of the cooperative STOP marker (default: <cwd>/.kimi/tools/STOP)",
-    )
-    parser.add_argument(
-        "--no-stop-guard", action="store_true",
-        help="do not append the cooperative STOP-marker guard to the task text",
-    )
-    parser.add_argument(
-        "--session", default="",
-        help=(
-            "resume an existing session id instead of creating one; an archived "
-            "session is restored first and the warm-up turn is skipped"
-        ),
-    )
-    parser.add_argument("--persona", default="", help="system_prompt (persona) for the session")
-    parser.add_argument("--name", default="", help="session name; omit to let a model name it")
-    parser.add_argument(
-        "--permission-mode", default="auto", choices=["manual", "yolo", "auto"],
-        help=("permission mode (default: auto = Never Ask). 注意语义：yolo 是 Ask When Needed"
-              "（风险动作仍会问），auto 才是完全自动"),
-    )
-    parser.add_argument(
-        "--provider", default="",
-        help=(
-            "provider name from the kimi-code config (house default for a NEW "
-            "session: codebuddy). e.g. codebuddy / DeepSeek-new / managed:kimi-code. "
-            "An unknown name prints the choices and exits. "
-            "With --session, omit it to keep the session's current provider."
-        ),
-    )
-    parser.add_argument(
-        "--model", default="",
-        help=(
-            "model alias from the kimi-code config (house default for a NEW "
-            "session: cb-deepseek-v4.1-flash). An unknown alias, or one belonging "
-            "to another provider, prints the choices and exits. "
-            "With --session, omit it to keep the session's current model "
-            "(user ruling 2026-10-31: dispatching must never overwrite the model "
-            "somebody picked by hand)."
-        ),
-    )
-    parser.add_argument(
-        "--effort", default="",
-        help=(
-            "thinking effort (default: the chosen model's declared default_effort). "
-            "Must be one of that model's support_efforts."
-        ),
-    )
-    parser.add_argument(
-        "--profile", default="",
-        help=(
-            "role whose model profile decides the model (qa / pm / steward / ...), "
-            "read from the model profile table (#162). Mutually exclusive with "
-            "--provider/--model/--effort: the model has exactly one source."
-        ),
-    )
-    parser.add_argument(
-        "--project", default="",
-        help=(
-            "project key whose model overrides apply (only with --profile). An "
-            "undeclared key is refused -- a typo must not run on the global model."
-        ),
-    )
-    parser.add_argument("--port", type=int, default=None, help="server port (default: auto-discover)")
-    parser.add_argument("--timeout", type=float, default=600, help="seconds to wait (default 600)")
-    parser.add_argument(
-        "--no-activate", action="store_true",
-        help="skip the warm-up turn that activates a fresh session",
-    )
-    parser.add_argument(
-        "--create-session", "--activate-only",
-        dest="activate_only", action="store_true",
-        help="只建会话并跑 warm-up，不发任务（= 旧名 --activate-only；"
-             "建完用 --session <id> 发第二条命令）",
-    )
-    parser.add_argument("--json", action="store_true", help="also print a JSON result block")
-    parser.add_argument(
-        "--ctx-force", action="store_true",
-        help="越过 ctx 门禁（≥90%% 仍拒；issue #12 救场用，会在 ledger 留 forced=true）",
-    )
-    parser.add_argument(
-        "--allow-retired", action="store_true",
-        help="越过退役 sid 清单（ISS-29；默认拒绝给已退役 sid 派单）",
-    )
-    parser.add_argument("--role", default=os.environ.get("AGENT_ROLE", "pm"),
-                        help="记录 ctx-gate 用的角色（默认取 AGENT_ROLE/pm）")
-    parser.add_argument(
-        "--detach", action="store_true",
-        help="submit the prompt and return the session id immediately (do not wait for the answer)",
-    )
-    parser.add_argument(
-        "--fetch", action="store_true",
-        help="only print the session's latest assistant message (no new prompt)",
-    )
-    parser.add_argument(
-        "--round-no", type=int, default=1,
-        help="本单第几轮派单（幂等键 prompt_id 的一段，默认 1）",
-    )
-    parser.add_argument(
-        "--issue", default="",
-        help="单号，仅用于拼幂等键 prompt_id（默认 adhoc）",
-    )
-    parser.add_argument(
-        "--skip-quota-gate", action="store_true",
-        help="ISS-40 诊断用：跳过派单前算力配额闸（正常派单不用）",
-    )
+    parser = build_parser()
     args = parser.parse_args(argv)
     hits = lint_task_text(getattr(args, "task", "") or "")
     if hits:
@@ -1185,20 +1120,25 @@ def main(argv: list[str] | None = None) -> int:
     # #162 QA cid 7328983185 P0: the guard runs in ``main``'s argument face (the
     # same call site as the checks above). It is deliberately not repeated here:
     # two call sites would let one of them drift back to being unreachable.
-    # #162: ``--project`` defaults to the project key the session directory
-    # already names -- the same basename rule the project-environment pointer
-    # uses, so a PM that passes only ``--profile qa`` still gets that project's
-    # override instead of silently running on the global model. An *inferred*
-    # key that the table does not declare is not a typo, so it degrades to the
-    # global profile; only an explicit ``--project`` is allowed to fail.
+    # P3-3: the project key is **declared**, never inferred from the session
+    # directory. The basename rule below is kept for the old CLI shape (a caller
+    # that still passes only ``--profile``), but it is marked ``derived`` and a
+    # derived key never names a model or a credential: ``resolve`` drops an
+    # undeclared inferred key to the global profile, and the PM path passes
+    # ``--project`` from the ProjectSpec instead of relying on this.
+    #
+    # Why the inference was wrong: ``--cwd session`` resolves to the declared
+    # session root, whose basename names a directory policy, not a project, so a
+    # QA created there filed itself under a project that does not exist and then
+    # ran on the global model with no word said.
     if not str(getattr(args, "project", "") or "").strip() and args.profile:
         key = os.path.basename(cwd).strip().lower()
-        # ``--cwd session`` resolves to the declared session root, whose basename
-        # names a directory policy, not a project. Inferring from it would file
-        # every long-lived role under a project that does not exist.
         if key and key != "session":
             args.project = key
             args.project_derived = True
+            print(f"[dispatch] ⚠ 项目 key `{key}` 由 --cwd 目录名推导（derived）："
+                  f"只用于旧 CLI 兼容，不能作为 ProjectSpec 身份。"
+                  f"新派单请传 --project 与 --rules-root", file=sys.stderr)
     keep_session_model = bool(args.session) and not (
         args.provider or args.model or args.effort or args.profile)
     if keep_session_model:
@@ -1230,7 +1170,12 @@ def main(argv: list[str] | None = None) -> int:
         if gate_rc != 0:
             raise DispatchError(
                 f"ctx 门禁拒绝派单（rc={gate_rc}）；确认要救场请加 --ctx-force")
-        name = reuse_session(base, token, sid)
+        name, session_cwd = reuse_session(base, token, sid, with_cwd=True)
+        if session_cwd:
+            # Report the directory the session actually runs in, not the one the
+            # caller happens to be standing in: `--session` never creates, so
+            # ``os.getcwd()`` above describes this process, not the session.
+            cwd = session_cwd
     else:
         if not os.path.isdir(cwd):
             raise DispatchError(f"--cwd is not a directory: {cwd}")
@@ -1243,8 +1188,21 @@ def main(argv: list[str] | None = None) -> int:
         # 这一步刻意放在 create_session 之前：先失败，不留孤儿会话。
         # #191：按角色列层（项目层只给 worker/qa/at/pm），cwd 是项目仓目录，
         # 正是推导 charter.project_root 所需的那个。
+        _spec = _spec_from_args(args)
+        # P3-3: the credential is resolved **before** the session exists, from
+        # the declared project, and the same answer is used for the warm-up and
+        # for the task that follows. Resolving it twice is how a warm-up runs on
+        # A's account and the real task on B's.
+        cred_value, cred_source = _credential_for(args)
+        if _spec is not None and _spec.credential_ref and not cred_value:
+            raise DispatchError(
+                f"项目 {_spec.key!r} 声明了凭据 {_spec.credential_ref!r}，但解析不到它的值："
+                f"不建会话，也不回退全局凭据（会把别的项目的账号用在这个项目上）")
+        if cred_source:
+            print(f"[dispatch] 凭据来源：{cred_source}", file=sys.stderr)
         try:
-            _layers = charters.charter_layers(name, cwd)
+            _layers = (charters.charter_layers(name, cwd, spec=_spec)
+                       if _spec is not None else charters.charter_layers(name, cwd))
         except charters.CharterMissing as exc:
             print(f"[dispatch] 拒绝建会话：{exc}", file=sys.stderr)
             print(f"[dispatch] 章程目录：{charters.baseline_root()}", file=sys.stderr)

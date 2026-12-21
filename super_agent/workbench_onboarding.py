@@ -22,6 +22,7 @@ describes is worse than the fault.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from . import agent_config, agent_config_keys, workbench_root
@@ -86,23 +87,17 @@ def _declares_allowlist(doc: dict) -> bool:
 def missing(root, doc: dict | None = None, environ: dict | None = None) -> list[str]:
     """Variables this shell must still export for ``root`` to be the one used.
 
-    ``SAFKC_ALLOWLIST`` is only owed when the root's own ``agent.json`` does not
-    declare ``github.allowlist_file``: a deployment that named the file has
-    answered the question, and nagging it would teach the reader to ignore the
-    line. Everything else is unconditional -- an unset private file silently
-    makes ``doctor`` describe this checkout instead.
+    Since #P1-1 only the **root** is required: the private file and the
+    allowlist now default to ``<root>/config/agent.json`` and
+    ``<root>/allowlist.json`` in the loader itself, so exporting them is an
+    advanced override, not a step. A deployment that already exports one keeps
+    working -- this function only stops nagging about a value that is derived.
     """
     env = os.environ if environ is None else environ
-    owed: list[str] = []
     base = Path(str(root))
-    if not _same(env.get(ROOT_ENV, ""), base):
-        owed.append(ROOT_ENV)
-    if not _same(env.get(CONFIG_ENV, ""), base / RELATIVE[CONFIG_ENV]):
-        owed.append(CONFIG_ENV)
-    if not _declares_allowlist(doc or {}) and not _same(
-            env.get(ALLOWLIST_ENV, ""), base / RELATIVE[ALLOWLIST_ENV]):
-        owed.append(ALLOWLIST_ENV)
-    return owed
+    if _same(env.get(ROOT_ENV, ""), base):
+        return []
+    return [ROOT_ENV]
 
 
 def next_step(root, doc: dict | None = None) -> str:
@@ -115,3 +110,50 @@ def next_step(root, doc: dict | None = None) -> str:
     if not owed:
         return "doctor"
     return " ".join(owed)
+
+
+def resolved_paths(root, *, environ: dict | None = None) -> list[tuple[str, str]]:
+    """``[(variable, actual value)]`` for one root, honouring explicit overrides.
+
+    This is what the two start templates consume (#P1-1 requirement 4): they no
+    longer spell ``<root>/config/agent.json`` a second time, so the shell cannot
+    disagree with the loader about which file is used. An explicit variable is
+    kept as given; only an unset one falls back to the value under ``root``.
+    """
+    env = os.environ if environ is None else environ
+    out: list[tuple[str, str]] = []
+    for name, fallback in exports(root):
+        given = str(env.get(name) or "").strip()
+        out.append((name, given or fallback))
+    return out
+
+
+def _main(argv: list[str]) -> int:
+    """``python -m super_agent.workbench_onboarding --exports <root>``.
+
+    One line per variable, ``NAME=value``, in the order ``exports`` defines.
+    The shell templates ``eval`` these (bash) or assign them (PowerShell), so a
+    single public function answers "which file does this root use".
+    """
+    args = list(argv)
+    if not args or args[0] not in ("--exports", "--shell"):
+        print("usage: python -m super_agent.workbench_onboarding "
+              "--exports <root> | --shell <root>", file=sys.stderr)
+        return 2
+    mode, rest = args[0], args[1:]
+    if not rest:
+        print("missing <root>", file=sys.stderr)
+        return 2
+    root = rest[0]
+    table = resolved_paths(root)
+    if mode == "--exports":
+        for name, value in table:
+            print(f"{name}={value}")
+        return 0
+    for line in shell_lines(root):
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv[1:]))

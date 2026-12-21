@@ -67,8 +67,18 @@ def user_unit_dir() -> Path:
     return Path.home() / ".config" / "systemd" / "user"
 
 
-def unit_path(spec: Spec) -> Path:
-    return user_unit_dir() / autostart_unit.unit_name(spec.name)
+def unit_path(spec: Spec, unit_dir=None) -> Path:
+    """``<unit_dir>/<name>.service``. The directory is injectable (P5 leak fix).
+
+    ``unit_dir`` defaults to :func:`user_unit_dir`; a caller that injects it -
+    a test, or a fleet install that must land somewhere else - gets the same
+    directory for **read and write**. Before this parameter existed, the read
+    side honoured an injection and the write side resolved the real user
+    directory, so a test scanned a fake tree and wrote to the operator's own
+    login units (Linux validation host incident, 2026-12-09).
+    """
+    directory = Path(unit_dir) if unit_dir is not None else user_unit_dir()
+    return directory / autostart_unit.unit_name(spec.name)
 
 
 def _run(argv: list[str], timeout: float = _TIMEOUT_S) -> tuple[int, str, str]:
@@ -101,9 +111,10 @@ def is_active(name: str, systemctl=None) -> str:
     return word if rc == 0 else ""
 
 
-def verify(spec: Spec, exe: str, *, systemctl=None) -> list[str]:
+def verify(spec: Spec, exe: str, *, systemctl=None,
+           unit_dir=None) -> list[str]:
     """Every way the installed unit differs from ``spec``; empty means it matches."""
-    path = unit_path(spec)
+    path = unit_path(spec, unit_dir)
     if not path.is_file():
         return [f"unit 文件不存在：{path}"]
     try:
@@ -121,9 +132,14 @@ def verify(spec: Spec, exe: str, *, systemctl=None) -> list[str]:
 
 
 def install(spec: Spec, exe: str, *, dry_run: bool = False,
-            systemctl=_systemctl) -> int:
-    """Write the unit, ``enable --now`` it, then read everything back."""
-    path = unit_path(spec)
+            systemctl=_systemctl, unit_dir=None) -> int:
+    """Write the unit, ``enable --now`` it, then read everything back.
+
+    ``unit_dir`` and ``systemctl`` are both injectable and the **same** values
+    reach the write, the read-back and the systemctl calls: a caller that
+    overrides one but not the other is the defect this signature removes.
+    """
+    path = unit_path(spec, unit_dir)
     text = autostart_unit.render_unit(spec, exe)
     if dry_run:
         print("[autostart] backend=systemd（干跑，未落盘）")
@@ -160,7 +176,7 @@ def install(spec: Spec, exe: str, *, dry_run: bool = False,
               file=sys.stderr)
         return EXIT_INSTALL_FAILED
 
-    fails = verify(spec, exe, systemctl=systemctl)
+    fails = verify(spec, exe, systemctl=systemctl, unit_dir=unit_dir)
     if fails:
         print("[autostart] 写入后回读校验失败：", file=sys.stderr)
         for item in fails:
@@ -171,10 +187,11 @@ def install(spec: Spec, exe: str, *, dry_run: bool = False,
     return 0
 
 
-def uninstall(spec: Spec, *, dry_run: bool = False, systemctl=_systemctl) -> int:
+def uninstall(spec: Spec, *, dry_run: bool = False, systemctl=_systemctl,
+              unit_dir=None) -> int:
     """``disable --now``, remove the unit, then prove both are gone."""
     name = autostart_unit.unit_name(spec.name)
-    path = unit_path(spec)
+    path = unit_path(spec, unit_dir)
     if dry_run:
         print("[autostart] backend=systemd（干跑，不卸载）")
         print(f"  would run    : systemctl --user disable --now {name}")

@@ -2,9 +2,10 @@
 
 Why this module exists (§3.1.1 cleanup of #130): the loop is the one place a
 round decides what a comment *means* and who is told. It was a 90-line body
-inside ``Engine._read_and_consume``, where the routing branches (delivery,
+inside the per-issue read method, where the routing branches (delivery,
 review, PM verdict, AT verdict, needs-person) were harder to see than the read
-that produced the batch.
+that produced the batch. The read chain it sits in now lives in
+:mod:`engine_parts.issue_round`; this module stays the loop itself.
 
 The rules it keeps, all of which were fought for elsewhere:
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 from .. import markers
 from . import rotation_route, supervisor_signal
+from . import triage as triage_mod
 
 
 def now() -> str:
@@ -46,6 +48,10 @@ def triage_batch(host, index: dict, issue: int, key: str, rec: dict, fresh, *,
     if key and any(markers.parse_pm_verdict(str(c.get("body") or ""))
                    for c in fresh):
         host._pm_pending.add(key)
+    classify = getattr(host, "_triage", None) or (
+        lambda c: triage_mod.engine_triage(
+            c, role=host.role, markers=host.markers,
+            log_event=host.store.log_event, now=now))
     consumed = 0
     seen_this_round: set[int] = set()
     for comment in (fresh if accepted else []):
@@ -56,7 +62,8 @@ def triage_batch(host, index: dict, issue: int, key: str, rec: dict, fresh, *,
             continue
         seen_this_round.add(cid)
         consumed += 1
-        _triage_one(host, index, issue, key, rec, comment, cid, summary)
+        _triage_one(host, index, issue, key, rec, comment, cid, summary,
+                    classify)
     # The window closes here: past this point only the committed ledger speaks,
     # so the stall watchdog cannot be silenced by a batch that was already read
     # and answered.
@@ -65,9 +72,9 @@ def triage_batch(host, index: dict, issue: int, key: str, rec: dict, fresh, *,
 
 
 def _triage_one(host, index: dict, issue: int, key: str, rec: dict,
-                comment: dict, cid: int, summary: dict) -> None:
+                comment: dict, cid: int, summary: dict, classify) -> None:
     """Route one allow-listed comment by its marker."""
-    state, reason = host._triage(comment)
+    state, reason = classify(comment)
     delivery = markers.parse_delivery(str(comment.get("body") or ""))
     review = markers.parse_review(str(comment.get("body") or ""))
     pm_verdict = markers.parse_pm_verdict(str(comment.get("body") or ""))

@@ -428,28 +428,25 @@ waiting_person / waiting_release / blocked / completed
 
 `busy` describes a session, not a task. While a background task is still running, the Assignment remains `working`.
 
-## 9. Thin dispatch adapter
+## 9. Archiving has one path
 
-`dispatch_adapter.py` is the engine's only interface to the workbench tooling:
+> P6-4 deleted `dispatch_adapter.py`. The eight verbs it described (`resolve` / `create-worker` /
+> `create-qa` / `bind` / `send` / `fetch` / `archive` / `reconcile-close`) do not exist on
+> `dispatch_cli`; every call returned `unsupported_verb`, and nothing in production called it.
+
+One thing remains: **archive one session**.
 
 ```python
-choose_profile(assignment) -> Profile | Cooling
-prepare_assignment(input) -> Assignment
-create_worker(assignment) -> SessionRef       # requires pre-approval
-create_qa(assignment) -> SessionRef           # requires pre-approval
-bind_assignment(assignment) -> BindRef
-send(assignment, text_ref) -> ControlResult
-fetch(assignment) -> ReportRef
-archive(assignment, reason) -> ArchiveResult
-reconcile_close(thread) -> CloseStatus
-resolve_role_session(project, role) -> SessionRef
+engine_parts.archive.one(sid, session_api) -> (ok, error)   # direct / api only
 ```
 
-Requirements:
-
-- Reuse workbench Python functions where possible. Even a subprocess wrapper must return a structured dict or dataclass.
-- Never parse human-oriented CLI output with regular expressions.
-- Return `ok / code / session_id / prompt_id / source / error`.
+- `ok` means only that the backend said yes. **Whether the session is really archived is the
+  read-back's answer** (`close_reconcile.read_back`), because the read-back is the only answer
+  allowed to refuse a dispatch.
+- A failure does not raise; it returns `(False, error)` and the caller writes a `blocked` row with
+  the attempt counter — a state a person can retry.
+- A new runtime that wants to do the same thing replaces this one backend. There is no second
+  facade to learn.
 
 ## 10. outbox: no missed actions, no duplicate ones
 

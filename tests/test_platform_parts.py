@@ -336,6 +336,117 @@ class HostForwarders(unittest.TestCase):
             self.assertEqual(kwargs, {})
 
 
+class SignalPid(unittest.TestCase):
+    """``signal_pid(pid)`` on both trees: one signature, two channels.
+
+    Nothing here signals a real process. ``os.kill`` is patched on the tree under
+    test, so the assertions are about *which pid* and *which constant* the code
+    would deliver, and about what it answers when the delivery raises. A live
+    target would make the case about this machine, not about the code.
+    """
+
+    def test_both_trees_promise_the_same_signature(self):
+        import inspect
+
+        self.assertEqual(inspect.signature(windows.signal_pid),
+                         inspect.signature(linux.signal_pid))
+        self.assertEqual(list(inspect.signature(linux.signal_pid).parameters),
+                         ["pid"])
+
+    def test_posix_delivers_sigterm_to_the_pid_it_was_given(self):
+        import signal
+
+        with mock.patch.object(linux.subproc.os, "kill") as kill:
+            sent, why = linux.signal_pid(4321)
+        self.assertTrue(sent, why)
+        self.assertEqual(why, "SIGTERM")
+        kill.assert_called_once_with(4321, signal.SIGTERM)
+
+    def test_posix_reports_the_error_instead_of_raising(self):
+        with mock.patch.object(linux.subproc.os, "kill",
+                               side_effect=ProcessLookupError(3, "no such process")):
+            sent, why = linux.signal_pid(4321)
+        self.assertFalse(sent)
+        self.assertIn("ProcessLookupError", why)
+        self.assertIn("SIGTERM", why)
+
+    def test_posix_refuses_a_pid_that_is_not_a_number(self):
+        with mock.patch.object(linux.subproc.os, "kill") as kill:
+            sent, why = linux.signal_pid("not-a-pid")  # type: ignore[arg-type]
+        self.assertFalse(sent)
+        self.assertIn("ValueError", why)
+        kill.assert_not_called()
+
+    def test_windows_raises_ctrl_break_on_the_pid_not_a_hard_kill(self):
+        """The console event, on the pid's group; never ``SIGKILL``/``SIGTERM``.
+
+        The event constant is stubbed rather than read, so this case means the
+        same thing on a POSIX host (where ``signal`` has no ``CTRL_BREAK_EVENT``)
+        and no run skips: the assertion is "whatever the event is, that is what
+        was delivered", not "this Python is a particular version".
+        """
+        import signal
+
+        stub = mock.Mock(CTRL_BREAK_EVENT=99)
+        with mock.patch.object(windows.subproc, "signal", stub), \
+                mock.patch.object(windows.subproc, "subprocess",
+                                  mock.Mock(CREATE_NEW_PROCESS_GROUP=256)), \
+                mock.patch.object(windows.subproc.os, "kill") as kill:
+            sent, why = windows.signal_pid(4321)
+        self.assertTrue(sent, why)
+        self.assertEqual(why, "CTRL_BREAK_EVENT")
+        kill.assert_called_once_with(4321, 99)
+        delivered = kill.call_args.args[1]
+        self.assertNotIn(delivered, [getattr(signal, "SIGKILL", None),
+                                     getattr(signal, "SIGTERM", None)],
+                         "the Windows channel must not become a hard kill")
+
+    def test_windows_reports_the_error_instead_of_raising(self):
+        with mock.patch.object(windows.subproc, "signal",
+                               mock.Mock(CTRL_BREAK_EVENT=99)), \
+                mock.patch.object(windows.subproc, "subprocess",
+                                  mock.Mock(CREATE_NEW_PROCESS_GROUP=256)), \
+                mock.patch.object(windows.subproc.os, "kill",
+                                  side_effect=OSError(5, "access denied")):
+            sent, why = windows.signal_pid(4321)
+        self.assertFalse(sent)
+        self.assertIn("OSError", why)
+        self.assertIn("CTRL_BREAK_EVENT", why)
+
+    def test_windows_answers_unavailable_rather_than_falling_back(self):
+        """No constant means no channel: refuse, do not substitute a kill."""
+
+        class NoBreakEvent:
+            """A ``signal`` module without the console-event constant."""
+
+        with mock.patch.object(windows.subproc, "signal", new=NoBreakEvent()), \
+                mock.patch.object(windows.subproc.os, "kill") as kill:
+            sent, why = windows.signal_pid(4321)
+        self.assertFalse(sent)
+        self.assertIn("不可用", why)
+        kill.assert_not_called()
+
+    def test_graceful_signal_and_signal_pid_share_the_windows_channel(self):
+        """One channel, two entry points: the handle is only a pid carrier."""
+        with mock.patch.object(windows.subproc, "signal",
+                               mock.Mock(CTRL_BREAK_EVENT=99)), \
+                mock.patch.object(windows.subproc, "subprocess",
+                                  mock.Mock(CREATE_NEW_PROCESS_GROUP=256)), \
+                mock.patch.object(windows.subproc.os, "kill") as kill:
+            by_pid = windows.signal_pid(4321)
+            by_handle = windows.graceful_signal(mock.Mock(pid=4321))
+        self.assertEqual(by_pid, by_handle)
+        self.assertEqual(kill.call_count, 2)
+        self.assertEqual({call.args for call in kill.call_args_list},
+                         {(4321, kill.call_args.args[1])})
+    def test_posix_zombie_is_gone_not_alive(self):
+        stat = b"4321 (python) Z 1 1 1 0 -1 0"
+        with mock.patch.object(linux.procs.Path, "read_bytes", return_value=stat), \
+                mock.patch.object(linux.procs.os, "kill") as kill:
+            self.assertFalse(linux.procs.process_state(4321))
+        kill.assert_not_called()
+
+
 class Memory(unittest.TestCase):
     def test_total_ram_is_a_positive_number(self):
         from super_agent.platform_parts import memory

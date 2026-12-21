@@ -1,28 +1,32 @@
-"""Remind the supervisor once about a thread held too long.
+"""Remind the supervisor once about an Assignment held past its deadline.
 
-Extracted from ``engine.py`` (#169 QA P0-2): the engine had crossed the ceiling a
-prior ticket set on it (``tests/test_iss156_workbench_leg.py``), and the way to
-come back under is to move a responsibility out - not to delete logic until the
-number falls, which the same repository measures with a separate counter.
-
-What lives here: one scan, one notice per assignment, and the three refusals that
-decide whether the notice can be sent at all. What stays on the host: ``store``,
-``_dispatch``, ``_supervisor_sid``, the two "a person must read this" writers,
-and the configuration. Nothing is read from host state, so the loop is given the
-dependencies it uses.
-
-The scan covers **both** held states on purpose: an open Issue turns every
-``waiting_release`` into ``close_reconcile`` in the same round, so scanning only
-the former watches a set that is empty by design. A reminder never touches
-``status``, ``qa_verdict``, the ``close_reconcile`` record or the archive outbox:
-reconciliation and reminding stay independent.
+Input: :class:`ReminderContext`, an index and the configured timeout. Output:
+the number dispatched and the existing event/person rows. Failure: missing start,
+missing sid and refused dispatch stay distinct and visible. Both held states are
+scanned; status, verdict, close reconciliation and archive state are not changed.
+The engine owns identity and dispatch; this module owns the overdue scan.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from ..store import action_id
 from . import watchdog as watchdog_mod
+
+
+@dataclass(frozen=True)
+class ReminderContext:
+    """The call-time state, notice and dispatch seams used by one scan."""
+
+    store: object
+    issue_state: Callable[[object], str]
+    supervisor_sid: Callable[[dict], str]
+    note_skipped: Callable[..., None]
+    note_undeliverable: Callable[..., None]
+    dispatch: Callable[[dict], dict]
+    now: Callable[[], str]
 
 
 def now() -> str:
@@ -37,36 +41,53 @@ def timeout_s(engine_cfg: dict) -> float:
         return 1800.0
 
 
-def scan(host, index: dict, *, timeout: float, issue_state, supervisor_sid) -> int:
-    """Send one reminder per overdue assignment; returns how many landed.
+def host_context(host, now, issue_state) -> ReminderContext:
+    """The call-time notice and dispatch seams, bound per call.
 
-    ``issue_state`` and ``supervisor_sid`` are callables because both are
-    resolved fresh: a closed issue must stop the reminder, and a sid that was
-    missing last round may exist now. Everything else is read from ``index``.
+    ``now`` is the host's clock and is also the value the context carries:
+    the scan stamps a reminder with the same instant the module is given,
+    so a patched clock reaches both halves.
     """
+    return ReminderContext(
+        store=host.store, issue_state=issue_state,
+        supervisor_sid=host._supervisor_sid,
+        note_skipped=host._note_skipped,
+        note_undeliverable=host._note_undeliverable,
+        dispatch=host._dispatch, now=now)
+
+
+def host_scan(host, now, issue_state, index: dict) -> int:
+    """One reminder pass with this host's seams and its configured timeout."""
+    return scan(host_context(host, now, issue_state), index,
+                timeout=timeout_s(host.cfg.get("engine") or {}))
+
+
+def scan(ctx: ReminderContext, index: dict, *, timeout: float) -> int:
+    """Send one reminder per overdue assignment; returns how many landed."""
     sent = 0
-    for aid, rec in watchdog_mod.held_candidates(index, issue_state=issue_state):
+    for aid, rec in watchdog_mod.held_candidates(
+            index, issue_state=ctx.issue_state):
         thread = str(rec.get("thread") or "")
         issue = rec.get("issue")
         start = watchdog_mod.release_start(index, thread, rec)
         due, seconds, problem = watchdog_mod.overdue(start, timeout)
         if problem:
-            host._note_skipped(
+            ctx.note_skipped(
                 index, aid, thread, rec.get("delivery_comment_id"), problem)
             continue
         if not due:
             continue
         base = action_id(f"release_timeout:{aid}", "bus_inject", start)
-        if host.store.action_attempted(base) > 0:
+        if ctx.store.action_attempted(base) > 0:
             continue
-        sid = supervisor_sid(index)
+        sid = ctx.supervisor_sid(index)
         if not sid:
-            host._note_undeliverable(
+            ctx.note_undeliverable(
                 index, thread, rec.get("delivery_comment_id"),
                 "release timeout with no resolvable supervisor sid",
                 issue=issue, assignment=aid, once_key=f"nosid:{aid}:{start}")
             continue
-        result = host._dispatch({
+        result = ctx.dispatch({
             "kind": "bus_inject", "event": "event.agent.supervisor",
             "issue": issue, "thread": thread, "input_ref": start,
             "assignment_id": f"release_timeout:{aid}",
@@ -74,20 +95,19 @@ def scan(host, index: dict, *, timeout: float, issue_state, supervisor_sid) -> i
             "payload": {"thread": thread, "issue": issue,
                         "assignment": aid, "kind": "release_timeout",
                         "status": str(rec.get("status") or ""),
-                        "started_at": start, "sid": sid, "at": now(),
+                        "started_at": start, "sid": sid, "at": ctx.now(),
                         "text": f"【超时未关】#{issue} 已滞留 {int(seconds)}s"
-                                f"（起点 {start}）"},
-        })
+                                f"（起点 {start}）"}})
         if not result.get("dispatched"):
-            host._note_undeliverable(
+            ctx.note_undeliverable(
                 index, thread, rec.get("delivery_comment_id"),
                 f"release timeout dispatch refused: "
                 f"{result.get('reason') or 'unknown'}", issue=issue,
                 assignment=aid, once_key=f"timeout:{aid}:{start}")
             continue
         sent += 1
-        host.store.log_event({
-            "type": "release_timeout.reminded", "at": now(),
+        ctx.store.log_event({
+            "type": "release_timeout.reminded", "at": ctx.now(),
             "thread": thread, "assignment": aid,
             "status": str(rec.get("status") or ""), "started_at": start,
             "ok": bool(result.get("ok"))})

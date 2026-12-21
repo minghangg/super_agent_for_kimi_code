@@ -34,12 +34,22 @@ def kill_alive(pid: int) -> bool | None:
 
 
 def process_state(pid: int) -> bool | None:
-    """``True`` alive / ``False`` gone / ``None`` the probe could not tell."""
+    """``True`` alive / ``False`` gone or a zombie / ``None`` unknown."""
     from .._common import coerce_pid
 
     target = coerce_pid(pid)
     if target is None:
         return False
+    try:
+        # A terminated child stays in /proc until its parent reaps it. Signal 0
+        # still succeeds for that zombie, so the signal probe alone reports a
+        # stopped launcher as alive for ever.
+        stat = Path(f"/proc/{target}/stat").read_bytes()
+        state = stat.rsplit(b")", 1)[-1].split()
+        if state[:1] == [b"Z"]:
+            return False
+    except OSError:
+        pass
     return kill_alive(target)
 
 
@@ -66,6 +76,17 @@ def proc_cmdline(pid: int) -> str | None:
     return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip() or None
 
 
+def terminate_tree(pid: int) -> tuple[bool, str]:
+    """**Not implemented on POSIX**: this layer can only signal one pid.
+
+    The only POSIX stop here is a single-pid ``SIGTERM`` (``signal_pid``). Walking
+    ``/proc`` children would be a new mechanism with its own races, so this
+    answers "unsupported" rather than pretending: a caller must report residual
+    children instead of claiming they were cleaned.
+    """
+    return False, "unsupported: POSIX 平台层只有单 pid SIGTERM，无进程树清理"
+
+
 
 def __getattr__(name: str):
     """Name the tree a probe belongs to instead of a bare ``AttributeError``.
@@ -82,4 +103,5 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["kill_alive", "proc_cmdline", "process_alive", "process_state"]
+__all__ = ["kill_alive", "proc_cmdline", "process_alive", "process_state",
+           "terminate_tree"]

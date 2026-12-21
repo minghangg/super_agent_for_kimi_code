@@ -28,6 +28,7 @@ from pathlib import Path
 from super_agent import config, markers, session_events
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine
+from super_agent.engine_parts import delivery as delivery_mod
 from super_agent.store import Store
 
 THREAD = "owner/demo#1"
@@ -937,6 +938,14 @@ class ReworkIsANewRelease(Base):
         self.assertEqual(missed[0]["comment_id"], 9100)
 
 
+def release_id(engine, index, cid, declared=None):
+    """The module call that replaced ``engine._delivery_for``."""
+    return delivery_mod.release_delivery_for(
+        delivery_mod.ReleaseSeams(store=engine.store,
+                                  now=lambda: "t", missed=set()),
+        index, THREAD, cid, declared)
+
+
 class DeclaredDeliveryWins(Base):
     """A-case: a verdict may name the delivery it judges.
 
@@ -1214,7 +1223,7 @@ class NoSilentOutcome(Base):
 class GuardDiscriminatesDeclaredFromGuess(Base):
     """P1-2 precision: "ignored the coordinate" vs "used it in a guess".
 
-    ``_delivery_for`` has five levels. Two of them can both answer 9300 for the
+    ``delivery.delivery_for`` has five levels. Two of them can both answer 9300 for the
     same input, so a test that only asserts the resulting key cannot tell an
     exact coordinate from a lucky guess. This one pins the *mechanism*: the
     coordinate must win **before** any assignment is consulted, which is
@@ -1230,9 +1239,9 @@ class GuardDiscriminatesDeclaredFromGuess(Base):
         # 9300 is newer than the only delivery (9001), so the time guess cannot
         # produce it. Only level 1 can.
         self.assertEqual(
-            engine._delivery_for(index, THREAD, 9200, declared=9300), 9300)
+            release_id(engine, index, 9200, 9300), 9300)
         self.assertEqual(
-            engine._delivery_for(index, THREAD, 9200, declared=None), 9001,
+            release_id(engine, index, 9200), 9001,
             "the same input without a coordinate answers the guess")
 
     def test_the_coordinate_short_circuits_instead_of_tie_breaking(self):
@@ -1247,10 +1256,10 @@ class GuardDiscriminatesDeclaredFromGuess(Base):
         index["assignments"]["asg_1_worker_1"]["delivery_comment_id"] = 9300
         index["assignments"]["asg_1_worker_1"]["review_comment_id"] = 9200
         self.assertEqual(
-            engine._delivery_for(index, THREAD, 9200, declared=5000), 5000,
+            release_id(engine, index, 9200, 5000), 5000,
             "a declared delivery wins even when it is older than the ledger")
         self.assertEqual(
-            engine._delivery_for(index, THREAD, 9200, declared=None), 9300,
+            release_id(engine, index, 9200), 9300,
             "and without it the assignment lookup answers")
 
     def test_a_coordinate_is_not_rescued_by_the_assignment_lookup(self):
@@ -1261,7 +1270,7 @@ class GuardDiscriminatesDeclaredFromGuess(Base):
         # 9100 is the review of delivery 9001. A coordinate of 9300 must win
         # over what levels 3/4 would answer, proving level 1 short-circuits.
         self.assertEqual(
-            engine._delivery_for(index, THREAD, 9100, declared=9300), 9300)
+            release_id(engine, index, 9100, 9300), 9300)
 
 
 class FivePartQaRouting(Base):

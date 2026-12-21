@@ -54,8 +54,21 @@ AT 模式每轮都从 Issue 重建需求投影，所以那次读取必须是**�
 
 ## 已知缺腿清单
 
-- **`dispatch_adapter` 的通用派单动词未全部实现**：`resolve`／`create-worker`／`create-qa`／`bind`／`send`／`fetch`／`archive`／`reconcile-close` 在通用 console 适配面仍有缺口，报 `unsupported_verb` 并非静默成功。与此同时，引擎 `_archive_one()` 已有直接 session API 回退，实际 outbox 也存在 archive 动作；不得再把「通用适配面缺动词」写成「引擎 archive 不可达」。
+- **已删除（P6-4）**：`dispatch_adapter` 的八个动词全部返回 `unsupported_verb`（`dispatch_cli` 没有子命令），生产零调用者，整模块已删除；归档只剩 `engine_parts/archive.one()` 一个后端（`direct`／`api`），回读确认才算成功。此前的「通用适配面缺动词」不是待补的 roadmap，而是这个设计期接口从未实现过。
 - **`reedkit/*.sh` 9 个脚本未迁移**：`atroute`／`rclose`／`rhandoff`／`rhouse`／`rissue`／`rpm`／`rpmlife`／`rrotate`／`rwatch`。其叙述性文本（`echo` 提示、`usage`、注释）需重写才过隐私门禁，属独立扩容，归后续单。本仓只复制了 `pmc.sh`／`pmd.sh` 两条链。
+
+## 性能（P7 收口）
+
+- **日志追加 O(N)**（P7-1）：行数来自 `log_rows` 的派生计数（段旁一个计数文件，记录行数与当时的字节数）。缺失、损坏或字节数不符即重数；轮转时计数随段移动，新段不继承。追加 N 行只读一次全段，不再是 N 次。
+- **index 一轮一写**（P7-2）：`_write_index` 只更新内存，保存由 `_save_index` 在关闭对账之后做一次；`health_record(index=...)` 复用本轮快照，不再整读一次。
+- **事件等待**（P7-3）：`runloop.wait`／`runner._sleep_until_stop` 改为事件等待，空闲组件不再每 0.2 秒唤醒。
+- **缓存一代一文件**（P7-3）：`github_cache/snapshot.json` 一次原子替换写入 issues／labels／meta；读方优先整代，旧三文件仍可读。整轮 304 时不重写。
+
+## 验收记录放哪
+
+**不放进本仓。** 验收记录必然包含本机的绝对路径（检出目录、解释器、临时工作台），
+而 `privacy_gate` 的 drive-path 规则把它判为泄漏 —— 这条规则是对的：一份公开仓的文档
+不该带另一台机器的目录。记录写在工作区的临时目录，结论与命令形态在这里概述即可。
 
 ## 判据
 

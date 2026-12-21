@@ -29,9 +29,9 @@ def link_last_page(headers: dict) -> int | None:
             raw = str(value)
             break
     for part in raw.split(","):
-        if 'rel="last"' not in part.replace(" ", ""):
-            if "rel=last" not in part.replace(" ", ""):
-                continue
+        flat = part.replace(" ", "")
+        if 'rel="last"' not in flat and "rel=last" not in flat:
+            continue
         match = re.search(r"[?&]page=(\d+)", part)
         if match:
             return int(match.group(1))
@@ -127,6 +127,105 @@ def walk_listing(page_of, *, page_size: int, since_id: int = 0,
     return PagedComments(sorted(collected, key=lambda c: c["id"]),
                          complete=complete, contiguous=contiguous,
                          pages=pages, reason=reason)
+
+
+def newest_rows(page_of, *, count: int, page_size: int,
+                max_pages: int = 10) -> PagedComments:
+    """The newest ``count`` rows, read from the **last** page backwards.
+
+    ``comments --last K`` used to ask for page 1 and slice its tail, which on a
+    250-comment issue is ids 1..100 -- the *oldest* rows, presented as the
+    newest (#P4-4). The endpoint is oldest-first and says where it ends only
+    through ``Link``, so the only correct answer starts at ``rel="last"``.
+
+    ``page_of(n)`` returns ``(raw_row_count, rows, headers)`` for one page; the
+    caller owns HTTP and normalisation. The first page is read once to learn
+    ``rel="last"``; when the header is absent the existing probe
+    (:func:`locate_last_page`) decides whether a full page is really the end,
+    and the same request is never repeated.
+
+    ``count <= 0`` returns the whole listing, walked forward from page 1. The
+    result is a :class:`PagedComments` in chronological order (oldest first),
+    the same order every caller already reads, with ``complete`` set only when
+    the walk positively reached page 1.
+    """
+    count = max(0, int(count))
+    max_pages = max(1, int(max_pages or 1))
+    # Imported here: ``github.pagination`` is reachable from the ``github``
+    # package, which imports this module, so a top-level import would cycle.
+    from .github.pagination import PageFetchFailed
+    cache: dict[int, tuple] = {}
+    pages: list[dict] = []
+    recorded: set[int] = set()
+    requests = 0
+
+    def read(page_no: int):
+        """One page, fetched at most once and recorded once."""
+        nonlocal requests
+        if page_no not in cache:
+            if requests >= max_pages:
+                return None
+            try:
+                cache[page_no] = page_of(page_no)
+            except Exception as exc:      # the walk owns the error
+                # Same contract as :func:`super_agent.github.pagination.walk_pages`:
+                # a page that failed is an error carrying its number and the
+                # original text, never a shorter listing.
+                raise PageFetchFailed(page_no, exc) from exc
+            requests += 1
+        if page_no not in recorded:
+            recorded.add(page_no)
+            pages.append({"page": page_no,
+                          "rows": int(cache[page_no][0] or 0), "status": "ok"})
+        return cache[page_no]
+
+    first = read(1)
+    last = link_last_page(first[2])
+    if last is None:
+        # No Link on page 1: a short page is the end, a full page is not.
+        last, probe_pages, _probe_rows = locate_last_page(
+            lambda n: read(n), max_pages, page_size)
+        for entry in probe_pages:
+            if entry["page"] not in recorded:
+                recorded.add(entry["page"])
+                pages.append(entry)
+        if last is None:
+            return PagedComments([], complete=False, contiguous=False,
+                                 pages=pages,
+                                 reason="full pages, no Link, budget spent: "
+                                        "the listing may continue")
+    if last <= 1:
+        rows = list(first[1])
+        return PagedComments(rows[-count:] if count else rows, complete=True,
+                             contiguous=True, pages=pages,
+                             reason="the listing is a single page")
+
+    collected: list[dict] = []
+    reached_page_1 = False
+    for page_no in range(last, 0, -1):
+        got = read(page_no)
+        if got is None:
+            break
+        collected = list(got[1]) + collected
+        if page_no == 1:
+            reached_page_1 = True
+        if count and len(collected) >= count:
+            break
+    newest = collected[-count:] if count else collected
+    if reached_page_1:
+        return PagedComments(newest, complete=True, contiguous=True,
+                             pages=pages,
+                             reason=f"walked back to page 1 ({len(newest)} rows)")
+    if count and len(collected) >= count:
+        return PagedComments(newest, complete=False, contiguous=True,
+                             pages=pages,
+                             reason=f"newest {len(newest)} rows, read back "
+                                    f"from page {last} to page {page_no}")
+    return PagedComments(newest, complete=False, contiguous=True, pages=pages,
+                         reason=f"max_pages={max_pages} reached: only "
+                                f"{len(collected)} of {count or 'all'} rows "
+                                f"were read (newest page is {last})")
+
 
 def locate_last_page(page_of, max_pages: int, page_size: int):
     """``(last_page_number | None, pages_fetched, rows)`` - how many pages exist.

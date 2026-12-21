@@ -35,7 +35,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import ledger_split, log_rotate, session_events
+from . import ledger_split, log_rows, log_rotate, session_events
 from .platform_parts import filelock
 
 EVENTS_NAME = "events.jsonl"
@@ -327,10 +327,11 @@ def emit(event_type: str, *, cfg: dict | None = None, **fields) -> dict:
                       "type": str(event_type)}
             record.update(payload)
             path.parent.mkdir(parents=True, exist_ok=True)
-            _rotate_if_needed(path, limit)
+            rows = _rotate_if_needed(path, limit)
             with open(path, "a", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False,
                                     sort_keys=True) + "\n")
+            log_rows.save_count(path, rows + 1)
     except OSError as exc:
         # Named, not bare (#160 QA 新-c): ``issue_cli`` and ``at_cli`` catch
         # :class:`SessionLedgerError`, so a ``PermissionError`` escaping here
@@ -341,24 +342,30 @@ def emit(event_type: str, *, cfg: dict | None = None, **fields) -> dict:
     return record
 
 
-def _rotate_if_needed(path: Path, limit: int = MAX_EVENT_LINES) -> None:
-    """Rotate when the segment holds ``limit`` **data** rows (#160 QA 新-2).
+def _rotate_if_needed(path: Path, limit: int = MAX_EVENT_LINES) -> int:
+    """Rotate when the segment holds ``limit`` **data** rows; return the count.
 
-    The count comes from ``log_rotate.data_rows``, the same function
-    ``store._append_bounded`` uses. Counting physical lines read one more than
-    the bound after every rotation — the fresh segment starts with a marker row —
-    so a configured 10 stored 9 and the two writers disagreed about one number.
+    The count comes from :mod:`super_agent.log_rows` (P7-1), the same counter
+    ``log_rotate.append_bounded`` uses: one segment, one derived count, no
+    second opinion. A missing or stale counter falls back to a real recount.
+
+    The count is returned so the caller can save ``count + 1`` after appending
+    instead of recounting: the caller already holds the stream lock.
 
     ``OSError`` is wrapped (#160 QA 新-c): an unreadable segment used to surface
     as a bare ``PermissionError``, and ``issue_cli`` only catches
     :class:`SessionLedgerError` — so the traceback arrived *after* the comment had
     been posted. A count that cannot be read is a refused write, named as one.
     """
+    from . import log_rows
+
     try:
-        count = log_rotate.data_rows(path)
+        count = log_rows.read_count(path)
         if count < limit:
-            return
+            return count
         log_rotate.rotate(path)
+        log_rows.forget(path)
+        return 0
     except OSError as exc:
         raise SessionLedgerError(
             f"事件流轮转失败：{path} 计数 {limit} 行上限时出错"

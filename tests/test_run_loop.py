@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from super_agent import cli, config
+from super_agent import cli, config, engine_loop_log
 from super_agent.engine import Engine
 from super_agent.github_source import FixtureSource
 from super_agent.store import Store
@@ -73,6 +73,11 @@ class RunLoopBase(unittest.TestCase):
     def fake_sleep(self, seconds):
         self.sleeps.append(seconds)
 
+    #: This clock asks to be **sliced**: the interval it simulates must arrive in
+    #: pieces of at most 0.2 s, which is the contract the round loop owes a real
+    #: stop request (``runloop.wait`` reads this marker, see its docstring).
+    fake_sleep.piecewise = True
+
     def heartbeats(self):
         seen = []
         save = self.store.save_heartbeat
@@ -121,6 +126,22 @@ class Heartbeat(RunLoopBase):
         self.assertEqual(index["meta"]["run_count"], 3)
         beat = json.loads((self.state / "run_heartbeat.json").read_text("utf-8"))
         self.assertEqual(beat["round"], 3)
+
+
+class LoopTrail(RunLoopBase):
+    def test_each_round_and_the_clean_stop_reach_the_independent_trail(self):
+        out = cli.run_loop(self.engine, self.store, interval=0, max_rounds=3,
+                           sleep=self.fake_sleep)
+        self.assertEqual(out["exit_code"], 0)
+
+        rows = engine_loop_log.read_rows(engine_loop_log.path_for(self.state))
+        rounds = [row for row in rows if row["type"] == engine_loop_log.ROUND_TYPE]
+        self.assertEqual([row["round_seq"] for row in rounds], [1, 2, 3])
+        self.assertTrue(all(row["pid"] for row in rounds))
+        self.assertTrue(all(row["result"]["ok"] for row in rounds))
+        self.assertEqual(rows[-1]["type"], engine_loop_log.STOP_TYPE)
+        self.assertEqual(rows[-1]["result"], "stopped")
+        self.assertTrue(engine_loop_log.is_clean_stop(rows))
 
 
 class Stop(RunLoopBase):

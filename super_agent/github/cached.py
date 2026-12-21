@@ -45,11 +45,26 @@ class CachedLiveSource:
         the snapshot instead of one detail GET per issue (P1-1).
         """
         rows, labels = self._read_listing()
-        cache.write_issues(rows, labels=labels, root=self._cache_root(),
-                           complete=self._read_complete(),
-                           repo=self._read_repo())
+        if not self._listing_unchanged():
+            cache.write_issues(rows, labels=labels, root=self._cache_root(),
+                               complete=self._read_complete(),
+                               repo=self._read_repo())
         self._labels = labels
         return [int(x) for x in rows[:max(0, int(limit))]]
+
+    def _listing_unchanged(self) -> bool:
+        """Whether this round's listing is byte-identical to the last snapshot.
+
+        True only when the backend says the whole walk was a 304 revalidation
+        **and** a generation file exists to compare against (P7-3). Writing the
+        same bytes again is pure cost: one atomic rename per round per project.
+        A backend without the signal answers False, so behaviour is unchanged
+        for anything that does not revalidate.
+        """
+        reader = getattr(self.backend, "listing_from_cache", None)
+        if not callable(reader) or not reader():
+            return False
+        return cache.read_snapshot(self._cache_root()) is not None
 
     def _read_repo(self) -> str:
         """The repository this listing came from, or ``""`` for a backend without one.

@@ -119,7 +119,11 @@ def test_default_lock_path_sits_beside_the_package(monkeypatch):
     monkeypatch.delenv(g.ENV_LOCK_PATH, raising=False)
     path = g.default_lock_path()
     assert path.name == ".full_suite.lock"
-    assert path.parent.name == "super_agent_for_kimi_code"
+    # Beside the module's own root, whatever the checkout is called: the
+    # directory basename is not a contract, and pinning it made a clone named
+    # ``safkc_rebuild`` fail while the product was correct.
+    package_root = Path(g.__file__).resolve().parent.parent
+    assert path.parent == package_root
 
 
 def test_lock_path_override_wins(monkeypatch, tmp_path):

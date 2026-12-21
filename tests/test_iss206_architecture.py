@@ -75,8 +75,10 @@ class AdapterForwards(unittest.TestCase):
             inner = gh_source.FixtureSource(_fixture(Path(tmp)))
             wrapped = datasources.GithubIssueSource(inner)
             self.assertEqual(datasources.check_source(wrapped), [])
-            self.assertEqual(wrapped.issues(), inner.issues())
-            self.assertEqual(wrapped.comments(7), inner.comments(7))
+            listing = wrapped.issues()
+            self.assertEqual(list(listing.numbers), inner.issues())
+            self.assertTrue(listing.complete)
+            self.assertEqual(list(wrapped.comments(7)), inner.comments(7))
             self.assertEqual(wrapped.title(7), inner.title(7))
             self.assertEqual(wrapped.flow(7), inner.flow(7))
             self.assertEqual(wrapped.issue_state(7), inner.issue_state(7))
@@ -147,7 +149,42 @@ class RuntimeProtocol(unittest.TestCase):
             def status(self, sid):
                 return {"busy": False}
 
+            def profile(self, sid, *, model="", effort="", permission=""):
+                return {"model": model}
+
         self.assertEqual(runtimes.check_runtime(Complete()), [])
+
+    def test_profile_is_part_of_the_protocol(self):
+        """#206 follow-up: console.py already controls profiles, so a runtime
+        that lacks ``profile`` is not complete — the check must name it."""
+
+        class NoProfile:
+            provider = "stub"
+
+            def start_session(self, name, *, cwd, prompt=""):
+                return "sid"
+
+            def send(self, sid, text):
+                return None
+
+            def wait(self, sid, *, timeout_s):
+                return {"state": "done"}
+
+            def steer(self, sid, text):
+                return None
+
+            def abort(self, sid):
+                return None
+
+            def archive(self, sid):
+                return None
+
+            def status(self, sid):
+                return {"busy": False}
+
+        problems = runtimes.check_runtime(NoProfile())
+        self.assertTrue(problems)
+        self.assertIn("profile", problems[0])
 
     def test_every_registered_runtime_satisfies_the_protocol(self):
         """Holds vacuously today, and stops a registration from being a claim."""

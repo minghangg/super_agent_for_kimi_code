@@ -42,7 +42,6 @@ from urllib.parse import urlsplit
 
 from . import loopback_bind
 from . import workbench_ui_cookie as cookie_mod
-from . import workbench_ui_drain as drain_mod
 from . import workbench_ui_gate as gate_mod
 from . import workbench_ui_page as page_mod
 from . import workbench_ui_paths as paths_mod
@@ -52,6 +51,7 @@ from . import workbench_ui_projects_page as projects_page
 from . import workbench_ui_questions_routes as questions_routes
 from . import workbench_ui_registry as registry
 from . import workbench_ui_view as view_mod
+from . import workbench_ui_write as write_mod
 from .launcher_parts.readapi import LOOPBACK_HOSTS, host_allowed
 
 #: The only address this service binds. Not a parameter on purpose.
@@ -84,12 +84,12 @@ JSONS = registry.jsons()
 #: Largest request body a refused verb will drain before answering 405. A cap
 #: rather than "read whatever it claims": a client can declare any length, and
 #: reading it all would let one request hold a thread. The value and its
-#: deadline live in :mod:`super_agent.workbench_ui_drain`, with the measurements
+#: deadline live in :mod:`super_agent.workbench_ui_write`, with the measurements
 #: that justify each; re-exported so a caller keeps one import.
-MAX_DRAIN = drain_mod.MAX_DRAIN
+MAX_DRAIN = write_mod.MAX_DRAIN
 
-#: How long the drain may block (see :mod:`super_agent.workbench_ui_drain`).
-DRAIN_TIMEOUT = drain_mod.DRAIN_TIMEOUT
+#: How long the drain may block (see :mod:`super_agent.workbench_ui_write`).
+DRAIN_TIMEOUT = write_mod.DRAIN_TIMEOUT
 
 
 class _Server(ThreadingHTTPServer):
@@ -258,7 +258,7 @@ class _Handler(BaseHTTPRequestHandler):
         if host_allowed(self.headers.get("Host")):
             return False
         if drain:
-            drain_mod.drain_body(self)
+            write_mod.drain_body(self)
         self._answer(gate_mod.host_refused())
         return True
     def _render(self, name: str, query: str = "") -> str:
@@ -272,14 +272,14 @@ class _Handler(BaseHTTPRequestHandler):
     def _read_only(self):
         """405 for every writing verb with no write route behind it.
 
-        Both bounds live in :mod:`super_agent.workbench_ui_drain`, with the
+        Both bounds live in :mod:`super_agent.workbench_ui_write`, with the
         measurements that justify each: without the drain the client's write
         aborts (4 of 160), and without the deadline a stalled client never gets
         an answer at all. Since #151 only POST dispatches; the other three verbs
         stay refused unconditionally, because no operation here is a PUT, DELETE
         or PATCH.
         """
-        drain_mod.drain_body(self)
+        write_mod.drain_body(self)
         self._answer(gate_mod.read_only_refused())
 
     def do_POST(self):

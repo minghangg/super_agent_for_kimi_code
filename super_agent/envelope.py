@@ -32,7 +32,7 @@ from . import sessionkeys
 #: forward compatibility is a decision, never a silent guess (#92 §A.5 反例 3).
 SCHEMA_VERSION = 1
 
-#: The closed type set. Matches ``engine._triage``'s returns plus ``pm_task``
+#: The closed type set. Matches ``triage.engine_triage``'s returns plus ``pm_task``
 #: and ``escalation``; ``""`` is what an unrecognised marker maps to (§C.3).
 #: #165's four names and #174's three rotation names label messages this engine
 #: already routes: a five-part title no stricter parser owned used to read as
@@ -289,7 +289,7 @@ def _task_prefix_re():
     """The engine's own ``[PM:TASK]`` prefix pattern, imported lazily.
 
     Reused rather than copied: two patterns for one prefix would drift, and the
-    mapping must agree with ``engine._triage`` about what a task book is
+    mapping must agree with ``triage.engine_triage`` about what a task book is
     (§C.2 note 1).
     """
     from .engine import TASK_PREFIX_RE

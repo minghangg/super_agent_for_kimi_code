@@ -25,6 +25,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from super_agent import config, health
 from super_agent.engine import Engine
@@ -154,6 +155,22 @@ class TransientFailureRecoversExactlyOnce(Base):
             engine.run_once()
         self.assertEqual(self.recovered_count(), 1,
                          "recovery is a transition, not a state")
+
+
+class LoopTimestamp(Base):
+    def test_stop_preserves_the_last_completed_round_time(self):
+        engine = self.engine()
+        engine.run_once()
+        completed = self.snapshot()["last_loop_at"]
+        self.assertTrue(completed)
+
+        with mock.patch("super_agent.engine._now",
+                        return_value="2099-01-01T00:00:00+00:00"):
+            engine.write_health(running=False)
+
+        snap = self.snapshot()
+        self.assertEqual(snap["last_loop_at"], completed)
+        self.assertEqual(snap["phase"], "stopped")
 
 
 class DegradedFlagIsRoundScoped(Base):

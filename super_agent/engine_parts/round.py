@@ -24,10 +24,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..batch import (CollectedRound, DEFAULT_MAX_BATCH_ROWS,
-                     DEFAULT_MAX_ISSUE_ROWS, ScanPolicy)
-from .consume import BatchCursor
+from ..batch import (
+    DEFAULT_MAX_BATCH_ROWS,
+    DEFAULT_MAX_ISSUE_ROWS,
+    CollectedRound,
+    ScanPolicy,
+)
 from ..batch_queue import BoundedBatchQueue
+from .consume import BatchCursor
 
 
 def next_round_seq(index: dict) -> int:
@@ -71,6 +75,52 @@ def round_policy(gh_cfg: dict | None) -> ScanPolicy:
         max_issue_rows=_int("max_issue_rows", DEFAULT_MAX_ISSUE_ROWS),
         max_pages=_int("max_comment_pages", 10),
         page_size=_int("page_size", 100))
+
+
+def host_block_cursor(host):
+    """``block_cursor`` bound to a host whose round is read per call.
+
+    Read at call time, never captured: a test that replaces ``_round_state``
+    (or leaves it ``None``) must still be what decides.
+    """
+    return lambda thread: block_cursor(getattr(host, "_round_state", None),
+                                      thread)
+
+
+def reset_round_caches(host) -> None:
+    """Drop the caches that must not survive into the next round.
+
+    Deliberately called **after** the cursor load, as the inline code did: the
+    supervisor-sid resolution reads the session map through ``host._session_map``,
+    and that read must not warm a cache this round keeps.
+
+    ``reset_round`` also clears the archive fault/fatal pair, so a probe
+    failure reported last round is not read as this round's.
+    """
+    host._archived.reset_round()
+    host._session_state_cache = None
+    host._session_map_cache = None
+
+
+def clear_probe_fault(host) -> None:
+    """Drop the archive probe fault once it has been reported for this issue."""
+    host._archived.fault, host._archived.fatal = "", False
+
+
+def block_cursor(round_state, thread: str) -> None:
+    """Refuse to advance this thread's cursor for the rest of the round.
+
+    A rebuild that could not prove its rows makes the rows just read
+    untrustworthy, and advancing to them would put the missing middle below
+    the cursor - the loss is permanent and nothing later notices (#130 QA
+    P0-3). The cursor write lives in :mod:`engine_parts.issue_round` while the
+    fault is found in the rebuild, so the two agree through this one call.
+
+    ``round_state`` is ``None`` outside a round (a standalone repair), and a
+    standalone repair has no cursor to block.
+    """
+    if round_state is not None:
+        round_state.block_cursor(str(thread))
 
 
 def complete_round(index: dict, round_result: CollectedRound) -> bool:
@@ -168,7 +218,7 @@ class RoundState:
 
     @classmethod
     def begin(cls, index: dict, cursor_doc: dict,
-              policy: ScanPolicy | None = None) -> "RoundState":
+              policy: ScanPolicy | None = None) -> RoundState:
         policy = policy or ScanPolicy()
         seq = next_round_seq(index)
         prefix = {str(k): int(v or 0)

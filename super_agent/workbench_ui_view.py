@@ -36,6 +36,7 @@ from pathlib import Path
 
 from . import (
     health,
+    health_projection,
     pidlock,
     timefmt,
     workbench_service,
@@ -48,7 +49,7 @@ from . import (
 RUNTIME_ROOTS = workbench_ui_config.RUNTIME_ROOTS
 
 #: 重设计 §8: a heartbeat older than five minutes is a stalled engine.
-HEARTBEAT_STALE_S = 300.0
+HEARTBEAT_STALE_S = health_projection.DEFAULT_STALE_AFTER_S
 
 
 # --------------------------------------------------------------------- inspect
@@ -132,12 +133,19 @@ def credential(root: Path, ev: dict) -> dict:
 
 
 def engine(root: Path, doc: dict, cfg: Path, doc_problem: str) -> dict:
-    """The engine's snapshot **plus** the three-layer verdict of §8.
+    """The engine's snapshot, judged once by :func:`health_projection.project`.
 
     ``health.json``'s ``phase: running`` is not evidence of life — a crashed
     engine left it behind (measured 2026-11-15: sixteen hours, nobody noticed).
-    The verdict therefore needs all three: the pid answers, the heartbeat is
-    fresh, and the engine has not degraded itself.
+    The verdict is the projection's, not this module's: ``/healthz`` already
+    answers from it, and a page that probed the pid and aged the heartbeat
+    beside it was a second rule that disagreed — a clean stop read 「正常」
+    and a stopped engine could read 「未运行」.
+
+    This function keeps only what a page needs and the projection does not
+    publish: the snapshot's own display fields, and the word for the state.
+    ``process_alive`` / ``heartbeat_fresh`` / ``last_loop_age_s`` are passed
+    through from the projection so the words come from the same facts.
     """
     if doc_problem:
         return {"found": False, "problem": doc_problem, "verdict": "unknown"}
@@ -148,27 +156,30 @@ def engine(root: Path, doc: dict, cfg: Path, doc_problem: str) -> dict:
     if not snap:
         return {"found": False, "verdict": "dead",
                 "problem": f"{path.name} 读不出或为空"}
-    pid = snap.get("pid")
-    alive = bool(pid) and pidlock.process_alive(pid)
-    age = _age_s(snap.get("last_loop_at"))
-    fresh = age is not None and age <= HEARTBEAT_STALE_S
-    if not alive:
-        verdict = "dead"
-    elif not fresh:
-        verdict = "stalled"
-    elif snap.get("degraded"):
+    view = health_projection.project(
+        snap, now=datetime.now(timezone.utc).timestamp(),
+        stale_after_s=HEARTBEAT_STALE_S, process_state=pidlock.process_state)
+    stopped = str(view["phase"] or "").strip().lower() == "stopped"
+    alive = bool(view["engine_alive"])
+    if stopped:
+        verdict = "failed" if view["degraded"] else "stopped"
+    elif not alive:
+        gone = view["process_alive"] is False or view["pid"] is None
+        verdict = "dead" if gone else "stalled"
+    elif view["degraded"]:
         verdict = "degraded"
     else:
         verdict = "healthy"
     return {
         "found": True,
         "problem": "",
-        "pid": pid,
+        "pid": view["pid"],
         "alive": alive,
-        "phase": snap.get("phase"),
-        "running": bool(snap.get("running")),
-        "degraded": bool(snap.get("degraded")),
-        "last_error": snap.get("last_error") or "",
+        "process_alive": view["process_alive"],
+        "phase": view["phase"],
+        "running": bool(view["running"]),
+        "degraded": bool(view["degraded"]),
+        "last_error": view["last_error"],
         "mode": snap.get("mode") or "",
         "active_assignments": snap.get("active_assignments"),
         "code_commit": snap.get("code_commit") or "",
@@ -179,8 +190,8 @@ def engine(root: Path, doc: dict, cfg: Path, doc_problem: str) -> dict:
         # answered from a ``%m-%d %H:%M`` string without guessing the year.
         "started_at_utc": str(snap.get("started_at") or ""),
         "last_loop_at": timefmt.local(snap.get("last_loop_at")),
-        "last_loop_age_s": age,
-        "heartbeat_fresh": fresh,
+        "last_loop_age_s": view["last_loop_age_s"],
+        "heartbeat_fresh": view["heartbeat_fresh"],
         "verdict": verdict,
     }
 
@@ -194,20 +205,6 @@ def _health_path(root: Path, doc: dict, cfg: Path) -> Path | None:
     different deployments.
     """
     return workbench_ui_config.runtime_file(root, doc, cfg, "health.json")
-
-
-def _age_s(stamp) -> float | None:
-    """Seconds since ``stamp`` (UTC ISO), or ``None`` when it will not parse."""
-    text = str(stamp or "")
-    if not text:
-        return None
-    try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return max(0.0, (datetime.now(timezone.utc) - moment).total_seconds())
 
 
 #: The two halves live in their own modules and are re-exported here so the

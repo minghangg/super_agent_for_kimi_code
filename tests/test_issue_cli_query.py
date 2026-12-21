@@ -26,6 +26,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from super_agent import issue_cli, issue_cli_query
+from super_agent.issue_transport import PageRead
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -36,8 +37,10 @@ ROOT = Path(__file__).resolve().parent.parent
 _DRIVER = '''
 import json, os
 from super_agent import issue_cli, issue_cli_query
+from super_agent.issue_transport import PageRead
 rows = json.load(open(os.environ["FIXTURE"], encoding="utf-8"))
 issue_cli_query._call = lambda method, path, **kw: rows
+issue_cli_query._page_call = lambda method, path, **kw: PageRead(rows, {})
 raise SystemExit(issue_cli.main(os.environ["ARGV"].split("\\x1f")))
 '''
 
@@ -51,12 +54,14 @@ class QueryCase(unittest.TestCase):
                                  encoding="utf-8")
         self._env = dict(os.environ)
         self._orig_call = issue_cli_query._call
+        self._orig_page_call = issue_cli_query._page_call
         os.environ.pop("GITHUB_TOKEN", None)
         self.issue = {}
         self.comments = []
 
     def tearDown(self):
         issue_cli_query._call = self._orig_call
+        issue_cli_query._page_call = self._orig_page_call
         os.environ.clear()
         os.environ.update(self._env)
         self.tmp.cleanup()
@@ -66,7 +71,17 @@ class QueryCase(unittest.TestCase):
             if path.endswith("/comments?per_page=100"):
                 return self.comments
             return self.issue
+
+        def page_call(method, path, **_kw):
+            # The P4-4 seam: one page of rows plus the headers ``Link`` rides
+            # in. A single short page means the listing ended there.
+            if "/comments" in path:
+                return PageRead(self.comments, {})
+            return PageRead(self.issue if isinstance(self.issue, list) else [],
+                            {})
+
         issue_cli_query._call = call
+        issue_cli_query._page_call = page_call
 
     def run_cli(self, *argv):
         self.stub()

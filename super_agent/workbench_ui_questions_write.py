@@ -95,9 +95,9 @@ def read_form(handler) -> dict:
 
 def _refuse(handler, status: int, code: str, detail: str) -> None:
     """Drain the declared body, then raise. Never returns."""
-    from . import workbench_ui_drain as drain_mod
 
-    drain_mod.drain_body(handler)
+    from . import workbench_ui_write as write_mod
+    write_mod.drain_body(handler)
     raise FormError(status, code, detail)
 
 

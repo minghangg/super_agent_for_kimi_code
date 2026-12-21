@@ -197,23 +197,24 @@ def qa_refusal_row(rec: dict, reason: str, *, issue_is_closed,
             "level": "info", "consumers": ["doctor"]}
 
 
-def note_qa_refusal(engine, index: dict, aid: str, rec: dict,
-                    reason: str, now: str) -> None:
+def note_qa_refusal(index: dict, aid: str, rec: dict, reason: str, *,
+                    now: str, issue_state, log) -> None:
     """Write the QA-gate refusal row, when this answer is news.
 
-    Takes the engine for the two inputs ``rec`` cannot supply: the Issue state,
-    read lazily, and the event sink. Keeping the whole decision here means the
-    archive pass reads as one line per assignment.
+    ``issue_state`` and ``log`` are the two inputs ``rec`` cannot supply: the
+    Issue probe, read lazily because it costs a request, and the event sink.
+    They are passed in rather than read off the engine, so this decision is
+    drivable by a fake (P4-7 后续队列).
     """
     issue = rec.get("issue")
     row = qa_refusal_row(
         rec, reason,
         issue_is_closed=lambda: issue is not None
-        and engine._issue_state(issue) == "closed",
+        and issue_state(issue) == "closed",
         aid=aid, thread=str(rec.get("thread") or ""),
         delivery=rec.get("delivery_comment_id"), now=now)
     if row is not None:
-        engine.store.log_event(row)
+        log(row)
 
 
 def run(index: dict, thread: str, *, eligible, gate, note_refusal, blocked_row,
@@ -270,22 +271,50 @@ def run(index: dict, thread: str, *, eligible, gate, note_refusal, blocked_row,
     return out
 
 
-def one(sid: str, *, adapter, session_api) -> tuple[bool, str]:
-    """Archive one sid; ``(ok, error)``, never raises.
+def session_api_of(host):
+    """The console object the archive readers should ask, resolved per call.
 
-    Two paths, one contract: a configured adapter (the workbench's own tool) or
-    the session API directly. Both report success only when the call said so -
-    the read-back that decides "really archived" is the caller's, because it is
-    the one that can refuse a dispatch.
+    Resolution order is the documented assembly contract
+    (``engine_parts/assembly``):
 
-    A failing archive is **reported**, not raised: the caller turns it into a
-    ``blocked`` row with the attempt counter bumped, which is the state a person
-    can retry from. Raising here would lose the round.
+    1. an instance-level ``_session_api`` callable, i.e. a caller that replaced
+       the seam after construction - the assembly docstring names this spelling
+       as supported, so it must keep winning;
+    2. the injected ``session_api`` object (the constructor argument, and what
+       a test usually sets);
+    3. the package's own console module.
+
+    ``getattr(host, "_session_api")`` finds the **bound method** the class
+    defines when nothing was replaced; calling it returns the console, which is
+    what makes step 1 safe to try first.
+    """
+    seam = getattr(host, "_session_api", None)
+    if callable(seam):
+        found = seam()
+        if found is not None:
+            return found
+    api = getattr(host, "session_api", None)
+    if api is not None:
+        return api
+    from .. import api as console_api
+    return console_api
+
+
+def one(sid: str, *, session_api) -> tuple[bool, str]:
+    """Archive one sid through the session API; ``(ok, error)``, never raises.
+
+    The old adapter branch is gone (P6-4): ``dispatch_adapter`` answered
+    ``unsupported_verb`` for every verb it described, so that branch was never a
+    working path. :mod:`super_agent.direct` is the one backend.
+
+    Success means the backend said so; whether the session is really archived is
+    :func:`engine_parts.close_reconcile.read_back`'s answer, because that is the
+    caller allowed to refuse a dispatch. A failing archive is **reported**, not
+    raised: the caller turns it into a ``blocked`` row with the attempt counter
+    bumped, which is the state a person can retry from. Raising would lose the
+    round.
     """
     try:
-        if adapter is not None and hasattr(adapter, "archive"):
-            result = adapter.archive({"id": "", "sid": sid}, "thread completed")
-            return bool(result.get("ok")), str(result.get("error") or "")
         ok, _payload = session_api().archive_session(sid)
         return bool(ok), ""
     except Exception as exc:  # noqa: BLE001  reported as a blocked archive

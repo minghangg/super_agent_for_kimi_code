@@ -26,6 +26,8 @@ from unittest import mock
 
 from super_agent import wss_bus as wb
 
+import wss_bus_globals
+
 ROOT = Path(__file__).resolve().parent.parent
 PRIVATE = ("re" + "ed", "lai" + "ke", "yuan" + "hai",
            "ming" + "hangg", "Users/m" + "ingh", "Users\\m" + "ingh")
@@ -45,6 +47,11 @@ class InjectionFixture(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         sessions = self.state / "sessions.json"
         sessions.write_text("{}", encoding="utf-8")
+        # Defensive reset first: a self-test that ran earlier in this process
+        # left ``production_state_root`` bound to a lambda over a deleted temp
+        # dir (see ``tests/wss_bus_globals.py``). Rebinding to the real function
+        # here means this test's isolation holds even if a sibling file leaked.
+        wb.production_state_root = wss_bus_globals.PRISTINE_PRODUCTION_ROOT
         self.cfg = wb.configure(
             workspace_root=self.ws,
             state_root=self.state,
@@ -61,6 +68,8 @@ class InjectionFixture(unittest.TestCase):
         wb.STATE.seq = self._saved[1]
         wb.STATE.journal = self._saved[2]
         wb.DEFAULT_CONFIG = wb.WssBusConfig(**self._saved[3])
+        # Same defensive reset on the way out, so the next file starts clean.
+        wb.production_state_root = wss_bus_globals.PRISTINE_PRODUCTION_ROOT
 
 
 class TestNoPrivateIdentifiers(InjectionFixture):
@@ -292,6 +301,27 @@ class TestIsolationPenetration(InjectionFixture):
         self.assertEqual(result["notified"], [])
         self.assertEqual(ctx["state_dir"], str(self.state.resolve()))
         self.assertTrue((self.state / wb.DEFAULT_CONFIG.guardian_state_file).is_file())
+
+    def test_a_prior_in_process_self_test_does_not_break_isolation(self):
+        """An in-process self-test must restore the original root function.
+
+        Saving only its return value used to replace it with a lambda pointing
+        at a deleted temporary root, bypassing the next caller's environment
+        isolation. The product now restores the function object itself.
+        """
+        from super_agent.wss_bus_parts import self_test as st
+
+        snap = wss_bus_globals.capture()
+        try:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("WSS_BUS_STATE_DIR", None)
+                st.run(wb)
+            self.assertIs(wb.production_state_root,
+                          wss_bus_globals.PRISTINE_PRODUCTION_ROOT)
+            with mock.patch.dict(os.environ, {"WSS_BUS_STATE_DIR": str(self.state)}):
+                self.assertEqual(wb.current_state_root(), self.state.resolve())
+        finally:
+            wss_bus_globals.restore(snap)
 
 
 class TestQualifiedIssueKeys(InjectionFixture):

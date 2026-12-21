@@ -2,8 +2,9 @@
 
 Why this module exists (ISS-160)
 --------------------------------
-``store._rotate`` and ``session_ledger._rotate_if_needed`` already move the
-current file to ``.1``, ``.1`` to ``.2`` and delete ``.2``. That half is right:
+``store.log_event``/``store.log_outbox`` and ``session_ledger._rotate_if_needed``
+already move the current file to ``.1``, ``.1`` to ``.2`` and delete ``.2``. That
+half is right:
 at most three files exist, so disk use is bounded. What neither did was **say
 what the move discarded**, which is what ``wss_bus._rotate_events`` records and
 what #160 asked for: ``events.jsonl`` losing 10 000 rows used to be
@@ -49,6 +50,11 @@ DEFAULT_OUTBOX_MAX_LINES = 5_000
 DEFAULT_WSS_EVENTS_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_LEDGER_SPLIT = "monthly"
 LEDGER_SPLITS = ("monthly", "none")
+
+#: Lock file taken around "count, maybe rotate, append" for a segment whose
+#: writer does not pass ``locked=True``. The same name the session stream uses,
+#: because it guards the same file.
+_LOCK_NAME = "events.lock"
 
 
 class LogRotateError(RuntimeError):
@@ -129,7 +135,6 @@ def ledger_split(cfg: dict | None) -> str:
 # ---------------------------------------------------------------------- probes
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-
 
 def _parse_row(line: str) -> dict | None:
     line = line.strip()
@@ -257,6 +262,42 @@ def event_line_limit(cfg: dict | None = None, *, override: int | None = None) ->
     return limits(cfg)["events_max_lines"]
 
 
+def append_bounded(path, record: dict, limit: int, *, locked: bool = False) -> None:
+    """Append one row, rotating first when the file is at its bound.
+
+    The count is **derived, not remembered** (#160 QA P0-1, P7-1): it comes from
+    :mod:`super_agent.log_rows`, which keeps a small counter beside the segment
+    and falls back to a real recount whenever that counter is missing or stale.
+    Two processes no longer have to agree on a memory counter, and ``N`` appends
+    cost ``O(N)`` reads rather than ``O(N^2)``.
+
+    ``locked=True`` means the caller already holds the stream's file lock and
+    must own the rotate-and-append sequence itself; this function then only
+    appends. Callers that hold no lock (``Store.log_event``) get the whole
+    sequence under the stream lock taken here.
+    """
+    path = Path(path)
+    if locked:
+        _append_line(path, record)
+        return
+    from . import log_rows, session_ledger
+
+    with session_ledger._FileLock(path.with_name(_LOCK_NAME)):
+        rows = log_rows.read_count(path)
+        if rows >= limit:
+            rotate(path)
+            rows = 0
+            log_rows.forget(path)
+        _append_line(path, record)
+        log_rows.save_count(path, rows + 1)
+
+
+def _append_line(path: Path, record: dict) -> None:
+    """One line, UTF-8, LF-terminated. The only place a row is written."""
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+
+
 # -------------------------------------------------------------------- rotation
 def rotate(path, *, marker: bool = True) -> dict:
     """Move ``path`` to ``.1``, ``.1`` to ``.2``, drop ``.2``, seed the marker.
@@ -274,12 +315,24 @@ def rotate(path, *, marker: bool = True) -> dict:
     second = path.with_name(path.name + ".2")
     first = path.with_name(path.name + ".1")
     lo, hi, basis = bounds(path)
+    from . import log_rows
+
+    # The counter belongs to the segment it describes, so it moves with the file:
+    # forget *before* the rename would delete the count of the segment that just
+    # arrived, and forget after every rename would leave a stale one. Order:
+    # drop ``.2``'s, move ``.1``→``.2`` (its count is now about a dropped file,
+    # so forget it), move ``path``→``.1`` (forget the outgoing count), and leave
+    # the fresh segment with none — its rows are zero and the marker is not data.
     if second.exists():
         second.unlink()
+    log_rows.forget(second)
     if first.exists():
         os.replace(first, second)
+        log_rows.forget(second)
     if path.exists():
         os.replace(path, first)
+        log_rows.forget(first)
+    log_rows.forget(path)
     recorded = False
     if marker and basis:
         row = {"type": MARKER_TYPE, "at": _now(), "lo": lo, "hi": hi,

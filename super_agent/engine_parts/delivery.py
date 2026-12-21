@@ -1,25 +1,36 @@
-"""Which delivery does a comment judge? Five levels, strongest first.
+"""Match deliveries, move Assignments, and retain their audit records.
 
-Why this module exists (ISS-130 §3.1.1 cleanup): the answer decides which
-delivery a QA pass or a PM verdict credits, so a guess here credits the wrong
-work - or closes the wrong issue. The rule is a fixed ladder over plain records
-(the index), which is exactly the shape that belongs in its own module.
+Input: index records, parsed delivery markers and explicit routing sinks.
+Output: matched coordinates, ``(triage_state, reason)`` and idempotent audit
+rows. Failure: unmatched or refused deliveries become visible person items;
+long-lived roles use their own route instead of a fabricated Assignment.
 
-The ladder, strongest first:
-
-1. the ``delivery:`` coordinate in the verdict (exact);
-2. the cid **is** a worker assignment's delivery;
-3. the cid is that assignment's review (current or last);
-4. time: the newest delivery not later than the cid (old format only);
-5. nothing links it - the comment is its own identity.
-
-**Level 4 is a fallback for the old format, nothing else.** A verdict written
-with ``delivery:`` never reaches it: the coordinate is exactly what the time
-guess was standing in for, and a guess after an exact statement is how the wrong
-issue gets closed. Levels 2 and 3 answer for a QA pass, which names no delivery
-but is linked through its assignment.
+Matching uses the strongest coordinate first: an explicit ``delivery:`` id, a
+worker delivery cid, its current/last review cid, then the newest earlier
+delivery for the legacy format. An explicit coordinate never falls through to
+the time guess. The engine owns session lookup and dispatch; this module owns
+delivery selection and the waiting-review record.
 """
 from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .. import assignments as asg_mod
+from ..store import action_id
+from . import assistant_delivery as asst_delivery_mod
+
+
+@dataclass(frozen=True)
+class DeliveryContext:
+    """Call-time gates and sinks for one worker or long-lived-role delivery."""
+
+    store: object
+    at_mode: Callable[[int], bool]
+    referenced_assignment: Callable[..., tuple]
+    route_assistant_delivery: Callable[..., dict]
+    record_waiting_review: Callable[[dict], dict]
+    now: Callable[[], str]
 
 
 def delivery_for(index: dict, thread: str, cid, declared=None,
@@ -74,6 +85,46 @@ def delivery_for(index: dict, thread: str, cid, declared=None,
     if missed is not None:
         missed.add(f"{thread}|{wanted}")
     return wanted, True
+
+
+def delivery_or_event(store, now, missed, index: dict, thread: str, cid,
+                      declared=None) -> int:
+    """The delivery ``cid`` judges, writing the one-time unlinked row.
+
+    The ladder is :func:`delivery_for`; the flag it returns is turned into
+    ``release.key_unlinked`` here because the row is a side effect. The miss set
+    is still the caller's - whether the row is *new* is a question only the
+    caller's own one-shot rule can answer.
+    """
+    found, unlinked = delivery_for(index, thread, cid, declared, missed=missed)
+    if unlinked:
+        store.log_event({
+            "type": "release.key_unlinked", "at": now(),
+            "thread": thread, "comment_id": found,
+            "detail": "no worker assignment links this comment to a "
+                      "delivery; using the comment as its own release key"})
+    return found
+
+
+@dataclass(frozen=True)
+class ReleaseSeams:
+    """The store, the clock and the miss set a release id needs.
+
+    ``missed`` is the caller's set of ``(thread, cid)`` pairs already
+    reported: the row is written here, but whether it is *new* is a question
+    only the caller's own one-shot rule answers.
+    """
+
+    store: object
+    now: Callable[[], str]
+    missed: set
+
+
+def release_delivery_for(seams: ReleaseSeams, index: dict, thread: str, cid,
+                         declared=None) -> int:
+    """``delivery_or_event`` bound to one call site's store, clock and set."""
+    return delivery_or_event(seams.store, seams.now, seams.missed,
+                            index, thread, cid, declared)
 
 
 def verify_declared(index: dict, thread: str, wanted: int, states,
@@ -141,37 +192,59 @@ def sup_eligible(review: dict, record: dict | None) -> bool:
     return False
 
 
-def dispatch_refusal(action: dict, *, dispatch_enabled: bool, mode: str,
-                     sid_archived) -> dict | None:
-    """The three gates ``_dispatch`` applies **before** any side effect.
+def record_waiting_review(store, assignment: dict, *, now: Callable[[], str]) -> dict:
+    """Write the waiting-review audit row once per delivery, without a bus send."""
+    delivery = assignment.get("delivery_comment_id")
+    if delivery is None:
+        return {"recorded": False, "reason": "no delivery recorded"}
+    key = action_id(assignment["id"], "bus_inject", str(delivery))
+    if assignment.get("waiting_review_logged") == key:
+        return {"recorded": False, "reason": "already recorded",
+                "action_id": key}
+    assignment["waiting_review_logged"] = key
+    store.log_event({
+        "type": "assignment.waiting_review", "at": now(),
+        "assignment": assignment["id"], "delivery_comment_id": delivery,
+        "action_id": key,
+        "requirement_id": assignment.get("requirement_id"),
+        "revision": assignment.get("revision"),
+        "requirement_hash": assignment.get("requirement_hash"),
+        "approval_ref": assignment.get("approval_ref")})
+    return {"recorded": True, "action_id": key}
 
-    Returns ``{"refused": bool, "reason": str}`` plus, for an archived target,
-    the sid the caller must log once - or ``None`` when the action may proceed.
 
-    The order is the contract and each gate exists for its own reason:
-
-    1. **a verdict never goes to the worker it judges** - that covers the engine's
-       own routing path; a process talking to the session API directly is outside
-       this gate;
-    2. **dispatch disabled** - observe mode performs no external action;
-    3. **the target session is archived** - a refusal here is not an external
-       action and leaves no attempt behind, and it is logged **once** (archive is
-       reversible, so it is not a permanent refusal: marking the record would kill
-       a route a ``restore`` makes deliverable again).
-
-    The allowlist is checked by the caller, because its verdict carries the
-    refusal wording that policy owns.
-    """
-    origin = str(action.get("origin_role") or "")
-    target = str(action.get("target_role") or "")
-    if origin == "qa" and target == "worker":
-        return {"refused": True, "reason": "qa verdict routed to a worker",
-                "gate": "qa_to_worker"}
-    if not dispatch_enabled:
-        return {"refused": False, "reason": "dispatch disabled",
-                "gate": "disabled", "mode": mode}
-    sid = str((action.get("payload") or {}).get("sid") or "")
-    if sid and sid_archived(sid):
-        return {"refused": True, "reason": "target session is archived",
-                "gate": "archived", "sid": sid}
-    return None
+def on_delivery(ctx: DeliveryContext, index: dict, thread: str, issue: int,
+                comment: dict, delivery: dict, summary: dict) -> tuple[str, str]:
+    """Match one delivery, move its Assignment and retain the audit evidence."""
+    cid = int(comment["id"])
+    if ctx.at_mode(issue):
+        assignment, matched_by = ctx.referenced_assignment(
+            index, thread, issue, comment, delivery["name"])
+    else:
+        assignment, matched_by = asg_mod.match_delivery(
+            index, thread, delivery["name"], delivery["marker"])
+    if assignment is None:
+        if asst_delivery_mod.is_long_lived(delivery["marker"]):
+            ctx.route_assistant_delivery(index, thread, issue, comment, delivery)
+            return "delivery", ""
+        ctx.store.log_event({"type": "assignment.unmatched", "at": ctx.now(),
+                             "thread": thread, "comment_id": cid,
+                             "marker": delivery["name"], "reason": matched_by})
+        return "needs_person", f"unmatched delivery {delivery['name']!r}: {matched_by}"
+    moved = asg_mod.on_delivery(assignment, cid, delivery["name"], matched_by)
+    if moved["changed"]:
+        ctx.store.log_event({
+            "type": "assignment.delivery", "at": ctx.now(),
+            "assignment": assignment["id"], "thread": thread, "comment_id": cid,
+            "matched_by": matched_by,
+            "requirement_id": assignment.get("requirement_id"),
+            "revision": assignment.get("revision"),
+            "requirement_hash": assignment.get("requirement_hash")})
+    elif moved.get("refused"):
+        ctx.store.log_event({
+            "type": "assignment.delivery_refused", "at": ctx.now(),
+            "assignment": assignment["id"], "thread": thread,
+            "comment_id": cid, "reason": moved.get("reason")})
+        return "needs_person", str(moved.get("reason") or "delivery refused")
+    ctx.record_waiting_review(assignment)
+    return "delivery", ""

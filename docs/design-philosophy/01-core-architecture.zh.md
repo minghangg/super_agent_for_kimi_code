@@ -426,28 +426,19 @@ waiting_person / waiting_release / blocked / completed
 
 `busy` 只描述会话，不充当任务状态；后台任务未结束时 Assignment 仍为 `working`。
 
-## 九、薄派单适配层
+## 九、归档只有一条路
 
-新增 `dispatch_adapter.py`，作为引擎与工作台工具的唯一接口：
+> P6-4 已删除 `dispatch_adapter.py`。它描述的八个动词（`resolve`／`create-worker`／`create-qa`／`bind`／`send`／`fetch`／`archive`／`reconcile-close`）在 `dispatch_cli` 上根本不存在，全部返回 `unsupported_verb`，生产零调用者。
+
+现在只有一件事：**归档一个会话**。
 
 ```python
-choose_profile(assignment) -> Profile | Cooling
-prepare_assignment(input) -> Assignment
-create_worker(assignment) -> SessionRef       # 需预批
-create_qa(assignment) -> SessionRef           # 需预批
-bind_assignment(assignment) -> BindRef
-send(assignment, text_ref) -> ControlResult
-fetch(assignment) -> ReportRef
-archive(assignment, reason) -> ArchiveResult
-reconcile_close(thread) -> CloseStatus
-resolve_role_session(project, role) -> SessionRef
+engine_parts.archive.one(sid, session_api) -> (ok, error)   # 只用 direct／api
 ```
 
-要求：
-
-- 优先复用工作台 Python 函数；子进程薄封装也必须返回结构化 dict / dataclass。
-- 不靠正则解析人类 CLI 输出。
-- 返回 `ok / code / session_id / prompt_id / source / error`。
+- `ok` 只表示后端说成功；**真正是否归档由回读决定**（`close_reconcile.read_back`），因为回读是唯一有权拒绝派发的答案。
+- 失败不抛异常，返回 `(False, error)`，调用方写一条 `blocked` 行带重试计数——人可以重试的状态。
+- 新的运行时如果要做同一件事，就是替换这一个后端，不再有第二个 facade。
 
 ## 十、outbox：防漏也防重
 

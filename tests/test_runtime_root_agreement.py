@@ -29,6 +29,8 @@ sys.path.insert(0, str(ROOT))
 
 from super_agent import agent_config, at_serve, cli, config, config_paths  # noqa: E402
 
+import pytest
+
 ENGINE = ("index.json", "events.jsonl", "cursor.json", "run_heartbeat.json",
           "health.json")
 
@@ -186,3 +188,6 @@ class OneChain(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+#: ``os.chdir`` is process-wide: the lock in conftest.py serialises these.
+pytestmark = pytest.mark.chdir

@@ -16,9 +16,11 @@ unchanged.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
-from .. import at_links, at_store
+from .. import at_links, at_serve, at_store
 
 
 def question_text(verdict: dict) -> str:
@@ -57,4 +59,60 @@ def file_question(*, root, cfg: dict, thread: str, issue: int, cid: int,
                          port=at_links.port_of(cfg))
 
 
-__all__ = ["file_question", "question_text"]
+@dataclass(frozen=True)
+class AtQuestionContext:
+    """The Store, configuration and binding seams used by one AT question."""
+
+    store: object
+    cfg: dict
+    at_sid: Callable[[str], str]
+    binding_keys: Callable[[str], list[str]]
+    now: Callable[[], str]
+
+
+def host_context(host, now) -> AtQuestionContext:
+    """The Store, cfg and binding seams, bound per call.
+
+    ``at_sid`` and ``binding_keys`` stay the host's methods so an
+    instance-level override still decides which session a question goes to.
+    """
+    return AtQuestionContext(
+        store=host.store, cfg=host.cfg, at_sid=host._at_sid,
+        binding_keys=host._issue_session_keys, now=now)
+
+
+def host_file_safely(host, now, thread: str, issue: int, cid,
+                     verdict: dict) -> str:
+    """``file_safely`` with the host's seams built per call."""
+    return file_safely(host_context(host, now), thread, issue, cid, verdict)
+
+
+def file_safely(ctx: AtQuestionContext, thread: str, issue: int, cid,
+                verdict: dict) -> str:
+    """File one question, or log its failure and return an empty link."""
+    try:
+        return file_question(
+            root=ctx.store.root, cfg=ctx.cfg, thread=thread, issue=int(issue),
+            cid=int(cid), at_sid=ctx.at_sid(thread),
+            binding_keys=ctx.binding_keys(thread), verdict=verdict)
+    except OSError as exc:
+        ctx.store.log_event({
+            "type": "at.question_unfiled", "at": ctx.now(), "thread": thread,
+            "comment_id": int(cid),
+            "detail": f"{type(exc).__name__}: {exc}"})
+        return ""
+
+
+def answered(root, thread: str, comment_id) -> bool:
+    """Return whether the matching submitted answer exists under this root."""
+    for path in (Path(root) / "atserve" / "questions").glob("*.json"):
+        record = at_serve.load(root, path.stem) or {}
+        if (str(record.get("thread") or "") == thread
+                and record.get("comment_id") == comment_id
+                and record.get("submitted") is True):
+            return True
+    return False
+
+
+__all__ = ["AtQuestionContext", "answered", "file_question", "file_safely",
+           "host_context", "host_file_safely", "question_text"]

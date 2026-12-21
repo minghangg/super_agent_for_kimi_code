@@ -33,16 +33,16 @@ CLI 写单 ──► issue_transport.py ──► github/write_client.py （POST
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
-| `issues(limit=20)` | `list[int]` | 未挂起的 open 单，新到旧 |
+| `issues(limit=20)` | `list[int]` | 未挂起的 open 单，新到旧（协议层为 `IssueListing`，见「结构化契约」） |
 | `issues_with_labels(limit=20)` | `(list[int], dict)` | 一次请求同时拿标号与标签 |
 | `listing_complete()` | `bool` | 上面那次读是否覆盖了全部 open 单（只有一页） |
-| `comments(issue)` | `list[dict]` | 全量评论 |
-| `paged(issue, since_id=0, max_pages=10)` | `list[dict]` | 增量翻页，预算内 |
+| `comments(issue)` | `list[dict]` | 全量评论（协议层为 `PageResult`） |
+| `paged(issue, since_id=0, max_pages=10)` | `list[dict]` | 增量翻页，预算内（协议层为 `PageResult`） |
 | `title(issue)` | `str` | |
 | `flow(issue)` | `str` | 该单的 `flow:at`／`flow:standard` |
 | `issue_state(issue)` | `str` | `open`／`closed`／`unknown` |
 
-**评论字典的键是固定的六个**（`source.py` 的 `_normalise`）：`id`、`issue`、`body`、`author`、`created_at`、`session_key`。编排层读 `comment["id"]` 当 cid，读 `body` 解析标记（`engine_parts/consume.py:62`、`review_routes.py:76`、`at_routes.py:54`）。**加新源时这六个键必须齐**，少了 `id` 就没有游标，少了 `body` 就没有标记。
+**评论字典的键是固定的六个**（`source.py` 的 `_normalise`）：`id`、`issue`、`body`、`author`、`created_at`、`session_key`。编排层读 `comment["id"]` 当 cid，读 `body` 解析标记（`engine_parts/consume.py:62`、`review_routes.py:168`、`at_routes.py:93`）。**加新源时这六个键必须齐**，少了 `id` 就没有游标，少了 `body` 就没有标记。
 
 ### 另外三个实现
 
@@ -92,18 +92,42 @@ for cls in (BrokenSource, NullSource, LiveSource):
 
 一旦把源名拼进线程键，切换源的那一刻，同一张单会变成两个线程，所有游标从零开始，历史评论被重读一遍。provider 只能**与键并列携带**（`IssueRef.provider`），不能进键。
 
-### 契约检查（本单新增）
+### 契约检查（P6-1 起）
 
-校验分两层，**两层都不是 `isinstance`**：
+校验分两层，**两层都不是 `isinstance`**。实现分三个模块：`datasources/contract.py` 只放返回类型，`datasources/checks.py` 只放检查，`datasources/__init__.py` 放协议与适配器并 re-export 两者。
 
 | 函数 | 核什么 | 不核什么 |
 |---|---|---|
 | `check_source(src)` | `SOURCE_METHODS` 六个方法是否都是可调用属性（`callable(getattr(...))`） | 签名、返回值、评论键 |
+| `check_source(src, sample_issue=N)` | 追加：`paged()`／`comments()` 的**返回结构**（`PageResult` 五字段、六键、不完整须给 `stop_reason`） | 远端数据本身 |
+| `check_page_result(walked)` | 一次 page 走读：结构、六键、`pagination_complete`/`contiguous`/`stop_reason` | 是否覆盖某个 cursor |
+| `check_issue_listing(answer)` | `issues()` 的 `IssueListing` 形状与 `complete`/`reason` | 列表内容 |
 | `check_comments(rows)` | 调用方已持有的评论行是否带齐 `COMMENT_KEYS` 六个键 | 远端数据、分页 |
+| `check_writer(w)` | `capabilities` 里每个词是否有可调用方法、是否都在 `WRITER_CAPABILITIES` 内 | 实际写入结果 |
+| `require_capability(w, name)` | 写方法入口的一行守卫：未声明能力 ⇒ `UnsupportedCapability` | — |
+
+`sample_issue` 是可选项，因为它会发请求；`doctor` 与文档里的用法只传 source，得到纯方法名答案。
 
 `isinstance(src, IssueSource)` **会抛 `TypeError`**：`IssueSource` 没有 `@runtime_checkable`。这是有意的——`@runtime_checkable` 只比对方法名，从不读签名，所以 `def comments(self)`（少了一个参数）也会被判为合格，那正是 `fail_loud` §2.3 禁止的「看似完好」。
 
 `LiveSource`／`NullSource`／`FixtureSource` 三者都通过 `check_source`——这条断言就是「协议描述的是现状，不是设想」的证据。`BrokenSource` 不通过（缺 `flow`），按设计如此；它只实现五个方法，并**没有** `issues_with_labels`／`listing_complete`。
+
+### 结构化契约（P6-1）
+
+**完整性由返回类型声明，不由 list 的长度暗示。**
+
+| 返回 | 类型 | 五个字段／要点 |
+|---|---|---|
+| `paged()`、`comments()` | `datasources.PageResult` | `rows` / `pagination_complete` / `contiguous` / `pages` / `stop_reason` |
+| `issues()` | `datasources.IssueListing` | `numbers` / `labels` / `complete` / `reason` |
+| 写入能力 | `IssueWriter.capabilities` | `comment` / `close` / `create` / `label`；未声明 ⇒ `UnsupportedCapability` |
+
+- **普通 list 不再代表完整。** `as_page_result()`／`as_issue_listing()` 对裸 list 抛 `TypeError`。适配器要接受某个历史源的裸 list，必须在 `datasources.WHOLE_LISTING_SOURCES` 里**具名声明**该源读到的是全部列表——`FixtureSource` 声明 `complete=True`，`NullSource` 声明 `complete=False`（「没有后端」不是「读全了」）。
+- **`comments()` 不能证明全量时**：`pagination_complete=False` 且 `stop_reason` 必填；或抛错。第一页当全量是 P6-1 要消除的缺陷，`check_source(..., sample_issue=N)` 会把这种假 source 判出来（truncated-page 反例，见 `tests/test_p6_1_source_contract.py`）。
+- **兼容面**：`LiveSource`／`FixtureSource`／`NullSource`／`BrokenSource` 的行为与 `SourceError` 类型不变；`GithubIssueSource` 把 `PagedComments` 规范化成 `PageResult`，`FixtureSource` 的整份列表经具名声明仍为 `complete=True`。
+- **线程键**：仍是 `issuekey.thread_key()` 的 `owner/repo#N`；provider 只能并列携带（`IssueRef.provider`），**不进键**。
+- **Obsidian**：没有实现，也不在 `ISSUE_BACKENDS` 里；本文只把它当作「加新源」的示例。
+
 
 ## 三、加一个新的怎么加
 
@@ -114,7 +138,7 @@ for cls in (BrokenSource, NullSource, LiveSource):
    - 为什么 `paged` 不能省：增量读取是引擎每轮的实际读法，`engine_parts/collect.py` 走的就是它；只实现 `comments` 会让每轮重读全量。
    - 为什么 `title` 不能省：`brief.py:322` 的 `source.title(number)` 与 `engine.py:3532`、`:3837` 的 `self.source.title(issue)` 都在读它——**`markers.py` 不读**（`grep -c "\.title(" markers.py` 为 0）。这是 r2 写错的理由，已按真实调用点更正。
    - `issues_with_labels`、`listing_complete` 不在强制项内：那是 `LiveSource` 的增量读法，不是协议要求。
-   - **六个方法可以返回空，但不支持时必须抛错**（`NullSource.flow()` 返回 `""` 是正面例子：空串是可分辨的「没有 flow」；返回 `[]` 表示「没有评论」就不行）。
+   - **六个方法可以返回空，但不支持时必须抛错**（`NullSource.flow()` 返回 `""` 是正面例子：空串是可分辨的「没有 flow」；返回 `[]` 表示「没有评论」就不行）。P6-1 起 `comments()`／`paged()` 还必须返回带完整性声明的 `PageResult`——裸 list 会被 `as_page_result()` 拒绝，因为「第一页 = 全部」正是要消除的缺陷。
    - 核法（这段新建的源必须被判缺两个方法，不能通过）：
 
      ```bash
@@ -134,17 +158,30 @@ for cls in (BrokenSource, NullSource, LiveSource):
 5. **注册。** 若只需页面读状态，加进 `launcher_parts/backends.py` 的 `ISSUE_BACKENDS`；若要引擎整条链路可用，按下面的迁移路径落 `datasources/`。
 6. **跑契约检查。** `check_source(new_source())` 必须过；再跑 `tests/test_platform_parts.py` 之外与源相关的既有测试。
 
+### registry（P6-2：唯一入口）
+
+`datasources/registry.py` 是「provider 名 → IssueSource」的唯一决策点，现有两处 `if source == ...` 不再扩展：
+
+| provider | 读 | 写 |
+|---|---|---|
+| `github` | `LiveSource`（或指定 `cache_root` 时 `CachedLiveSource`）包进 `GithubIssueSource` | `GithubIssueWriter`（`issue_transport` 之上的一层命名） |
+| `fixture` | `FixtureSource` 包进 `GithubIssueSource` | 无（`build_writer` 抛 `UnsupportedCapability`） |
+
+- **没有 `obsidian` entry**；`build_reader("obsidian")` 抛 `UnsupportedCapability`，测试钉死。
+- **不重写**：分页、ETag、token 链一律走原实现；registry 只做包装与命名。
+- **缓存按项目隔离**：`project_reader()` 默认 `cache_root = <runtime_root>/github_cache`；两个项目不共享一份 `github_cache`（P5 的「一份 index 代表所有项目」同形缺陷）。
+- **旧入口保留**：`github.source.build(cfg)` 仍在，单项目路径继续用它，直到停止式迁移完成。
+- **新增一个源** = 一个 registry entry + 一个适配器文件；Engine/Controller 零业务分支。
+
 ### 迁移路径（本单不做，只写清）
 
-现状是 `github/` 已经在包内，缺的是**统一入口**。分三步，每步都能停：
+现状是 `github/` 已经在包内；P6-1 立了协议，P6-2 立了 registry。剩下是目录搬迁：
 
 | 步 | 动作 | 判据 |
 |---|---|---|
-| 1 | `datasources/__init__.py` 定义 `IssueSource` 协议（**本单完成**） | 三个现有源都通过 `check_source()` |
-| 2 | `github/` 挪进 `datasources/github/`，`github_source.py` 门面改指向 | 27 个测试文件的导入面不变 |
-| 3 | `issue_transport.py`／`issue_cli.py` 的写侧也收进 `datasources/github/` | `issue_cli` 只剩策略与 argparse |
-
-**为什么本单只做第 1 步**：第 2、3 步会改 27 个测试文件的导入面，属大改，与本单「零行为改动」的边界冲突。先把协议立住，迁移时每一步都有对照物。
+| 1 | `datasources/__init__.py` 定义 `IssueSource` 协议（**P6-1 完成**） | 三个现有源都通过 `check_source()` |
+| 2 | registry 包装生产源、缓存按项目隔离（**P6-2 完成**） | 同一 fixture 下 registry 与 `github.source.build` 的评论/flow/cursor 一致 |
+| 3 | `github/` 挪进 `datasources/github/`，`github_source.py` 门面改指向 | 27 个测试文件的导入面不变 |
 
 ### 反例（会被退回的写法）
 

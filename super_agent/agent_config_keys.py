@@ -53,7 +53,6 @@ ENV = {
     # workbench's" -- that dependency is what made the package unusable elsewhere.
     "charter.contract_file": "SAFKC_CHARTER_CONTRACT",
     "roles.prefixes": "SAFKC_SUPERVISOR_ALIASES",
-    "dispatch.console": "SAFKC_DISPATCH_CONSOLE",
     # #166: a deployment may point this at its own runner directory without
     # editing the private JSON (CI, a second checkout). Path rule, not a new key.
     "agent.session_root": "SAFKC_SESSION_ROOT",
@@ -100,7 +99,6 @@ DEFAULTS = {
     "charter.project_prefixes": {},
     "charter.map": {},
     "roles.prefixes": {},
-    "dispatch.console": "-m super_agent.dispatch_cli",
     # ISS-101: scheduled-task names per autostart part. Empty in the public
     # floor -- a task name is a deployment fact, and guessing one would register
     # or verify the wrong task instead of refusing.

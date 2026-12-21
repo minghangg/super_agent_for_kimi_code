@@ -29,6 +29,7 @@ Two entry points, no third:
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from . import agent_config
@@ -50,10 +51,17 @@ class SessionRootMissing(RuntimeError):
 def session_root() -> str:
     """The declared session-creation directory, or raise.
 
-    Returns the value verbatim (``~`` expanded): the caller creates a session in
-    it, and a relative value would mean whatever directory that process happened
-    to run from. An absolute declaration is the operator's decision and is not
-    second-guessed here -- the refusal in :func:`resolve` checks existence.
+    A relative value is anchored at the **workbench root** (#P1-1), never at the
+    process working directory: ``"sessions"`` in a fresh root means
+    ``<root>/sessions`` no matter which directory the dispatcher was started
+    from.
+
+    An absolute declaration is returned **verbatim** (after ``expanduser``).
+    Absolute is decided by word form -- a leading separator, a drive, or a UNC
+    prefix -- not by ``Path.is_absolute``: on Windows that answers False for
+    ``/declared/runners`` (no drive letter), which would turn a declared
+    absolute into a cwd-relative path and then re-root it on this machine's
+    drive. The value an operator wrote is the value the caller gets.
     """
     raw = str(agent_config.get(SESSION_ROOT_KEY) or "").strip()
     if not raw:
@@ -61,7 +69,54 @@ def session_root() -> str:
             f"未配置 {SESSION_ROOT_KEY}：长命会话（SR/scout/QA）的创建目录是部署事实，"
             f"不猜父目录、不猜工作台根。请在 {agent_config.config_path()} 里写 "
             f"\"agent\": {{\"session_root\": \"<绝对路径>\"}}，或用 --cwd <路径> 显式给")
-    return str(Path(raw).expanduser())
+    text = os.path.expanduser(raw)
+    if _is_absolute_form(text):
+        return text
+    return str((_workbench_base() / text).resolve())
+
+
+def _is_absolute_form(text: str) -> bool:
+    """Is ``text`` absolute by **word form**, on either platform's rules?
+
+    ``os.path.isabs`` alone is not enough, in either direction:
+
+    * on Windows it says False for a leading ``/`` (a POSIX-style absolute with
+      no drive), and that is the value a deployment migrating from another
+      machine carries;
+    * on Linux it says False for ``C:/declared/runners``, and refusing that
+      would anchor a migrated Windows path **under** the workbench root —
+      ``<root>/C:/declared/runners`` — which is neither machine's directory.
+
+    So the form is decided here, once, for both platforms: a drive letter or a
+    UNC prefix is absolute everywhere, and so is a leading separator by the
+    convention the value was written in.
+
+    A drive is matched on **word form**, not on there being a ``:`` anywhere: a
+    relative name like ``a:b`` must stay relative, so the test is "single ASCII
+    letter, colon, separator or end".
+    """
+    if os.path.isabs(text):
+        return True
+    if text.startswith(("/", "\\")):
+        return True
+    if len(text) >= 2 and text[1] == ":":
+        head = text[0]
+        if head.isascii() and head.isalpha():
+            return len(text) == 2 or text[2] in ("/", "\\")
+    return False
+
+
+def _workbench_base() -> Path:
+    """The directory a relative ``agent.session_root`` is anchored at.
+
+    The resolved workbench root; when none resolves, the private file's own
+    directory's parent (``<root>/config/agent.json`` -> ``<root>``), so a value
+    written into a root still anchors there rather than at the caller's cwd.
+    """
+    root, _source = agent_config.root()
+    if root is not None:
+        return Path(root)
+    return Path(agent_config.config_path()).parent.parent
 
 
 def resolve(spec: str | None) -> str:

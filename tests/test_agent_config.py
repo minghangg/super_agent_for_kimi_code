@@ -31,6 +31,8 @@ from pathlib import Path
 
 from super_agent import agent_config, config, session_events
 
+import pytest
+
 
 class _Isolated(unittest.TestCase):
     """Point ``$SAFKC_AGENT_CONFIG`` at a temp file (or at nothing) per test."""
@@ -167,12 +169,6 @@ class EnvironmentLayerTest(_Isolated):
         agent_config._reset_cache()
         self.assertEqual(agent_config.charter_root(), "")
 
-    def test_dispatch_console_default_points_at_this_package(self):
-        os.environ[agent_config.ENV_FILE] = str(self.root / "absent.json")
-        os.environ.pop("SAFKC_DISPATCH_CONSOLE", None)
-        agent_config._reset_cache()
-        self.assertEqual(agent_config.dispatch_console(), "-m super_agent.dispatch_cli")
-
 
 class DerivationTest(_Isolated):
     """P0-1: the derived fallback is absolute and does not follow ``cwd``.
@@ -268,21 +264,12 @@ class ConfigDeclarationTest(unittest.TestCase):
     def test_projects_is_declared(self):
         self.assertIn("projects", config.DEFAULTS["github"])
 
-    def test_dispatch_console_is_declared(self):
-        self.assertIn("console", config.DEFAULTS["engine"]["dispatch"])
-
     def test_charter_root_is_declared(self):
         self.assertIn("charter_root", config.DEFAULTS["engine"])
 
     def test_a_non_mapping_project_table_is_rejected(self):
         cfg = config.load()
         cfg["github"]["projects"] = ["not", "a", "mapping"]
-        with self.assertRaises(config.ConfigError):
-            config.validate(cfg)
-
-    def test_a_non_string_console_is_rejected(self):
-        cfg = config.load()
-        cfg["engine"]["dispatch"]["console"] = 42
         with self.assertRaises(config.ConfigError):
             config.validate(cfg)
 
@@ -538,3 +525,6 @@ class AutostartTasksTest(_Isolated):
 
 if __name__ == "__main__":
     unittest.main()
+
+#: ``os.chdir`` is process-wide: the lock in conftest.py serialises these.
+pytestmark = pytest.mark.chdir

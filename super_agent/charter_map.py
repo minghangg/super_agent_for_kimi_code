@@ -44,6 +44,16 @@ DEFAULT_CHARTER_MAP: tuple[tuple[str, str], ...] = (
 )
 
 
+def prefixes_hint(pairs) -> str:
+    """``；可用前缀：a, b`` for these pairs; ``""`` when there are none.
+
+    A refusal that only says "no charter for that name" makes the reader guess
+    the naming scheme, and a guessed name reads like a configuration fault.
+    """
+    names = sorted({str(p).strip() for p, _ in pairs or () if str(p).strip()})
+    return "；可用前缀：" + ", ".join(names) if names else ""
+
+
 def merge(configured) -> tuple[tuple[str, str], ...]:
     """``(prefix, leaf)`` pairs, longest prefix first.
 

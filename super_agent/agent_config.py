@@ -53,6 +53,7 @@ import sys
 from pathlib import Path
 
 from . import agent_config_keys as _keys
+from . import agent_config_roots as _roots
 from . import agent_config_view as _view
 from . import charter_map as _charter_map
 from . import config_paths as path_rules
@@ -116,14 +117,19 @@ WorkbenchRootMissing = _workbench_root.WorkbenchRootMissing
 _CACHE: dict | None = None
 _CACHE_PATH: str | None = None
 
+#: One-root derivation (#P1-1) lives in :mod:`super_agent.agent_config_roots`:
+#: the private file, the allowlist and the runtime under a named root, plus the
+#: per-command ``--root``. Re-exported so callers keep one import face.
+set_root_override = _roots.set_root_override
+
+
+def root_for_defaults():
+    return _roots.root_for_defaults(_shared_root())
+
 
 def config_path() -> Path:
-    """The private file this checkout would read: ``$SAFKC_AGENT_CONFIG`` or the
-    untracked ``new_workbench/config/agent.json``."""
-    raw = (os.environ.get(ENV_FILE) or "").strip()
-    if raw:
-        return Path(os.path.expanduser(raw)).resolve()
-    return CHECKOUT.joinpath(*CONFIG_REL).resolve()
+    """The private file this checkout would read (see :mod:`agent_config_roots`)."""
+    return _roots.config_path(ENV_FILE, CHECKOUT, CONFIG_REL)
 
 
 def _read(path: Path) -> dict:
@@ -224,7 +230,9 @@ def token_source() -> tuple[str, str]:
 
 
 def allowlist_file() -> str:
-    return path_rules.declared(get("github.allowlist_file"))
+    """The allowlist: declared key/env first, then ``<root>/allowlist.json`` (#P1-1)."""
+    declared = path_rules.declared(get("github.allowlist_file"))
+    return _roots.allowlist_file(declared, root_for_defaults())
 
 
 #: The neutral key name comes from :mod:`super_agent.workbench_root_declared`,
@@ -259,18 +267,9 @@ def _shared_root() -> Path | None:
 def anchor(raw=None, *, checkout=None) -> Path:
     """The directory a **relative** declared path resolves against.
 
-    ``raw`` is the declared value. Passing it lets the rule decide per value,
-    which is what keeps a pre-#81 ``new_workbench/...`` value anchored at the
-    checkout while a fresh workbench's ``config/project_env`` anchors at itself
-    (QA 7246069904). Without it the answer is the file's-shape root, which is
-    right for a document that declares no legacy value.
-
-    ``checkout`` is the directory a legacy value is measured against; ``None``
-    means this package's own. It is a **parameter, not a constant read from the
-    module**, because the rule's answer must not depend on which machine's
-    filesystem happens to have a ``new_workbench/`` directory (QA 7246370935
-    P1-A): a suite that injects a stand-in checkout proves the rule, while one
-    that reads the real checkout proves only that this laptop is configured.
+    The rule and why ``checkout`` is a parameter live in
+    :mod:`super_agent.workbench_root` (QA 7246069904, 7246370935 P1-A): a
+    pre-#81 value anchors at the checkout, a fresh workbench's at itself.
     """
     shared = _shared_root()
     return _workbench_root.anchor_for_value(
@@ -288,9 +287,11 @@ def revision_of(path) -> str:
 
 
 def state_dir(*, checkout=None) -> str:
-    """The declared session/state root, anchored at its own declared root."""
+    """The declared session/state root; unset, ``<root>/data`` (#P1-1)."""
     raw = get("paths.state_dir")
-    return path_rules.anchored(raw, anchor(raw, checkout=checkout))
+    if raw:
+        return path_rules.anchored(raw, anchor(raw, checkout=checkout))
+    return _roots.state_dir(root_for_defaults())
 
 
 def engine_state_dir(*, checkout=None) -> str:
@@ -361,10 +362,6 @@ def role_prefixes() -> dict:
     if not isinstance(table, dict):
         return {}
     return {str(k): str(v) for k, v in table.items() if str(v).strip()}
-
-
-def dispatch_console() -> str:
-    return str(get("dispatch.console") or "").strip()
 
 
 def session_archive_cmd() -> str:
@@ -442,7 +439,7 @@ __all__ = [ "DEFAULTS", "ENV", "SCHEMA_VERSION", "WORKBENCH_ENV",
            "AgentConfigError", "WorkbenchRootMissing", "allowlist_file",
            "anchor", "autostart_tasks", "charter_map",
            "charter_project_prefixes", "charter_root", "config_path",
-           "describe", "describe_redacted", "dispatch_console",
+           "describe", "describe_redacted",
            "engine_state_dir", "get", "load", "lwa_root",
            "model_profiles_file", "overrides", "project_env_dir", "projects",
            "projects_file", "quota_config", "quota_cores_dir", "revision_of",

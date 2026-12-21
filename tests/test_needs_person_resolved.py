@@ -387,32 +387,45 @@ class SaveFails(Base):
 
 
 class EntriesZero(Base):
-    """``entries=0`` means: rows at the first read, gone from disk by the save."""
+    """``entries`` counts the rows the lock-protected read actually saw.
 
-    def test_rows_cleared_between_the_two_reads(self):
+    The old case injected a second read that had lost its ``needs_person`` rows
+    between the pre-check and the save, which is how "planned 1, stored 0" was
+    reachable. P4-2 removes the window instead of observing it: one read inside
+    ``engine.pid`` feeds both the decision and the write, so the count cannot
+    describe a file that no longer exists by the time the row is stored.
+    """
+
+    def test_the_count_matches_the_rows_the_write_saw(self):
+        self.seed()
+        rc, text = self.resolve()
+        self.assertEqual(rc, 0, text)
+        stored = self.index()["needs_person_resolved"]["owner/demo#1|9100"]
+        self.assertEqual(stored["entries"], 1,
+                         "计数必须描述锁内那一次读看到的行")
+        self.assertEqual(len(self.of_type("needs_person.resolved")), 1)
+
+    def test_one_read_feeds_both_the_decision_and_the_write(self):
+        """A second read would be a window; the lock makes the count single."""
         self.seed()
         real = Store.load_index
-        calls = {"n": 0}
+        reads = {"n": 0}
 
-        def load(self_):
-            calls["n"] += 1
-            data = real(self_)
-            if calls["n"] == 2:      # the re-read just before the save
-                for rec in (data.get("issues") or {}).values():
-                    rec.pop("needs_person", None)
-            return data
+        def counting(self_):
+            reads["n"] += 1
+            return real(self_)
 
-        Store.load_index = load
+        Store.load_index = counting
         try:
             rc, text = self.resolve()
         finally:
             Store.load_index = real
-
         self.assertEqual(rc, 0, text)
-        self.assertEqual(
-            self.index()["needs_person_resolved"]["owner/demo#1|9100"]["entries"], 0)
-        self.assertEqual(len(self.of_type("needs_person.resolved")), 1)
-        self.assertEqual(len(self.of_type("needs_person.resolve_raced")), 1)
+        # pre-check + mutation read + the read-back inside the lock
+        self.assertLessEqual(reads["n"], 3,
+                             f"读次数 {reads['n']}：不该再有两读窗口的重复读")
+        self.assertEqual(len(self.of_type("needs_person.resolve_raced")), 0,
+                         "锁内没有可竞争窗口，不应再报 raced")
 
 
 class Audit(Base):

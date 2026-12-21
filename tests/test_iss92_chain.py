@@ -8,7 +8,7 @@ The chain under test is the whole message path this issue touches:
 2. **map** - ``envelope.legacy_map`` turns its legacy first line into an
    envelope, and ``envelope.from_role_of`` decides the author from the
    whitelist, never from the text;
-3. **decide** - ``engine._triage`` answers the state, and ``_dispatch`` either
+3. **decide** - ``triage.engine_triage`` answers the state, and ``_dispatch`` either
    acts or is suppressed;
 4. **record** - ``comment.processed`` lands in ``events.jsonl`` and the counter
    never moves in observe mode.
@@ -18,16 +18,16 @@ Both directions are asserted, because "0 external actions" alone cannot tell
 """
 from __future__ import annotations
 
-import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 
-from super_agent import config, decide_watch as dw, envelope
+from super_agent import config, envelope
+from super_agent import decide_watch as dw
 from super_agent.bus_client import BusClient
 from super_agent.engine import Engine
+from super_agent.engine_parts import triage as triage_mod
 from super_agent.github_source import FixtureSource
 from super_agent.store import Store
 
@@ -115,8 +115,9 @@ class Chain(unittest.TestCase):
         )
         for body, want in cases:
             with self.subTest(body=body):
-                self.assertEqual(self.engine._triage({"author": "x", "body": body})[0],
-                                 want)
+                state = triage_mod.host_triage(
+                    self.engine, lambda: "t")({"author": "x", "body": body})[0]
+                self.assertEqual(state, want)
 
     # ---------------------------------------------------------------------- 4
     def test_the_round_records_every_comment_and_acts_on_none(self):
@@ -160,7 +161,7 @@ class Chain(unittest.TestCase):
         }), encoding="utf-8")
         dw.configure(replace(saved, state_root=dw_state,
                              workspace_root=self.root,
-                             event_source=lambda: [],
+                             event_source=list,
                              heartbeat=lambda *a, **k: None,
                              # A recipient exists, so "1" means dispatched and
                              # not "queued because nobody could take it".

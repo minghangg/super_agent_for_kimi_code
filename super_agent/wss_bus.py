@@ -87,7 +87,6 @@ import json
 import os
 import random
 import re
-import shutil
 import sys
 import tempfile
 import time
@@ -2851,12 +2850,13 @@ def note_degraded(why: str = "") -> None:
 
 # --------------------------------------------------------------------- self-test
 def self_test() -> int:
-    """Forwarder: the 798-line assertion set lives in ``wss_bus_parts.self_test``.
+    """Forwarder: the assertion set lives in ``wss_bus_parts.self_test``.
 
     Split out in #138 (``worker.md`` §3.1.1: a change to an over-long file must
-    leave it smaller). The function touched no host state, so the move changed no
-    behaviour; this forwarder keeps the ``main()`` call site and every
-    ``wss_bus.self_test`` reference working.
+    leave it smaller). Kept because ``wss_bus.self_test`` is a published name;
+    it assumes the caller has isolated the root, exactly as before. The
+    ``--self-test`` flag goes through ``wss_bus_parts.self_test.run`` instead,
+    which isolates first and owns the temp root's cleanup.
     """
     from .wss_bus_parts.self_test import self_test as _run
     return _run()
@@ -3079,12 +3079,7 @@ def main(argv=None) -> int:
         return self_check()
     if args.self_test:
         from .wss_bus_parts import self_test as _st_mod
-        _cleanup = _st_mod.isolate(sys.modules[__name__])
-        try:
-            return self_test()
-        finally:
-            if _cleanup is not None:
-                shutil.rmtree(_cleanup, ignore_errors=True)
+        return _st_mod.run(sys.modules[__name__])
     if args.probe:
         return probe(sid=args.sid, keep=args.keep)
     if args.status:

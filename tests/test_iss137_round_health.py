@@ -137,12 +137,13 @@ class HealthzPublishesThem(unittest.TestCase):
         self.assertEqual(payload["carry"], {})
         self.assertEqual(payload["failed"], [])
 
-    def test_the_original_whitelist_is_unchanged(self):
+    def test_progress_fields_join_the_public_whitelist(self):
         payload = self.payload({"pid": 1, "running": True, "phase": "running",
                                 "started_at": "t", "stalled": [],
                                 "components": {}})
         self.assertEqual(set(readapi.TOP_FIELDS) - {"carry", "failed"},
-                         {"pid", "running", "phase", "started_at", "stalled"})
+                         {"pid", "running", "phase", "started_at", "stalled",
+                          "last_round_at", "round_seq"})
         for name in ("pid", "running", "phase", "started_at", "stalled",
                      "ok", "ready", "components", "failures"):
             self.assertIn(name, payload, name)

@@ -70,11 +70,12 @@ class _Base(unittest.TestCase):
 
 
 class InitPrintsAllThree(_Base):
-    def test_the_next_step_names_every_variable_it_owes(self):
+    def test_the_next_step_names_only_the_root_it_owes(self):
+        """#P1-1: one variable is the step; the other two are derived."""
         out = self.init()
-        for name in (workbench_root.WORKBENCH_ENV, agent_config.ENV_FILE,
-                     workbench_onboarding.ALLOWLIST_ENV):
-            self.assertIn(name, out, f"{name} is owed but not printed: {out}")
+        self.assertIn(workbench_root.WORKBENCH_ENV, out)
+        self.assertNotIn(agent_config.ENV_FILE + "=", out)
+        self.assertNotIn(workbench_onboarding.ALLOWLIST_ENV + "=", out)
 
     def test_the_values_point_inside_the_root_it_just_built(self):
         self.init()
@@ -91,19 +92,14 @@ class InitPrintsAllThree(_Base):
 
 class DoctorSaysWhenTheRootIsNotInUse(_Base):
     def test_a_root_alone_earns_a_warning(self):
+        """#P1-1: a root alone is now *enough*, so no variable is owed."""
         self.init()
         os.environ[workbench_root.WORKBENCH_ENV] = str(self.root)
         rc, out, err = self.run_cli(["doctor", "--source", "none"])
         text = out + err
-        self.assertIn("shell 还没指向它", text)
-        self.assertIn(agent_config.ENV_FILE, text)
-        # The subject is "a root alone earns a *warning*", i.e. this line is not
-        # one of the failures. `doctor`'s exit code covers every check, and
-        # `bus-down` is an environment fact (`engine_parts/doctor.py:202-212`),
-        # so asserting rc==0 would be asserting that a bus runs on this machine.
-        self.assertIn("shell 还没指向它", text)
-        self.assertIn("WARN", text)
-        self.assertNotIn("[FAIL] workbench", text)
+        self.assertNotIn("shell 还没指向它", text)
+        self.assertIn("config=", text)
+        self.assertIn(str(self.root), text)
 
     def test_all_three_set_earns_no_warning(self):
         self.init()
@@ -128,12 +124,18 @@ class DoctorSaysWhenTheRootIsNotInUse(_Base):
 
 
 class MissingIsAboutThisRootOnly(unittest.TestCase):
-    def test_a_variable_pointing_elsewhere_counts_as_missing(self):
+    def test_an_explicit_override_is_not_owed(self):
+        """#P1-1: the two file variables are advanced overrides, never owed."""
         owed = workbench_onboarding.missing("/one", {"github": {}}, environ={
             workbench_root.WORKBENCH_ENV: "/one",
             agent_config.ENV_FILE: "/two/config/agent.json",
             workbench_onboarding.ALLOWLIST_ENV: "/one/allowlist.json"})
-        self.assertEqual(owed, [agent_config.ENV_FILE], owed)
+        self.assertEqual(owed, [], owed)
+
+    def test_a_root_pointing_elsewhere_is_owed(self):
+        owed = workbench_onboarding.missing("/one", {"github": {}}, environ={
+            workbench_root.WORKBENCH_ENV: "/two"})
+        self.assertEqual(owed, [workbench_root.WORKBENCH_ENV], owed)
 
     @unittest.skipUnless(
         os.name == "nt",

@@ -19,6 +19,18 @@ from __future__ import annotations
 from .. import issuekey
 
 
+def allows(projects, project_for, issue, action) -> tuple[bool, str]:
+    """May this project do ``action`` on ``issue``? The allowlist's own word.
+
+    ``projects is None`` means no gate is configured, which is an allow with
+    its own sentence - not a silent pass that a later reader would mistake for
+    a granted permission.
+    """
+    if projects is None:
+        return True, "no project allowlist configured"
+    return projects.check(project_for(issue), issue, action)
+
+
 def project_for(projects: dict, issue, repo: str) -> str | None:
     """Project name that owns ``issue``; ``None`` when nothing claims it.
 

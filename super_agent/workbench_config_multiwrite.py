@@ -73,9 +73,9 @@ def _probe(directory: Path) -> str:
 
 def _is_credential(path: Path) -> bool:
     """Whether a file lands under an ``auth/`` directory (ruling §2 permissions)."""
-    from . import workbench_config_paths as paths_mod
+    from . import workbench_config_io as io_mod
 
-    return paths_mod.under_auth(path)
+    return io_mod.under_auth(path)
 
 
 def _restrict(path: Path) -> str:

@@ -15,6 +15,8 @@ legal project table, and what does it look like normalised?
 """
 from __future__ import annotations
 
+import copy
+
 from . import credential_ref
 
 SCHEMA_VERSION = 1
@@ -32,6 +34,18 @@ DEFAULT_ACTIONS = ("collect", "reconcile")
 #: tracked file: the overlay adds a deployment fact (the real repository name),
 #: it is not a second place to define project policy.
 OVERLAY_FIELDS = ("repo", "issues", "actions", "mode", "roles", "at_mode")
+
+#: Every field one project entry may carry. The four after ``at_mode`` are the
+#: ``ProjectSpec`` inputs (P3-1): without them declared here, a deployment that
+#: wrote ``rules_root`` would have been normalised to the eight old fields and
+#: the value silently dropped -- which is exactly the "looks configured, read by
+#: nothing" shape P1-2 B removed one level up.
+PROJECT_FIELDS = frozenset({
+    "repo", "cwd", "mode", "creation_mode", "issues", "actions", "roles",
+    "at_mode", "credentials", "max_active_writers",
+    # ProjectSpec inputs.
+    "rules_root", "source", "credential", "model_profile",
+})
 
 
 class AllowlistError(ValueError):
@@ -88,6 +102,11 @@ def _project(name: str, raw, default_mode: str, default_creation: str) -> dict:
     _require(isinstance(name, str) and name.strip(),
              "each project key must be a non-empty string")
     _require(isinstance(raw, dict), f"project {name!r} must be an object")
+    unknown = sorted(set(raw) - PROJECT_FIELDS - {k for k in raw
+                                                  if str(k).startswith("_")})
+    _require(not unknown,
+             f"project {name!r}: unknown field(s) {unknown}; "
+             f"known: {sorted(PROJECT_FIELDS)}")
     repo = raw.get("repo")
     _require(isinstance(repo, str) and repo.count("/") == 1
              and all(part.strip() for part in repo.split("/")),
@@ -138,7 +157,59 @@ def _project(name: str, raw, default_mode: str, default_creation: str) -> dict:
         # credential must serialize back byte-identically to what it read, or a
         # no-op save would rewrite every project in the deployment (#182 兼容).
         entry["credentials"] = {"git": git}
+    entry.update(_spec_fields(name, raw))
     return entry
+
+
+def _spec_fields(name: str, raw: dict) -> dict:
+    """The ``ProjectSpec`` inputs, carried through and shape-checked here.
+
+    ``allowlist_validate`` is the schema, so it refuses a wrong *shape* and
+    :mod:`super_agent.project_spec` decides the *meaning* (anchoring, defaults,
+    cross-project rules). Splitting them that way keeps one reader of each
+    question: a second interpretation here is how the two answers drift apart.
+
+    Absent fields stay absent, so a deployment that declares none serialises
+    back byte-identically to what it read.
+    """
+    from . import project_spec
+
+    out: dict = {}
+    rules = raw.get("rules_root")
+    if rules not in (None, ""):
+        if isinstance(rules, dict):
+            unknown = sorted(set(rules) - {"path", "anchor"})
+            _require(not unknown,
+                     f"project {name!r}: rules_root 只接受 path/anchor，实际多出 {unknown}")
+            _require(isinstance(rules.get("path"), str) and rules["path"].strip(),
+                     f"project {name!r}: rules_root.path 必须是非空字符串")
+            anchor = rules.get("anchor", "cwd")
+            _require(anchor in project_spec.ANCHORS,
+                     f"project {name!r}: rules_root.anchor 只能是 {project_spec.ANCHORS}")
+        else:
+            _require(isinstance(rules, str) and rules.strip(),
+                     f"project {name!r}: rules_root 必须是非空字符串或 {{path, anchor}}")
+        out["rules_root"] = copy.deepcopy(rules)
+    source = raw.get("source")
+    if source not in (None, ""):
+        if isinstance(source, dict):
+            unknown = sorted(set(source) - {"provider", "options"})
+            _require(not unknown,
+                     f"project {name!r}: source 只接受 provider/options，实际多出 {unknown}")
+            _require(isinstance(source.get("options", {}), dict),
+                     f"project {name!r}: source.options 必须是对象")
+        else:
+            _require(isinstance(source, str) and source.strip(),
+                     f"project {name!r}: source 必须是 provider 名或 {{provider, options}}")
+        out["source"] = copy.deepcopy(source)
+    for field in ("credential", "model_profile"):
+        value = raw.get(field)
+        if value in (None, ""):
+            continue
+        _require(isinstance(value, str) and value.strip(),
+                 f"project {name!r}: {field} 必须是非空字符串")
+        out[field] = value.strip()
+    return out
 
 
 def _git_reference(name: str, raw: dict) -> dict:
@@ -165,6 +236,7 @@ __all__ = [
     "DEFAULT_ACTIONS",
     "MODES",
     "OVERLAY_FIELDS",
+    "PROJECT_FIELDS",
     "SCHEMA_VERSION",
     "AllowlistError",
     "validate",

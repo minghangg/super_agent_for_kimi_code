@@ -41,15 +41,17 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from .. import loopback_bind
+from .. import health_projection, loopback_bind, pidlock
 from ..engine_parts.round import ROUND_FIELDS
 
 #: Every field ``/healthz`` may publish, per component. Anything else stays home.
-COMPONENT_FIELDS = ("enabled", "running", "kind", "started", "last_started_at",
-                    "last_success_at", "last_error", "overrun", "stalled", "runs")
+#: The tuple is the projection's, not a second copy: two whitelists would drift
+#: the first time a field is added to one of them.
+COMPONENT_FIELDS = health_projection.COMPONENT_FIELDS
 
 #: Published **only when the row carries it**. A recipient is a property of the
 #: one leg that resolves one, so a whitelist-wide ``null`` would claim the other
@@ -59,11 +61,11 @@ COMPONENT_FIELDS = ("enabled", "running", "kind", "started", "last_started_at",
 #: empty string on every other row would claim they all have one.
 #: ``session_problem`` (#139) is why the three session paths degraded to the
 #: engine root: the leg still runs, so it is not a failure, but it is not silent.
-OPTIONAL_COMPONENT_FIELDS = ("supervisor", "heartbeat_problem", "session_problem",
-                             "config_problem")
+OPTIONAL_COMPONENT_FIELDS = health_projection.OPTIONAL_COMPONENT_FIELDS
 
 #: Top-level fields. ``failures`` is derived, never a stored dict.
-TOP_FIELDS = ("pid", "running", "phase", "started_at", "stalled")
+TOP_FIELDS = ("pid", "running", "phase", "started_at", "stalled",
+              "last_round_at", "round_seq")
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
@@ -118,8 +120,16 @@ def redact_config(value, *, depth: int = 0):
     return value
 
 
-def health_payload(health: dict, *, failures: list | None = None) -> dict:
+def health_payload(health: dict, *, failures: list | None = None,
+                   now: float | None = None, process_state=None) -> dict:
     """Project a runner health snapshot onto the whitelist.
+
+    The verdict fields - ``engine_alive``, ``running``, ``ready``,
+    ``degraded``, ``last_error``, ``last_seen_at`` - and the component rows
+    come from :func:`super_agent.health_projection.project`, so ``/healthz`` and
+    every other status surface answer from one judge. ``now`` and
+    ``process_state`` are injectable for tests; production reads the clock and
+    the real pid probe.
 
     ``failures`` is built from the projected rows, not copied: it lists the
     components whose row says something is wrong, with the reason. A failed
@@ -138,38 +148,50 @@ def health_payload(health: dict, *, failures: list | None = None) -> dict:
     yet" must not be spelled ``collection_complete=false``, which reads as a round
     that ran and failed. Once a round has run they stay, complete or not: the
     confirmation reading is a value, not an absence.
+
+    A snapshot with no usable time has no progress evidence: it reports
+    ``engine_alive=false``, ``running=false``, ``ready=false``,
+    ``degraded=true`` and ``last_seen_at=null``. No timestamp is invented and
+    the stored ``running`` flag is not treated as proof of life.
     """
-    snap = health or {}
+    snap = health if isinstance(health, dict) else {}
+    moment = time.time() if now is None else float(now)
+    probe = pidlock.process_state if process_state is None else process_state
+    view = health_projection.project(snap, now=moment, process_state=probe)
     out = {name: snap.get(name) for name in TOP_FIELDS}
     if all(name in snap for name in ROUND_FIELDS):
         out.update({name: snap[name] for name in ROUND_FIELDS})
-    out["ok"] = not (snap.get("stalled") or False)
-    components = {}
-    bad: list[dict] = []
-    for name, row in (snap.get("components") or {}).items():
-        if not isinstance(row, dict):
-            continue
-        kept = {field: row.get(field) for field in COMPONENT_FIELDS}
-        kept.update({field: row[field] for field in OPTIONAL_COMPONENT_FIELDS
-                     if row.get(field)})
-        components[str(name)] = kept
-        reason = ""
-        if not kept.get("enabled"):
-            reason = str(kept.get("last_error") or "disabled")
-        elif kept.get("stalled"):
-            reason = "stalled"
-        elif kept.get("last_error"):
-            reason = str(kept["last_error"])
-        elif kept.get("kind") == "service" and kept.get("started") and not kept.get("running"):
-            # A service holds the loop while running; one that returned has died.
-            # A thread is allowed to be idle between rounds, hence kind-gated.
-            reason = "service returned"
+    out["ok"] = view["engine_alive"]
+    out["components"] = view["components"]
+    out["engine_alive"] = view["engine_alive"]
+    out["degraded"] = view["degraded"]
+    out["last_error"] = view["last_error"]
+    out["last_seen_at"] = view["last_seen_at"]
+    out["failures"] = list(failures if failures is not None
+                           else _component_failures(view))
+    out["running"] = view["running"]
+    out["ready"] = view["ready"]
+    return out
+
+
+def _component_failures(view: dict) -> list[dict]:
+    """Rows the projection judged faulty, in the components' own order.
+
+    ``health_projection.component_reason`` is the public function the aggregate
+    verdict itself uses, so this is one judge rendered twice, not a second opinion.
+
+    An empty ``last_error`` means the projection found **no** fault - a healthy
+    engine, a clean stop, or a snapshot whose only problem is a missing
+    timestamp. That guard is why the stopped-phase rule is not repeated here.
+    """
+    if not view.get("last_error"):
+        return []
+    bad = []
+    for name, row in view["components"].items():
+        reason = health_projection.component_reason(row)
         if reason:
             bad.append({"component": str(name), "reason": reason})
-    out["components"] = components
-    out["failures"] = list(failures if failures is not None else bad)
-    out["ready"] = bool(out["running"]) and not out["failures"]
-    return out
+    return bad
 
 
 class _Handler(BaseHTTPRequestHandler):

@@ -24,13 +24,19 @@ from pathlib import Path
 
 from . import timefmt
 from .config_defaults import DEFAULTS
+from .config_validation import ConfigError
+from .config_validation import validate_keys as _validate_keys
+from .config_validation import validate_numbers as _validate_numbers
 
 MODES = ("observe", "assist")
 SOURCES = ("none", "fixture", "live")
 
-
-class ConfigError(ValueError):
-    pass
+#: ``ConfigError`` is defined in :mod:`super_agent.config_validation` (P1-2 A) and
+#: re-exported here, because this is the module every caller already imports it
+#: from. One class, one ``except``: a second definition would split the family
+#: the CLI's rc=2 handler catches.
+__all__ = ["ConfigError", "DEFAULTS", "MODES", "SOURCES", "load", "state_root",
+           "validate"]
 
 
 def _deep_merge(base: dict, extra: dict) -> dict:
@@ -88,6 +94,9 @@ def _validate_logs(cfg: dict) -> None:
 
 
 def validate(cfg: dict) -> dict:
+    # Unknown keys first (P1-2 B): a typo like ``workbench_ui.prot`` must be
+    # named as a key error, not discovered later as "the port did nothing".
+    _validate_keys(cfg)
     mode = str(cfg.get("mode") or "").strip()
     if mode not in MODES:
         raise ConfigError(f"mode must be one of {MODES}, got {mode!r}")
@@ -103,13 +112,10 @@ def validate(cfg: dict) -> dict:
     source = str((cfg.get("github") or {}).get("source") or "").strip()
     if source not in SOURCES:
         raise ConfigError(f"github.source must be one of {SOURCES}, got {source!r}")
-    for key in ("max_event_lines", "max_outbox_lines"):
-        val = (cfg.get("store") or {}).get(key)
-        if not isinstance(val, int) or val < 10:
-            raise ConfigError(f"store.{key} must be an integer >= 10")
-    stale = (cfg.get("store") or {}).get("outbox_stale_s", 300)
-    if not isinstance(stale, (int, float)) or stale <= 0:
-        raise ConfigError("store.outbox_stale_s must be a positive number")
+    # Numeric and boolean fields: type first, then range, with the full key path
+    # in every message (P1-2 A). This includes the HTTP client policy, which
+    # used to be coerced inside ``github.client.configure``.
+    _validate_numbers(cfg)
     _validate_logs(cfg)
     # #161: the two retention sections. Optional (an absent one means the
     # shipped numbers), refused when they look configured and cannot be
@@ -172,12 +178,6 @@ def validate(cfg: dict) -> dict:
         raise ConfigError(
             "engine.session_archive_cmd 不许含反斜杠（shlex.split 会把它当转义，"
             f"argv[0] 变成错路径）：{archive_cmd!r}；模板只用正斜杠")
-    dispatch_cfg = (cfg.get("engine") or {}).get("dispatch") or {}
-    if not isinstance(dispatch_cfg, dict):
-        raise ConfigError("engine.dispatch must be a mapping")
-    dispatch_console = dispatch_cfg.get("console", "")
-    if dispatch_console is not None and not isinstance(dispatch_console, str):
-        raise ConfigError("engine.dispatch.console must be a path or '-m <module>' string")
     projects = (cfg.get("github") or {}).get("projects") or {}
     if not isinstance(projects, dict) or not all(
             isinstance(k, str) and isinstance(v, str) for k, v in projects.items()):
@@ -216,9 +216,6 @@ def validate(cfg: dict) -> dict:
     if not isinstance(liveness_interval, (int, float)) \
             or isinstance(liveness_interval, bool) or liveness_interval <= 0:
         raise ConfigError("engine.worker_liveness_interval_s must be a positive number")
-    poll = (cfg.get("github") or {}).get("poll_interval_s")
-    if not isinstance(poll, (int, float)) or poll <= 0:
-        raise ConfigError("github.poll_interval_s must be a positive number")
     held = (cfg.get("github") or {}).get("on_hold_labels", ["stage:on-hold"])
     if not isinstance(held, list) or not all(isinstance(x, str) for x in held):
         raise ConfigError("github.on_hold_labels must be a list of label strings")

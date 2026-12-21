@@ -23,11 +23,17 @@ from .procs import kill_alive as kill_alive
 from .procs import proc_cmdline as proc_cmdline
 from .procs import process_alive as process_alive
 from .procs import process_state as process_state
+from .procs import terminate_tree as terminate_tree
+from .subproc import graceful_kwargs as graceful_kwargs
+from .subproc import graceful_signal as graceful_signal
 from .subproc import quiet_kwargs as quiet_kwargs
+from .subproc import signal_pid as signal_pid
 
 #: The names both platform packages must export. ``tests/test_platform_parts.py``
 #: compares the two packages against this list and against each other.
 PUBLIC_API = (
+    "graceful_kwargs",
+    "graceful_signal",
     "is_windows",
     "lock_acquire",
     "lock_acquire_until",
@@ -37,12 +43,16 @@ PUBLIC_API = (
     "process_alive",
     "process_state",
     "quiet_kwargs",
+    "signal_pid",
+    "terminate_tree",
     "total_ram_bytes",
 )
 
 __all__ = [
     "detect",
     "filelock",
+    "graceful_kwargs",
+    "graceful_signal",
     "is_windows",
     "kill_alive",
     "lock_acquire",
@@ -55,6 +65,7 @@ __all__ = [
     "process_state",
     "procs",
     "quiet_kwargs",
+    "signal_pid",
     "sockets",
     "subproc",
     "total_ram_bytes",

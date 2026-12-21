@@ -34,6 +34,32 @@ class ClosedStates:
         return state
 
 
+def engine_state(host, issue, now) -> str:
+    """``source.issue_state`` memoised on the host's closed set.
+
+    A failed read is reported once and folded to ``unknown``, never to
+    ``closed``: an outage must not look like the end state, and only the
+    terminal answer is remembered (see the module docstring).
+    """
+    number = int(issue)
+    return host._closed_states.state(
+        number, lambda: read_state(host.source, number,
+                                   host.store.log_event, now))
+
+
+def host_state(host, now):
+    """``engine_state`` bound to a host: the seam its readers receive.
+
+    An instance-level override wins, exactly as the method it replaced did:
+    a test that sets ``engine._issue_state = lambda issue: "closed"`` still
+    decides.
+    """
+    override = getattr(host, "_issue_state", None)
+    if override is not None:
+        return override
+    return lambda issue: engine_state(host, issue, now)
+
+
 def read_state(source, number: int, log, now) -> str:
     """``source.issue_state`` with a failed read reported and folded to unknown."""
     try:

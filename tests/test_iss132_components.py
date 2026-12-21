@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -297,8 +298,10 @@ class TestHealthzIsRealHttp(Base):
     """
 
     def snapshot(self) -> dict:
-        return {"pid": 1, "running": True, "phase": "running",
+        return {"pid": os.getpid(), "running": True, "phase": "running",
                 "started_at": "2026-11-26T00:00:00Z", "stalled": [],
+                "last_loop_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                              time.gmtime()),
                 "components": {
                     "engine": {"enabled": True, "running": True, "kind": "thread",
                                "started": True, "runs": 3, "overrun": 0,
@@ -418,10 +421,11 @@ class TestHealthzIsRealHttp(Base):
         code = (
             "import sys\n"
             "sys.modules['aiohttp'] = None\n"
-            "import json, urllib.request\n"
+            "import json, os, time, urllib.request\n"
             "from super_agent.launcher_parts import readapi\n"
             f"s, t = readapi.serve(host='127.0.0.1', port={port}, snapshot=lambda: "
-            "{'pid': 1, 'running': True, 'phase': 'running', 'stalled': [],"
+            "{'pid': os.getpid(), 'running': True, 'phase': 'running', 'stalled': [],"
+            " 'last_loop_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),"
             " 'components': {}})\n"
             "try:\n"
             f"    with urllib.request.urlopen('http://127.0.0.1:{port}/healthz', timeout=5) as r:\n"
@@ -549,7 +553,8 @@ class TestLauncherWiring(Base):
     def test_idle_thread_component_is_not_a_failure(self):
         """A thread between rounds is ``running=false`` and **healthy**."""
         payload = readapi.health_payload({
-            "pid": 1, "running": True, "phase": "running", "stalled": [],
+            "pid": os.getpid(), "running": True, "phase": "running", "stalled": [],
+            "last_loop_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "components": {
                 "engine": {"enabled": True, "running": False, "kind": "thread",
                            "started": True, "last_error": "", "stalled": False,

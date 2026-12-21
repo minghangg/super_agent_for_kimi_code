@@ -241,6 +241,24 @@ class TestCleanStop(Base):
         self.assertNotIn("crashed", detail)
         self.assertIn("stopped cleanly", detail)
 
+    def test_failure_stop_preserves_its_error_and_degraded_flag(self):
+        from super_agent import health as health_mod
+        from super_agent import stopcontrol
+
+        store = self.store
+
+        class Eng:
+            def write_health(self, **fields):
+                fields["last_error"] = fields.pop("error", "")
+                health_mod.write(store.health_path, fields)
+
+        stopcontrol.mark_clean_stop(store, Eng(), reason="fatal",
+                                    error="source fatal", degraded=True)
+        snap = health_mod.read(self.store.health_path)
+        self.assertFalse(snap["running"])
+        self.assertTrue(snap["degraded"])
+        self.assertEqual(snap["last_error"], "source fatal")
+
     def test_stalled_stop_does_not_claim_a_clean_stop(self):
         """A stall must leave ``running=true``: a live thread still owns the dir."""
         from super_agent import stopcontrol

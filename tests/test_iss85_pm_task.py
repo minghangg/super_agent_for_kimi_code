@@ -29,6 +29,7 @@ from pathlib import Path
 from super_agent import config, markers, session_events
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine, TASK_PREFIX_RE
+from super_agent.engine_parts import triage as triage_mod
 from super_agent.store import Store
 
 THREAD = "owner/demo#1"
@@ -103,6 +104,10 @@ class Comments:
     def issue_state(self, issue):
         return "open"
 
+
+def _triage(engine):
+    """The module call that replaced ``engine._triage``."""
+    return triage_mod.host_triage(engine, lambda: "t")
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -212,7 +217,7 @@ class TaskBookIsIgnored(Base):
 
     def test_the_state_and_the_reason(self):
         engine = self.engine()
-        state, reason = engine._triage({"id": 1, "author": "pm",
+        state, reason = _triage(engine)({"id": 1, "author": "pm",
                                         "body": TASK_BOOK})
         self.assertEqual(state, "ignored")
         self.assertEqual(reason, "pm task book")
@@ -274,7 +279,7 @@ class ConclusionGuard(Base):
         # never change state. Only the prefix decides, and the prefix says
         # "not a state".
         engine = self.engine()
-        state, reason = engine._triage({"id": 1, "author": "pm",
+        state, reason = _triage(engine)({"id": 1, "author": "pm",
                                         "body": "[PM:TASK] 可关单 #42"})
         self.assertEqual(state, "ignored")
         self.assertEqual(reason, "pm task book")
@@ -301,7 +306,7 @@ class VerdictStillWorks(Base):
         # #75's fix stays exactly as it was: an unmarked ``[PM]`` note is
         # ignored with its own reason, not read as a task book.
         engine = self.engine()
-        state, reason = engine._triage({"id": 1, "author": "pm",
+        state, reason = _triage(engine)({"id": 1, "author": "pm",
                                         "body": "[PM] 任务书：修两条 P0"})
         self.assertEqual(state, "ignored")
         self.assertEqual(reason, "pm comment is not a verdict")
@@ -336,7 +341,7 @@ class EscalationIsNotSwallowed(Base):
                     engine = self.engine()
                     self.source.add(9100, body)
                     engine.run_once()
-                    state, reason = engine._triage(
+                    state, reason = _triage(engine)(
                         {"id": 9100, "author": "pm", "body": body})
                     self.assertEqual(state, "pm_verdict", body)
                     self.assertIn("escalation marker", reason, body)
@@ -349,7 +354,7 @@ class EscalationIsNotSwallowed(Base):
         body = "[PM:TASK] 任务书 [decision] 需要选一个方案"
         self.source.add(9100, body)
         engine.run_once()
-        state, reason = engine._triage(
+        state, reason = _triage(engine)(
             {"id": 9100, "author": "pm", "body": body})
         self.assertEqual(state, "pm_verdict")
         self.assertEqual(reason, "escalation marker '[decision]'")

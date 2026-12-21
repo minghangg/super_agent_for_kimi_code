@@ -44,12 +44,14 @@ LEVELS = {
     "unknown": ("state--unknown", "未读到"),
 }
 
-#: ``verdict -> (标签, 一句话)``, the engine's own four states.
+#: ``verdict -> (标签, 一句话)``, the engine's own five states.
 VERDICTS = {
     "healthy": ("正常", "进程活着、心跳新鲜、未降级"),
     "degraded": ("降级", "进程活着，但引擎自报 degraded"),
     "stalled": ("心跳过期", "进程在，但 last_loop_at 超过 5 分钟：按 §8 视为僵死"),
     "dead": ("未运行", "pid 不响应，或没有可读的 health.json"),
+    "stopped": ("已停止", "phase=stopped：正常停止，不是崩溃"),
+    "failed": ("失败停止", "进程已停止，但最后错误仍需处理"),
     "unknown": ("未知", "配置读不出，无法判断"),
 }
 

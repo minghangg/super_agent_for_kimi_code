@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from super_agent import config, github_source
+from super_agent import config, github_source, issuekey
 from super_agent.allowlist import ProjectAllowlist
 from super_agent.engine import Engine
 from super_agent.store import Store
@@ -229,12 +229,12 @@ class EngineCursor(Base):
         summary = engine.run_once()
         cursor = engine.store.load_cursor()["issues"]
         self.assertEqual(summary["processed"], 2)
-        cur = cursor[engine._thread_key(1)]
+        cur = cursor[issuekey.thread_key("owner/demo", 1)]
         self.assertEqual(cur, 101, "cursor only moves to the last processed id")
 
         # Second round picks up exactly where the first stopped: no gap.
         engine.run_once()
-        self.assertEqual(engine.store.load_cursor()["issues"][engine._thread_key(1)], 103)
+        self.assertEqual(engine.store.load_cursor()["issues"][issuekey.thread_key("owner/demo", 1)], 103)
 
     def test_seen_comment_ids_are_contiguous(self):
         rows = list(range(200, 206))
@@ -242,7 +242,7 @@ class EngineCursor(Base):
         engine = self.engine(src)
         engine.run_once()
         idx = engine.store.load_index()
-        self.assertEqual(idx["issues"][engine._thread_key(1)]["comments_seen"], 2)
+        self.assertEqual(idx["issues"][issuekey.thread_key("owner/demo", 1)]["comments_seen"], 2)
 
     def test_failed_page_leaves_the_cursor_alone(self):
         """Counter-example 4: a dead page is an error, never an empty listing."""

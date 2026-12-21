@@ -65,17 +65,40 @@ def _short(cmd: list[str]) -> str:
     return shown if len(shown) <= 160 else shown[:157] + "…"
 
 
-def create_session(name: str, cwd: str, timeout: int = 300) -> dict:
+def create_session(name: str, cwd: str, timeout: int = 300, spec=None,
+                   profile: str = "") -> dict:
     """Create + warm up; requires the marker **and** a sid.
 
     Returns ``{"sid", "last", "name"}``. Raises :class:`OpFailed` when the marker
     is absent, when it is present but no sid was printed, or when the command
     timed out -- each with its own sentence, because they need different next
     actions (retry, bind by hand, give up).
+
+    ``spec`` is the project the session serves (P3-2). ``cwd`` stays the
+    **execution** directory -- where the process runs -- and the spec travels
+    separately, so a QA in the shared session root still reads its own project's
+    rules.
+
+    ``profile`` is the role whose model the session should run (P3-3). It is
+    passed with ``--project`` so the profile table answers for **that** project:
+    without it the dispatcher would pick the model from the session directory's
+    basename, which is a directory policy name, not a project. ``credential_ref``
+    travels with the spec for the same reason -- one project's token must not be
+    answered for another's session.
     """
     cmd = [sys.executable, "-m", "super_agent.dispatch_cli", "--cwd", cwd,
            "--name", name, "--create-session", "--detach",
            "--timeout", str(max(30, timeout))]
+    rules = getattr(spec, "rules_root", None)
+    if spec is not None:
+        cmd += ["--project", str(getattr(spec, "key", "") or "")]
+        if rules:
+            cmd += ["--rules-root", str(rules)]
+        credential = str(getattr(spec, "credential_ref", "") or "")
+        if credential:
+            cmd += ["--credential-ref", credential]
+    if profile:
+        cmd += ["--profile", str(profile)]
     got = _run(cmd, timeout)
     blob = f"{got.stdout or ''}\n{got.stderr or ''}"
     lines = blob.strip().splitlines() or [""]

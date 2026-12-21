@@ -29,6 +29,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 import iss178_support
 from page_support import assert_m3_guards, assert_page_invariants
@@ -462,14 +463,37 @@ class TestPageSizeConstant(_Workbench):
         self.assertEqual(cache_mod.list_page_size(), source_mod.PER_PAGE)
 
     def test_the_listing_uses_the_named_page_size(self):
-        """A page size that is not ``PER_PAGE`` would make ``complete`` wrong."""
-        import inspect
+        """A page size that is not ``PER_PAGE`` would make ``complete`` wrong.
 
+        Asserted on the request the source really issues and on the value the
+        walk really receives, not on the module's source text: a rename or a
+        reformat cannot make this pass, and a hard-coded 100 cannot make it
+        fail for the wrong reason.
+        """
+        from super_agent.github import pagination as pagination_mod
         from super_agent.github import source as source_mod
 
-        body = inspect.getsource(source_mod.LiveSource._get_listing)
-        self.assertIn("PER_PAGE", body)
-        self.assertNotIn("< 100", body, "complete 判据不许再写死数字")
+        source = source_mod.LiveSource("owner/alpha", token="fake")
+        seen = {}
+
+        def fake_get(path, query=None):
+            seen["query"] = dict(query or {})
+            return []
+
+        def fake_walk(page_of, *, page_size, max_pages=None):
+            seen["page_size"] = page_size
+            return pagination_mod.PagedRows(rows=[], complete=True)
+
+        with mock.patch.object(source, "_get", fake_get), \
+             mock.patch.object(source_mod, "walk_pages", fake_walk):
+            rows, complete = source._get_listing()
+            source._issue_page(1)      # the real page fetch, with the stub GET
+        self.assertEqual((rows, complete), ([], True))
+        self.assertEqual(seen["page_size"], source_mod.PER_PAGE,
+                         "walk_pages 必须收到 self.page_size")
+        self.assertEqual(seen["query"].get("per_page"), source_mod.PER_PAGE,
+                         "请求必须带 per_page=PER_PAGE")
+        self.assertEqual(source.page_size, source_mod.PER_PAGE)
 
 
 class TestSourceRepository(_Workbench):

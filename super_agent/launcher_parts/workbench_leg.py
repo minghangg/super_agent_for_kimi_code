@@ -236,9 +236,12 @@ def register_workbench_ui(cfg, store, rn, *, runner_mod, budget, enable,
         return
 
     chosen = send_transport(cfg.get("engine") or {}, transport)
+    # The page is optional (#P4-1): a held port must not stop the engine, but
+    # the failure stays in its row and makes the aggregate ``ready`` false.
     rn.register(SECTION, lambda stop_event: _body(
         stop_event, host=host, port=port, store=store, keep=keep, rn=rn,
-        transport=chosen), kind=runner_mod.SERVICE, budget=budget)
+        transport=chosen), kind=runner_mod.SERVICE, budget=budget,
+        severity="optional")
 
 
 async def _body(stop_event, *, host, port, store, keep, rn, transport=None) -> None:

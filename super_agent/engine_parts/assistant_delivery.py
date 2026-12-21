@@ -1,41 +1,18 @@
-"""Long-lived roles whose 完工 comment has no Assignment - and must still be heard.
+"""Route long-lived-role delivery reports to the supervisor.
 
-Why this module exists (#169, user ruling 2026-11-30, point 5): a scout, steward
-or auditor delivers findings on an issue without holding an Assignment. The
-engine triages that comment as a delivery, cannot match an Assignment, files
-``assignment.unmatched`` and moves on - so the **supervisor**, the one reader
-whose next move depends on that report, was never told. The report says exactly
-what the user observed ("scout 的完工评论后，引擎自动通知 SR": in code it never
-existed).
-
-What this is not: a second delivery path. Worker and QA deliveries already reach
-their readers through the Assignment they belong to (and through the PM, which is
-where a QA verdict belongs). Adding a frame for them is the noise #143 removed.
-
-Why a **list of markers** and not the five-part ``notify`` field: measured on
-#148, worker and QA deliveries also write ``notify=supervisor``, so routing by
-that field would wake the supervisor for every worker delivery - the exact
-regression this guard exists to avoid (scout report §10.5).
-
-Why ``origin_role="engine"`` and not the role that spoke: the comment is the
-trigger, the engine is the sender. The payload names the marker and the key, so a
-reader can tell who wrote what without the routing pretending to be that role.
-
-**Its own ledger, and that is the point (#169 QA P0-1).** The first version wrote
-this frame into ``index["pm_frames"]`` - the table the PM verdict retry reads.
-Its shape was indistinguishable from a PM verdict: ``ok=False`` with an
-``exception`` key made ``_retry_pm_frames`` re-send it as a ``pm_verdict`` frame,
-and ``_settle_frame`` then wrote ``release_frames`` from ``exception=False``,
-under the *same* key a real verdict uses. Measured: the retry emitted
-``kind=pm_verdict`` carrying 交付 text, wrote ``release:thread:9001`` with
-``source="pm"``, and the real PM ``ready`` was swallowed as "this release already
-rang" - the exact loss this issue exists to remove.
-
-So the ledger is ``index["assistant_frames"]`` and the retry pass is its own
-(:func:`candidates`). A shared table plus a discriminator would put two meanings
-behind one field, which is the class of bug above.
+Input: parsed comments/markers and an explicit :class:`AssistantContext`.
+Output: records in ``index["assistant_frames"]`` and one dispatch per attempt.
+Failure: undeliverable reports produce a person row keyed by the current reason.
+Worker and QA deliveries are excluded because their Assignments already notify
+the correct reader. The engine owns dispatch; this module owns the separate
+assistant ledger and its retry pass, never the PM/release ledgers.
 """
 from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from ..store import action_id
 
 #: Delivery markers that mean "a long-lived role reported, nobody else carries
 #: it". Derived from ``role_config.DEFAULT_DELIVERY`` minus the two roles that
@@ -55,6 +32,16 @@ LONG_LIVED_MARKERS = frozenset({
 #: The index table these frames live in. One table, one reader
 #: (:func:`candidates`), one writer (:func:`route`). Never ``pm_frames``.
 TABLE = "assistant_frames"
+
+
+@dataclass(frozen=True)
+class AssistantContext:
+    """The public Store and call-time dispatch/person-notice seams."""
+
+    store: object
+    dispatch: Callable[[dict], dict]
+    note_undeliverable: Callable[..., None]
+    now: Callable[[], str]
 
 
 def is_long_lived(marker: str) -> bool:
@@ -103,13 +90,12 @@ def _table(index: dict) -> dict:
     return rows
 
 
-def route(host, index: dict, thread: str, issue: int, comment: dict,
-          delivery: dict, *, now: str, action_id) -> dict:
+def route(ctx: AssistantContext, index: dict, thread: str, issue: int,
+          comment: dict, delivery: dict) -> dict:
     """Tell the supervisor a long-lived role delivered; at most once.
 
-    ``host`` supplies ``_dispatch``, ``store`` and ``_note_undeliverable``. The
-    decision is recorded **before** the dispatch and whether or not it lands: a
-    record that only existed after a successful send would be re-created by the
+    The decision is recorded **before** the dispatch and whether or not it lands:
+    a record that only existed after a successful send would be re-created by the
     retry pass as a new decision, and "did this report ring" would depend on the
     network.
 
@@ -118,6 +104,7 @@ def route(host, index: dict, thread: str, issue: int, comment: dict,
     already answered arrives again with the same id. Measured (#169): without
     this gate the frame was sent twice on the third round.
     """
+    now = ctx.now()
     cid = int(comment["id"])
     marker = str(delivery.get("marker") or "")
     name = str(delivery.get("name") or "")
@@ -131,12 +118,12 @@ def route(host, index: dict, thread: str, issue: int, comment: dict,
     record.update({"issue": int(issue), "text": text, "marker": marker,
                    "name": name, "action_id": base})
     frames[key] = record
-    if host.store.action_attempted(base) > 0:
+    if ctx.store.action_attempted(base) > 0:
         return {"dispatched": False, "reason": "already attempted",
                 "action_id": base}
-    result = host._dispatch(action(thread, issue, cid, key, text, marker,
-                                   name, now))
-    host.store.log_event({
+    result = ctx.dispatch(action(thread, issue, cid, key, text, marker,
+                                 name, now))
+    ctx.store.log_event({
         "type": "route.decided", "at": now, "thread": thread,
         "comment_id": cid, "to": "supervisor", "origin": "assistant",
         "kind": "assistant_delivery", "marker": marker,
@@ -144,12 +131,12 @@ def route(host, index: dict, thread: str, issue: int, comment: dict,
         "refused": bool(result.get("refused")),
         "reason": result.get("reason") or "",
     })
-    return settle(host, index, key=key, record=record, result=result,
+    return settle(ctx, index, key=key, record=record, result=result,
                   thread=thread, cid=cid, issue=issue)
 
 
-def settle(host, index: dict, *, key: str, record: dict, result: dict,
-           thread: str, cid, issue) -> dict:
+def settle(ctx: AssistantContext, index: dict, *, key: str, record: dict,
+           result: dict, thread: str, cid, issue) -> dict:
     """Write one dispatch outcome: the record, and a row for a person.
 
     **This is the one place the outcome becomes readable**, and both writers
@@ -168,7 +155,7 @@ def settle(host, index: dict, *, key: str, record: dict, result: dict,
     record["refused"] = bool(result.get("refused"))
     if result.get("dispatched"):
         return result
-    host._note_undeliverable(
+    ctx.note_undeliverable(
         index, thread, cid,
         undeliverable_detail(record.get("marker"), result.get("reason")),
         issue=issue, to="supervisor",
@@ -219,3 +206,19 @@ def candidates(index: dict, *, attempted) -> list[dict]:
                     "marker": str(record.get("marker") or ""),
                     "name": str(record.get("name") or "")})
     return out
+
+
+def retry(ctx: AssistantContext, index: dict) -> int:
+    """Re-send unresolved assistant frames and settle each result in its table."""
+    sent = 0
+    for plan in candidates(index, attempted=ctx.store.action_attempted):
+        result = ctx.dispatch(action(
+            plan["thread"], int(plan["issue"] or 0), plan["cid"], plan["key"],
+            plan["text"], plan["marker"], plan["name"], ctx.now()))
+        record = (index.get(TABLE) or {}).get(plan["key"])
+        if isinstance(record, dict):
+            settle(ctx, index, key=plan["key"], record=record, result=result,
+                   thread=plan["thread"], cid=plan["cid"], issue=plan["issue"])
+            if result.get("dispatched"):
+                sent += 1
+    return sent

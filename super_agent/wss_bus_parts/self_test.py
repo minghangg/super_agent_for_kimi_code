@@ -18,22 +18,43 @@ became ``Path(_wb.__file__)`` for the same reason - the source assertions read
 The two ``--self-test`` failures present before this move are unrelated to it and
 still fail: they assert the autostart ``arguments`` contain an absolute script
 path, which does not hold in this checkout.
+
+**One entry point: :func:`run`.** The ``--self-test`` flag calls it; it isolates
+(see :func:`isolate`), runs :func:`self_test`, and removes the root it created.
+The host keeps only a thin :func:`~super_agent.wss_bus.self_test` forwarder for
+the published name, so neither the flag path nor the temp-root lifetime is
+decided in two modules.
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
-import io
 import json
 import os
 import shutil
 import tempfile
 import time
 from dataclasses import replace
-from datetime import datetime
 from pathlib import Path
 
 from .. import wss_bus as _wb
+
+
+def run(host) -> int:
+    """The ``--self-test`` entry: isolate, run the assertions, drop the root.
+
+    Cleanup belongs to the module that made the root. The host used to import
+    this module twice (once for :func:`isolate`, once for :func:`self_test`) and
+    carry its own ``shutil.rmtree``; that made the temp root's lifetime a fact
+    two modules had to agree on. ``isolate`` returns ``None`` when the caller
+    injected ``self_test_root``, and then the caller owns the directory - the
+    same rule as before, now enforced in one place.
+    """
+    root = isolate(host)
+    try:
+        return self_test()
+    finally:
+        if root is not None:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def self_test() -> int:
@@ -279,7 +300,7 @@ def self_test() -> int:
         shutil.rmtree(bind_file.parent, ignore_errors=True)
     gtmp = Path(tempfile.mkdtemp(prefix='wss_guard_'))
     _saved_paths = _wb.PATHS
-    _saved_prod = _wb._cfg().production_state_root
+    _saved_prod_fn = _wb.production_state_root
     _saved_gs = _wb.STATE.guardian_state
     try:
         _wb.PATHS = _wb.Paths(gtmp)
@@ -367,7 +388,7 @@ def self_test() -> int:
             shutil.rmtree(iso, ignore_errors=True)
     finally:
         _wb.PATHS = _saved_paths
-        _wb.production_state_root = lambda: _saved_prod
+        _wb.production_state_root = _saved_prod_fn
         _wb.STATE.guardian_state = _saved_gs
         shutil.rmtree(gtmp, ignore_errors=True)
     _mis = _wb.missing_injections(_wb.WssBusConfig())
@@ -375,7 +396,7 @@ def self_test() -> int:
     check('未注入时不静默连生产', [n for n in _mis if n in ('workspace_root', 'state_root', 'production_state_root')] != [], str(_mis))
     ktmp = Path(tempfile.mkdtemp(prefix='wss_key_'))
     _saved_paths = _wb.PATHS
-    _saved_prod = _wb._cfg().production_state_root
+    _saved_prod_fn = _wb.production_state_root
     try:
         _wb.PATHS = _wb.Paths(ktmp)
         _wb.production_state_root = lambda: ktmp
@@ -402,7 +423,7 @@ def self_test() -> int:
         _wb.DEFAULT_CONFIG = _saved_cfg
     finally:
         _wb.PATHS = _saved_paths
-        _wb.production_state_root = lambda: _saved_prod
+        _wb.production_state_root = _saved_prod_fn
         shutil.rmtree(ktmp, ignore_errors=True)
     check('healthz 有 supervisor 键三字段', 'supervisor_key_state' in src and 'last_supervisor_alarm_age_s' in src)
     check('healthz 有 guardians 段', '"guardians"' in src)
@@ -445,7 +466,7 @@ def self_test() -> int:
     h3 = Path(tempfile.mkdtemp(prefix='wss_h3_'))
     prod3 = Path(tempfile.mkdtemp(prefix='wss_h3p_'))
     _saved_paths = _wb.PATHS
-    _saved_prod = _wb._cfg().production_state_root
+    _saved_prod_fn = _wb.production_state_root
     try:
         _wb.PATHS = _wb.Paths(h3)
         _wb.production_state_root = lambda: prod3
@@ -473,7 +494,7 @@ def self_test() -> int:
         check('写恢复后标记自动清除', _wb._read_write_fail('decide_watch') is None)
     finally:
         _wb.PATHS = _saved_paths
-        _wb.production_state_root = lambda: _saved_prod
+        _wb.production_state_root = _saved_prod_fn
         shutil.rmtree(h3, ignore_errors=True)
         shutil.rmtree(prod3, ignore_errors=True)
     check('repo_full 归一化', _wb.repo_full_of('Owner/Demo') == 'owner/demo')
@@ -560,11 +581,10 @@ def isolate(host) -> Path | None:
     ``-m`` entry point died before one assertion ran, while the import path stayed
     green. ``hosts`` configures every live identity, and this module's assertions
     then patch the same objects that were isolated.
+
+    Returns the root it created, or ``None`` when ``self_test_root`` was injected
+    (the caller owns that directory); :func:`run` acts on the return value.
     """
-    return _isolate(host)
-
-
-def _isolate(host) -> Path | None:
     cfg = host._cfg()
     injected = cfg.self_test_root is not None
     root = Path(cfg.self_test_root or tempfile.mkdtemp(prefix="wss_selftest_run_"))

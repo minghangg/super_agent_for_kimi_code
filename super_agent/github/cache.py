@@ -30,6 +30,14 @@ from ..session_map_store import write_atomic
 
 CACHE_DIR = "github_cache"
 
+#: One generation of the listing: issues + labels + meta in a single file, so a
+#: reader can never pair this round's numbers with last round's labels (P7-3).
+SNAPSHOT_NAME = "snapshot.json"
+
+#: Shape of :data:`SNAPSHOT_NAME`. A reader that does not know the number must
+#: fall back to the legacy triple rather than half-understand a new layout.
+SNAPSHOT_SCHEMA = 1
+
 
 def list_page_size() -> int:
     """How many open issues one listing page holds, from the one place that says it.
@@ -70,8 +78,15 @@ def read_issues(root: Path | None = None) -> list | None:
     Kept for callers that only need the last successful snapshot. The live path
     does **not** read it to answer ``issues()``: #134 §3 says the listing is
     refreshed every round, and a cached answer here would freeze the live set.
+
+    Prefers the single-file generation (P7-3); the legacy ``issues.json`` is the
+    fallback for a cache written by an older build.
     """
-    payload = _read((root or cache_root()) / "issues.json")
+    base = root or cache_root()
+    snapshot = read_snapshot(base)
+    if snapshot is not None:
+        return list(snapshot["issues"])
+    payload = _read(base / "issues.json")
     return payload if isinstance(payload, list) else None
 
 
@@ -91,35 +106,73 @@ def write_issues(rows: list, *, labels: dict | None = None,
     ``complete`` says whether the listing covers **every** open issue. The live
     source reads one page of 100, so on a repository with more open issues than
     that a reader cannot conclude 「不在这张表里 ⇒ 已关」 — and #178 measured the
-    cost of trying: 15 closed issues reported as leftovers. ``meta.json`` keeps
-    the flag so the reader asks the question the file can answer.
+    cost of trying: 15 closed issues reported as leftovers.
 
-    ``count`` is left as the number of **rows** (open, non-held) for every
-    existing reader, and ``page`` is added beside it: that is how many issues
-    the page actually carried, held ones included. A reader deciding
-    completeness compares ``page`` with the page size — ``count`` would answer
-    about the wrong set the moment a deployment holds tickets (QA 7383222403).
-    ``repo`` is the repository the listing came from, and it is what makes the
-    snapshot attributable at all: ``labels.json`` is keyed by bare issue number,
-    so two repositories that both use 「#3」 are indistinguishable without it
-    (#178 QA 7383222403 P0-2). An older snapshot without this field answers
-    ``""`` — the reader then treats the numbers as unattributable rather than
-    guessing a repository.
+    **One generation, one file (P7-3).** The three facts used to live in
+    ``issues.json``／``labels.json``／``meta.json``, written one after another.
+    A reader that arrived between them could pair this round's numbers with last
+    round's labels, or read a ``fetched_at`` that did not describe the rows it
+    was looking at. They are now also written as a single ``snapshot.json``
+    through one atomic rename, and every reader prefers it. The three old files
+    are still written, so an older page or an operator's script keeps working;
+    nothing new should read them as a set.
+
+    ``count`` is the number of **rows** (open, non-held) and ``page`` is how many
+    issues the page actually carried, held ones included: a reader deciding
+    completeness compares ``page`` with the page size, because ``count`` would
+    answer about the wrong set the moment a deployment holds tickets.
     """
     base = root or cache_root()
-    _write(base / "issues.json", list(rows))
-    _write(base / "labels.json", {str(k): list(v or [])
-                                 for k, v in (labels or {}).items()})
-    _write(base / "meta.json", {
-        "fetched_at": time.time(), "count": len(rows),
-        "page": len(labels or {}), "etags": dict(etags or {}),
-        "complete": bool(complete), "repo": str(repo or ""),
-    })
+    rows = list(rows)
+    label_map = {str(k): list(v or []) for k, v in (labels or {}).items()}
+    total = {"fetched_at": time.time(), "count": len(rows),
+             "page": len(labels or {}), "etags": dict(etags or {}),
+             "complete": bool(complete), "repo": str(repo or "")}
+    generation = {"schema_version": SNAPSHOT_SCHEMA, "meta": total,
+                  "issues": rows, "labels": label_map}
+    # The generation first: it is the one readers prefer, so a reader that
+    # arrives during the three legacy writes still sees a coherent set.
+    _write(base / SNAPSHOT_NAME, generation)
+    _write(base / "issues.json", rows)
+    _write(base / "labels.json", label_map)
+    _write(base / "meta.json", total)
+
+
+def read_snapshot(root: Path | None = None) -> dict | None:
+    """The last successful listing as **one generation**, or ``None``.
+
+    ``{issues, labels, meta}`` where ``meta`` is the same object ``meta.json``
+    holds. A file from a different schema, or one that cannot be parsed, answers
+    ``None`` so the caller falls back to the legacy triple — a half-understood
+    generation is worse than an older but coherent one.
+    """
+    payload = _read((root or cache_root()) / SNAPSHOT_NAME)
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("schema_version") != SNAPSHOT_SCHEMA:
+        return None
+    issues = payload.get("issues")
+    labels = payload.get("labels")
+    meta = payload.get("meta")
+    if not isinstance(issues, list) or not isinstance(labels, dict):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    return {"issues": issues, "labels": labels, "meta": meta}
 
 
 def read_labels(root: Path | None = None) -> dict:
-    """``{number: labels}`` from the last issues read; ``{}`` when absent."""
-    payload = _read((root or cache_root()) / "labels.json")
+    """``{number: labels}`` from the last issues read; ``{}`` when absent.
+
+    Reads the same generation as :func:`read_issues` (P7-3), so a caller asking
+    both questions cannot see one round's numbers beside another round's labels.
+    """
+    base = root or cache_root()
+    snapshot = read_snapshot(base)
+    if snapshot is not None:
+        payload = snapshot["labels"]
+    else:
+        payload = _read(base / "labels.json")
     if not isinstance(payload, dict):
         return {}
     out = {}

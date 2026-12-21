@@ -232,9 +232,16 @@ def engine_level(engine: dict, config: dict, commit: dict) -> str:
     An unreadable mtime is ``warn``, not ``ok``: "cannot tell whether it needs a
     restart" is not "it does not", and painting it green is the same lie as a
     zero for a missing file.
+
+    A **clean stop** is ``ok`` and is checked first: ``phase: stopped`` means
+    the operator (or the launcher) ended the run, so a cold heartbeat and no
+    live pid are what a stop looks like, not a fault. Colouring it red is how
+    this page cried wolf every time the engine was deliberately stopped.
     """
     if not engine.get("found"):
         return "unknown"
+    if engine.get("verdict") == "stopped":
+        return "ok"
     if engine.get("alive") is False or engine.get("verdict") == "dead":
         return "bad"
     if engine.get("degraded"):

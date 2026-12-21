@@ -23,6 +23,7 @@ import unittest
 
 from super_agent import markers
 from super_agent.engine import Engine
+from super_agent.engine_parts import triage as triage_mod
 
 
 class MarkerParsing(unittest.TestCase):
@@ -93,8 +94,13 @@ class MarkerParsing(unittest.TestCase):
         self.assertIsNone(markers.parse_delivery("结论如下\n[SC:foo] done"))
 
 
+def classify(engine):
+    """The module call that replaced ``engine._triage``."""
+    return triage_mod.host_triage(engine, lambda: "t")
+
+
 class TriageOrder(unittest.TestCase):
-    """The four-way order, checked through the engine's own ``_triage``."""
+    """The four-way order, checked through the module's ``engine_triage``."""
 
     def engine(self, *, role="supervisor"):
         class Cfg(dict):
@@ -106,14 +112,14 @@ class TriageOrder(unittest.TestCase):
 
     def test_a_role_prefix_is_a_delivery(self):
         # #ISS-91: same branch as ``[WK:]``, no order change.
-        state, reason = self.engine()._triage({"author": "scout",
+        state, reason = classify(self.engine())({"author": "scout",
                                               "body": "[SC:foo] report"})
         self.assertEqual((state, reason), ("delivery", "marker 'foo'"))
 
     def test_the_delivery_branch_still_runs_before_the_task_book(self):
         # The reason ``PM`` is not in the prefix set: a task book must never be
         # read as a delivery named "TASK" (#ISS-91, #ISS-85).
-        state, reason = self.engine()._triage(
+        state, reason = classify(self.engine())(
             {"author": "x", "body": "[PM:TASK] ISS-91 任务书"})
         self.assertEqual((state, reason), ("ignored", "pm task book"))
 
@@ -126,34 +132,34 @@ class TriageOrder(unittest.TestCase):
                 ("[PM:TASK] ISS-91 任务书", "ignored"),
                 ("[AT] 可派单 #1 <!-- verdict: ready -->", "at_verdict")):
             with self.subTest(body=body):
-                self.assertEqual(engine._triage({"author": "x",
+                self.assertEqual(classify(engine)({"author": "x",
                                                  "body": body})[0], want)
 
     def test_delivery_beats_role_noise(self):
         engine = self.engine(role="worker")
-        state, reason = engine._triage({"author": "worker",
+        state, reason = classify(engine)({"author": "worker",
                                         "body": "[WK:worker] delivered"})
         self.assertEqual(state, "delivery", reason)
 
     def test_role_noise_still_ignored_without_a_marker(self):
         engine = self.engine(role="worker")
-        self.assertEqual(engine._triage({"author": "worker", "body": "hi"})[0],
+        self.assertEqual(classify(engine)({"author": "worker", "body": "hi"})[0],
                          "ignored")
 
     def test_escalation_marker_still_asks_a_person(self):
         engine = self.engine()
-        state, reason = engine._triage({"author": "someone",
+        state, reason = classify(engine)({"author": "someone",
                                         "body": "[decision] pick one"})
         self.assertEqual(state, "needs_person")
         self.assertIn("decision", reason)
 
     def test_plain_comment_is_logged(self):
-        self.assertEqual(self.engine()._triage({"author": "x", "body": "ok"})[0],
+        self.assertEqual(classify(self.engine())({"author": "x", "body": "ok"})[0],
                          "logged")
 
     def test_quoted_marker_in_body_still_follows_legacy_rules(self):
         engine = self.engine(role="worker")
-        state, _ = engine._triage({"author": "worker",
+        state, _ = classify(engine)({"author": "worker",
                                    "body": "reply\n[WK:other] quoted"})
         self.assertEqual(state, "ignored")
 

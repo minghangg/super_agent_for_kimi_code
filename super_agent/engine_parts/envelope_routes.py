@@ -1,25 +1,14 @@
-"""One comment's envelope, built and logged on the production path (#92, #165).
+"""Build and log one comment's envelope on the production path.
 
-Why this module exists: ``engine.py`` is at a ceiling the repo's own tests pin
-(``test_iss169_rework`` / ``test_iss156_workbench_leg`` both assert ≤ 4181 lines),
-and #165 had to grow it. Moving the two envelope methods out restores the
-ceiling **and** puts the one place that decides "what is this comment" next to
-the rule it reads, instead of between the escalation reader and the session-key
-whitelist.
-
-What stays here and what does not:
-
-* here - building the envelope from the whitelist result, and logging exactly
-  one event per comment (built / none / unknown / rejected);
-* not here - the whitelist questions themselves (``_pm_verified`` and friends).
-  They are injected through the host, because they read four different runtime
-  maps and moving them would drag the whole identity layer along.
-
-The host is passed in, never imported: this module answers one question and does
-not know how an Engine is built.
+Input: a comment, triage state and :class:`EnvelopeContext`. Output: the envelope
+and one built/none/unknown/rejected event. Identity comes only from the verified
+role seam, never from body text; legacy bare threads use ``project`` instead of
+inventing a qualified thread. The engine owns session maps and the Store.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .. import envelope, issuekey, markers
@@ -34,14 +23,23 @@ ENVELOPE_TYPES = {"delivery": "delivery", "review": "review",
                   "at_verdict": "at_verdict", "note": "note"}
 
 
+@dataclass(frozen=True)
+class EnvelopeContext:
+    """The public Store and call-time identity/project readers."""
+
+    store: object
+    verified_role: Callable[[str, dict], str]
+    project_for: Callable[[object], str | None]
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def build(host, thread: str, comment: dict, state: str) -> dict:
+def build(ctx: EnvelopeContext, thread: str, comment: dict, state: str) -> dict:
     """The message's envelope, built from the whitelist - **not from its body**.
 
-    ``from_role`` comes from the host's ``_verified_role``, which asks the four
+    ``from_role`` comes from the context's ``verified_role`` seam, which asks the
     session-key whitelists. **The body is never read for identity**: a comment
     that writes ``[WK:<somebody else's key>]`` names that key in
     ``claimed_name`` and still gets ``from_role=""``, because the whitelist said
@@ -63,13 +61,13 @@ def build(host, thread: str, comment: dict, state: str) -> dict:
         cid=int(comment.get("id") or 0),
         thread="" if bare else thread,
         thread_scope="none" if bare else "issue",
-        from_role=host._verified_role(thread, comment))
+        from_role=ctx.verified_role(thread, comment))
     if bare:
         # A legacy numeric thread names no repository, so it has no
         # ``owner/repo#N`` to validate against. It is still an issue-shaped
         # message, so it carries the coordinate in ``project`` rather than
         # pretending ``thread`` can hold a bare number (§附).
-        env["project"] = host._project_for(issue) or ""
+        env["project"] = ctx.project_for(issue) or ""
     declared = bool(env.get("type") or env.get("declared_kind"))
     if (state == "logged" and not declared
             and envelope.looks_like_marker(markers.first_line(body))):
@@ -79,7 +77,7 @@ def build(host, thread: str, comment: dict, state: str) -> dict:
     return env
 
 
-def record(host, thread: str, comment: dict, state: str) -> dict:
+def record(ctx: EnvelopeContext, thread: str, comment: dict, state: str) -> dict:
     """Log the envelope, or the refusal that stopped it - one event either way.
 
     A refusal is **visible**, which is the whole point: before this, a malformed
@@ -91,7 +89,7 @@ def record(host, thread: str, comment: dict, state: str) -> dict:
     supervisor's own action has to wake the PM, and rebuilding it there would
     read the body twice and could disagree with what was logged.
     """
-    env = build(host, thread, comment, state)
+    env = build(ctx, thread, comment, state)
     cid = int(comment.get("id") or 0)
     if not str(env.get("type") or ""):
         if str(env.get("declared_kind") or "") == "not_needed":
@@ -100,14 +98,14 @@ def record(host, thread: str, comment: dict, state: str) -> dict:
             # ``envelope.unknown`` row per receipt is the noise the user
             # rejected. One ``envelope.none`` row keeps it countable without
             # calling it a defect.
-            host.store.log_event({
+            ctx.store.log_event({
                 "type": "envelope.none", "at": _now(), "thread": thread,
                 "comment_id": cid, "action": env.get("declared_action") or "",
                 "role": env.get("declared_role") or ""})
             return env
         marker = env.get("unknown_marker") or {}
         repo, issue = issuekey.split_key(thread)
-        host.store.log_event({
+        ctx.store.log_event({
             "type": "envelope.unknown", "at": _now(), "repo": repo,
             "issue": issue if issue is not None else 0, "comment_id": cid,
             # Comes from the envelope the map built, so the line is hashed once
@@ -118,9 +116,9 @@ def record(host, thread: str, comment: dict, state: str) -> dict:
         return env
     ok, reason = envelope.validate(env)
     if not ok:
-        host.store.log_event(envelope.rejected_event(env, reason))
+        ctx.store.log_event(envelope.rejected_event(env, reason))
         return env
-    host.store.log_event({
+    ctx.store.log_event({
         "type": "envelope.built", "at": env.get("created_at"),
         "message_id": env["message_id"], "kind": env["type"],
         "thread": env["thread"], "thread_scope": env["thread_scope"],

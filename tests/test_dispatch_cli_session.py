@@ -115,5 +115,28 @@ class WarmUpReportsProgress(unittest.TestCase):
         self.assertRegex(line, r"in \d+\.\ds")
 
 
+class ReusedSessionReportsItsOwnDirectory(unittest.TestCase):
+    """``--session`` must report the session's cwd, not the caller's.
+
+    Measured 2026-12-10 during the migration acceptance: a resumed QA session
+    created in ``my_work`` was reported as running in ``safkc_rebuild`` — the
+    directory the dispatching shell happened to be in. The work landed in the
+    right place, but the report said otherwise, and a PM reading it would chase
+    the wrong tree.
+    """
+
+    def test_with_cwd_returns_the_session_directory(self):
+        info = {"title": "qa-demo-1a2b3c4d", "cwd": "D:/work/mine", "archived": False}
+        with mock.patch.object(D, "http_get", return_value={"code": 0, "data": info}),              mock.patch.object(D, "unwrap", side_effect=lambda payload, _what: payload["data"]):
+            title, cwd = D.reuse_session("http://x", "tok", "session_1", with_cwd=True)
+        self.assertEqual(title, "qa-demo-1a2b3c4d")
+        self.assertEqual(cwd, "D:/work/mine")
+
+    def test_without_the_flag_the_signature_is_unchanged(self):
+        info = {"title": "t", "cwd": "D:/w", "archived": False}
+        with mock.patch.object(D, "http_get", return_value={"code": 0, "data": info}),              mock.patch.object(D, "unwrap", side_effect=lambda payload, _what: payload["data"]):
+            self.assertEqual(D.reuse_session("http://x", "tok", "s"), "t")
+
+
 if __name__ == "__main__":
     unittest.main()

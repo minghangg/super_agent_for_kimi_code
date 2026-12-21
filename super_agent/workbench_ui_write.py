@@ -1,5 +1,10 @@
 """The write endpoints, and the three gates before any of them runs (#151).
 
+Merged in from ``workbench_ui_drain`` (2026-12-09): :func:`drain_body` and its
+two bounds. A refused verb still owes the client a drained body, and that is a
+property of *this* request surface - the same handler that answers 405 is the
+one that discards the bytes, so the two stay in one module.
+
 Why this module exists
 ----------------------
 ``workbench_ui_serve`` answers GET and refuses every writing verb with 405 — by
@@ -47,6 +52,16 @@ CSRF_HEADER = "X-SAFKC-WRITE"
 
 #: Largest write body accepted. Every plan here is a handful of fields; 64 KiB is
 #: generous for a project entry and small enough that a mistake cannot fill memory.
+
+#: Largest body a refused verb will drain (#81 M3, 4th round). A cap rather
+#: than "read whatever it claims": a client can declare any length, and
+#: reading it all would let one request hold a thread.
+MAX_DRAIN = 1 << 20
+
+#: How long a drain may block, in seconds. ``rfile.read(n)`` waits for ``n``
+#: declared bytes; a slow or stalled client never sends them, so without a
+#: deadline the 405 is never answered.
+DRAIN_TIMEOUT = 5.0
 MAX_BODY = 64 * 1024
 
 #: ``operation -> suffix``. The suffix is part of the URL because it is what
@@ -103,6 +118,48 @@ def paths() -> list[str]:
     return sorted(out)
 
 
+def drain_body(handler) -> int:
+    """Read and discard the declared body; return how many bytes were taken.
+
+    Merged here from ``workbench_ui_drain`` (2026-12-09): a refused verb still
+    has a body in flight, and leaving it unread breaks in two measured ways -
+    the client's write is reset (``ConnectionAbortedError`` in 4 of 160
+    requests), and a stalled client pins a thread for ever (50 connections, 50
+    extra threads). The two bounds answer different questions: :data:`MAX_DRAIN`
+    caps *how much*, :data:`DRAIN_TIMEOUT` caps *how long*.
+
+    The timeout is set on the **socket** and restored in a ``finally``, not on
+    the handler class: a class attribute would change every normal GET read.
+    The body is read to discard it, never parsed - a refused method must not
+    become a parser for untrusted input.
+
+    Never raises: a stalled client, a lying ``Content-Length`` and a broken
+    socket all land in the same place, and the caller's answer (405) is due
+    either way.
+    """
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        return 0
+    if length <= 0:
+        return 0
+    want = min(length, MAX_DRAIN)
+    connection = handler.connection
+    try:
+        previous = connection.gettimeout()
+    except OSError:
+        previous = None
+    try:
+        connection.settimeout(DRAIN_TIMEOUT)
+        try:
+            return len(handler.rfile.read(want))
+        finally:
+            connection.settimeout(previous)
+    except (OSError, ValueError):
+        # ``socket.timeout`` is an ``OSError``: a stalled client lands here and
+        # still gets the 405, because the answer is the caller's job.
+        return 0
+
 def read_body(handler) -> dict:
     """The request body as a JSON object, or :class:`WriteError`.
 
@@ -149,9 +206,8 @@ def read_body(handler) -> dict:
 
 def _refuse(handler, status: int, code: str, detail: str) -> None:
     """Drain the declared body, then raise. Never returns."""
-    from . import workbench_ui_drain as drain_mod
 
-    drain_mod.drain_body(handler)
+    drain_body(handler)
     raise WriteError(status, code, detail)
 
 
@@ -208,5 +264,6 @@ def dispatch(insp: dict, operation: str, suffix: str, body: dict) -> dict:
     return service.apply(root, doc, operation, body)
 
 
-__all__ = ["CSRF_HEADER", "MAX_BODY", "PREFIX", "SUFFIXES", "WriteError", "dispatch",
-           "paths", "read_body", "route", "status_for"]
+__all__ = ["CSRF_HEADER", "DRAIN_TIMEOUT", "MAX_BODY", "MAX_DRAIN", "PREFIX",
+           "SUFFIXES", "WriteError", "dispatch", "drain_body", "paths",
+           "read_body", "route", "status_for"]

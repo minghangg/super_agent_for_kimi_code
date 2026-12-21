@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 import aiohttp
 
 from .. import config
+from .. import config_validation
 
 #: Detail text kept from an error body. The old ``urlopen`` path kept 200
 #: characters; enough to name a cause, short enough to keep a log readable.
@@ -116,25 +117,21 @@ _CACHE: dict[str, _Cached] = {}
 def configure(github_cfg: dict | None = None) -> dict:
     """Adopt ``github`` config values; returns the policy actually in force.
 
-    Values are normalised, not trusted: ``"max_concurrent": 0`` from a config
-    file would otherwise build a session that can never connect. The next
-    request rebuilds session and semaphore if the cap changed, so calling this
-    while the client is in use is safe.
+    Values are **validated, not coerced** (P1-2 A). This used to normalise:
+    ``bool("false")`` read as "cache on", a negative TTL as "no caching", a cap
+    of 0 as 1, and ``int("abc")`` fell back to the shipped default. Each of those
+    turned a configuration mistake into a silently different policy, which is the
+    failure mode a gate cannot see.
+
+    Now an illegal value raises :class:`super_agent.config.ConfigError` and the
+    policy in force is **left exactly as it was** -- the mutation happens only
+    after validation, so a hot reload of a bad file keeps the last good policy
+    instead of half-applying it. The next request rebuilds session and semaphore
+    if the cap changed, so calling this while the client is in use stays safe.
     """
-    cfg = dict(github_cfg or {})
-    defaults = config.DEFAULTS["github"]
-    try:
-        ttl = float(cfg.get("local_cache_ttl_s", _POLICY["local_cache_ttl_s"]))
-    except (TypeError, ValueError):
-        ttl = float(defaults["local_cache_ttl_s"])
-    try:
-        cap = int(cfg.get("max_concurrent", _POLICY["max_concurrent"]))
-    except (TypeError, ValueError):
-        cap = int(defaults["max_concurrent"])
+    policy = config_validation.github_policy(github_cfg)
     with _LOCK:
-        _POLICY["etag_cache"] = bool(cfg.get("etag_cache", _POLICY["etag_cache"]))
-        _POLICY["local_cache_ttl_s"] = max(0.0, ttl)
-        _POLICY["max_concurrent"] = max(1, cap)
+        _POLICY.update(policy)
         return dict(_POLICY)
 
 

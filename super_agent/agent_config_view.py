@@ -63,9 +63,6 @@ def overrides(src) -> dict:
     allow = src.allowlist_file()
     if allow:
         engine["project_allowlist"] = allow
-    console = src.dispatch_console()
-    if console:
-        engine.setdefault("dispatch", {})["console"] = console
     # #147: the neutral name. The old key is the same fact under our previous
     # workbench's name; mapping it into the report is how a page comes to print a
     # word a new deployment has no reason to know. It stays readable from the

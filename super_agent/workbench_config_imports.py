@@ -42,11 +42,11 @@ def config_import(root, doc: dict, body: dict) -> dict:
       cannot dispatch, which is the whole point of the package.
 
     ``auth/`` is accepted here **and nowhere else**: every name still goes through
-    :func:`super_agent.workbench_config_paths.contained`, so ``../x`` is refused and
+    :func:`super_agent.workbench_config_io.contained`, so ``../x`` is refused and
     ``auth/…`` is allowed only because this planner asks for it.
     """
     from . import workbench_config_io as cfg_io
-    from . import workbench_config_paths as paths_mod
+    from . import workbench_config_io as io_mod
     from . import workbench_config_write as writer
 
     prepared = cfg_io.prepare_import(root, body)
@@ -59,7 +59,7 @@ def config_import(root, doc: dict, body: dict) -> dict:
     # (measured on a package whose only entry was a credential).
     documents = {name: value for name, value in files.items()
                  if isinstance(value, dict)
-                 and not paths_mod.under_auth(Path(root) / str(name))}
+                 and not io_mod.under_auth(Path(root) / str(name))}
     if not documents:
         # A package may legitimately carry **only** credentials (a rotated token, a
         # layer corrected by hand): then there is no document to diff and this is
@@ -168,21 +168,21 @@ def _with_rest(made: dict, root, files: dict, *, covered: str) -> dict:
     root-relative so the response carries no absolute path.
     """
     from . import workbench_config_io as cfg_io
-    from . import workbench_config_paths as paths_mod
+    from . import workbench_config_io as io_mod
 
     rest = []
     for name in sorted(set(files) - {covered}):
-        if paths_mod.under_auth(Path(root) / name):
+        if io_mod.under_auth(Path(root) / name):
             # ``auth/`` is assembled by :func:`_auth_rest`, which decodes it; the
             # JSON branch would re-encode a credential file as a document.
             continue
-        target, problem = paths_mod.contained(root, name)
+        target, problem = io_mod.contained(root, name)
         if problem:
             made["ok"] = False
             made["code"] = "bad_path"
             made["errors"].append(f"不接受 {name}：{problem}")
             return made
-        rest.append({"rel": paths_mod.root_label(root, target),
+        rest.append({"rel": io_mod.root_label(root, target),
                      "path": str(target),
                      "text": json.dumps(cfg_io.merge({}, files[name]),
                                         ensure_ascii=False, indent=2,
@@ -215,16 +215,16 @@ def _auth_rest(root, files: dict) -> tuple[list[dict], list[str]]:
     """
     import base64
 
-    from . import workbench_config_paths as paths_mod
+    from . import workbench_config_io as io_mod
 
     out: list[dict] = []
     errors: list[str] = []
     section = files if isinstance(files, dict) else {}
     for name in sorted(section):
         text = str(name)
-        if not paths_mod.under_auth(Path(root) / text):
+        if not io_mod.under_auth(Path(root) / text):
             continue
-        target, problem = paths_mod.contained(root, text)
+        target, problem = io_mod.contained(root, text)
         if problem:
             errors.append(f"不接受 {text}：{problem}")
             continue
@@ -242,7 +242,7 @@ def _auth_rest(root, files: dict) -> tuple[list[dict], list[str]]:
             continue
         # Kept as **bytes**: a key file is not text, and a decoded round trip
         # raises ``UnicodeEncodeError: surrogates not allowed`` on the write.
-        out.append({"rel": paths_mod.root_label(root, target),
+        out.append({"rel": io_mod.root_label(root, target),
                     "path": str(target), "data": content})
     return out, errors
 

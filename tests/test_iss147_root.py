@@ -27,6 +27,8 @@ from pathlib import Path
 
 from super_agent import agent_config, autostart, brief, workbench_root
 
+import pytest
+
 #: The files the issue names as the ones that must stop reading the key directly.
 PACKAGE = Path(workbench_root.__file__).parent
 
@@ -324,3 +326,6 @@ class Service(_Base):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+#: ``os.chdir`` is process-wide: the lock in conftest.py serialises these.
+pytestmark = pytest.mark.chdir

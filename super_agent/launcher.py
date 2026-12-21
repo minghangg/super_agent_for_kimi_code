@@ -30,10 +30,15 @@ import asyncio
 import os
 import sys
 
-from . import launcher_cli, launcher_wss, stopcontrol
+from . import failure_policy, launcher_cli, launcher_wss, stopcontrol
 from . import runner as runner_mod
 from .launcher_cli import Args
 from .pidlock import LockError, PidLock
+
+
+def _now() -> str:
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 def _state(store, action: str, **fields) -> None:
@@ -89,7 +94,8 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
                  enable_reporter: bool | None = None,
                  enable_readapi: bool | None = None,
                  enable_workbench_ui: bool | None = None,
-                 at_transport=None, supervisor: str | None = None
+                 at_transport=None, supervisor: str | None = None,
+                 headless: bool = False, project_key: str = ""
                  ) -> runner_mod.Runner:
     """Assemble the component set. Tests pass ``engine`` / ``wss_service``.
 
@@ -119,7 +125,25 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
     is threaded here rather than read from the config so ``launcher run
     --supervisor`` has a real production injection point; empty keeps the
     configuration chain, which is the normal case.
+
+    ``store.root`` is handed to the runner as ``loop_log_root`` (#208 P4-5), so
+    ``engine_loop.jsonl`` lands in the state directory and a runner built without
+    a root writes no trail at all.
+
+    ``headless`` (P5 S1) is the project-process whitelist: Engine＋C2 only. The
+    five listening legs are forced **off** here, whatever the caller passed -
+    the assembly refuses to be talked into a listener by an argument, so the
+    zero-bind property has one owner. ``project_key`` names the project for the
+    heartbeat binding (C2's ``owner``). Port requests are refused earlier, at
+    ``cmd_run``, where a non-zero exit code can say which key.
     """
+    if headless:
+        enable_wss = False
+        enable_at = False
+        enable_reporter = False
+        enable_readapi = False
+        enable_workbench_ui = False
+
     gh = cfg.get("github") or {}
     try:
         interval = float(gh.get("poll_interval_s") or 60)
@@ -132,9 +156,11 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
     if keep is not None:
         keep["engine"] = engine
 
-    rn = runner_mod.Runner(round_source=engine)
+    rn = runner_mod.Runner(round_source=engine, loop_log_root=store.root)
+    # Severity is declared here, not inside the runner (#P4-1): the engine round
+    # is the deployment's work, so its failure counts toward the stop budget.
     rn.register("engine", engine.run_once, kind=runner_mod.THREAD,
-                interval=interval, budget=budget)
+                interval=interval, budget=budget, severity="critical")
 
     if enable_wss is None:
         service, reason = build_wss_service(cfg, store)
@@ -144,10 +170,11 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
         if enable_wss and service is None:
             service, reason = build_wss_service(cfg, store)
     if enable_wss and service is not None:
-        rn.register("wss", service, kind=runner_mod.SERVICE, budget=budget)
+        rn.register("wss", service, kind=runner_mod.SERVICE, budget=budget,
+                    severity="critical")
     else:
         row = rn.register("wss", _noop_service, kind=runner_mod.SERVICE,
-                          budget=budget, enabled=False)
+                          budget=budget, enabled=False, severity="optional")
         row.health.last_error = reason
 
     from .launcher_parts import host as host_parts
@@ -155,7 +182,8 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
 
     host_parts.register_c2(cfg, store, rn, runner_mod=runner_mod, bus=bus,
                            interval=interval, budget=budget,
-                           enable=enable_decide_watch, supervisor=supervisor)
+                           enable=enable_decide_watch, supervisor=supervisor,
+                           headless=headless, owner=project_key)
     host_parts.register_at(cfg, store, rn, runner_mod=runner_mod, budget=budget,
                            enable=enable_at, transport=at_transport)
     host_parts.register_reporter(cfg, store, rn, runner_mod=runner_mod,
@@ -191,12 +219,20 @@ async def _serve_with_signals(rn: runner_mod.Runner) -> dict:
     installing before ``asyncio.run`` raises - and on Windows a SIGTERM handler
     is exactly what the stall budget is measured against. Installing inside the
     coroutine puts it on ``serve``'s own loop.
+
+    The lease guard is armed only when ``cmd_run`` attached one to the runner
+    (headless mode); ``lease_guard.arm`` answers ``None`` otherwise. A normal
+    stop cancels it, so no poll outlives the loop it was started on.
     """
+    from .launcher_parts import lease_guard
+
     stop = asyncio.Event()
     previous = stopcontrol.install_stop_handlers(stop)
+    task = lease_guard.arm(rn, stop)
     try:
         return await serve(rn, stop)
     finally:
+        await lease_guard.disarm(task)
         stopcontrol.restore_handlers(previous)
 
 
@@ -213,6 +249,16 @@ def cmd_run(args) -> int:
     if refusal is not None:
         return refusal
 
+    headless = bool(getattr(args, "headless", False))
+    bus = None
+    if headless:
+        # A project process is a **client** of the shared daemon: port requests
+        # are refused before anything binds or locks, and the bus it talks to is
+        # the shared one. Port literals and the refusal list live in launcher_cli.
+        if launcher_cli.headless_problems(cfg, force_wss=getattr(args, "wss", None)):
+            return 2
+        bus = cli_mod._bus(cfg)
+
     lock = PidLock(store.pid_path, argv=["super_agent", "launcher", "run"])
     ok, info = lock.try_acquire()
     if not ok:
@@ -228,9 +274,20 @@ def cmd_run(args) -> int:
     health: dict = {}
     try:
         rn = build_runner(cfg, store, enable_wss=args.wss, keep=held,
-                          supervisor=args.supervisor)
+                          supervisor=args.supervisor, headless=headless,
+                          bus=bus, project_key=getattr(args, "project", "") or "")
+        if headless and launcher_cli.headless_live_legs(rn):
+            return 2
         _state(store, "started", components=rn.names(),
                pid=os.getpid(), runner="launcher")
+        if headless:
+            # Attached here, read by ``_serve_with_signals``: the call shape
+            # stays ``_serve_with_signals(rn)`` so no other caller changes.
+            from .launcher_parts.lease_guard import install
+
+            rn.lease_guard_factory = install
+            rn.lease_guard_store = store
+            rn.lease_guard_log = lambda row: _state(store, "lease_guard", **row)
         health = asyncio.run(_serve_with_signals(rn))
     except LockError as exc:
         print(f"engine.pid: {exc}", file=sys.stderr)
@@ -246,24 +303,39 @@ def cmd_run(args) -> int:
 
     stalled = list(health.get("stalled") or [])
     engine = held.get("engine")
+    # The stop reason the runner recorded (#P4-1): a critical component that
+    # exhausted its budget stopped the host. It is persisted below, so the next
+    # start - and any watchdog - sees why instead of only "it is gone".
+    stop_reason = str(health.get("stop_reason") or "")
+    stop_error = str(health.get("stop_error") or "")
+    failed = bool(stop_reason) and failure_policy.is_failed(stop_reason)
     if not stalled and engine is not None:
         # QA P1-1: ``cli run`` flips running=false and writes ``run.stopped`` on
         # a clean exit; without it the launcher leaves running=true behind, and
         # ``doctor`` then reports a crash that never happened. The two entry
         # points must produce the same history.
-        stopcontrol.mark_clean_stop(store, engine, reason="signal")
+        stopcontrol.mark_clean_stop(
+            store, engine, reason=stop_reason or "signal",
+            error=stop_error, degraded=failed)
     stopcontrol.flush_state(store)
-    _state(store, "stalled" if stalled else "stopped",
-           stalled=stalled, components=health.get("components") or {})
-    print(f"launcher {'stalled' if stalled else 'stopped'}: "
-          f"phase={health.get('phase')} stalled={stalled or 'none'}")
+    outcome = "stalled" if stalled else ("failed" if failed else "stopped")
+    _state(store, outcome, stalled=stalled, reason=stop_reason,
+           error=stop_error, components=health.get("components") or {})
+    if failed:
+        # The persisted sentence the card asks for: reason, last error, rows.
+        store.log_event({"type": "launcher.failed", "at": _now(),
+                         "reason": stop_reason, "error": stop_error})
+        print(f"launcher failed: reason={stop_reason} error={stop_error}",
+              file=sys.stderr)
+    print(f"launcher {outcome}: phase={health.get('phase')} "
+          f"stalled={stalled or 'none'} reason={stop_reason or '-'}")
     if stalled:
         # The lock was kept on purpose: a live thread still owns the state dir,
         # so the next start must be refused until that thread returns.
         print("engine.pid: kept - a component thread did not return in budget",
               file=sys.stderr)
         return 4
-    return 0
+    return 1 if failed else 0
 
 
 def cmd_status(args) -> int:
@@ -283,6 +355,20 @@ def cmd_status(args) -> int:
     return 0 if info else 1
 
 
+def cmd_stop(args) -> int:
+    import json
+
+    from . import cli as cli_mod
+    from . import launcher_stop
+
+    built = Args(config=args.config, state_dir=args.state_dir,
+                 accept_empty_index=False)
+    _cfg, store = cli_mod._build(built)
+    result = launcher_stop.stop(store.root, float(args.wait_s))
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0 if result.get("ok") else 1
+
+
 def build_parser():
     """The flag surface lives in :mod:`launcher_cli` (see its docstring)."""
     return launcher_cli.build_parser()
@@ -292,6 +378,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "run":
         return cmd_run(args)
+    if args.command == "stop":
+        return cmd_stop(args)
     return cmd_status(args)
 
 

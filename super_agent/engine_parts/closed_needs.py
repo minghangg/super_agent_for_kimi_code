@@ -17,6 +17,9 @@ Three rules the decision has to keep, each learned from a real failure:
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
+
 from .. import issuekey, needs
 
 
@@ -82,3 +85,55 @@ def resolve(index: dict, rows_plan: list[tuple], *, live: set,
                          "thread": thread, "comment_id": cid,
                          "entries": entries})
     return resolved
+
+
+@dataclass(frozen=True)
+class ClosedNeedsContext:
+    """The per-process sets, Store, config and issue-state reader for one pass."""
+
+    store: object
+    cfg: dict
+    skipped: set[str]
+    live: set
+    issue_state: Callable[[object], str]
+    now: Callable[[], str]
+
+
+def host_context(host, now, issue_state) -> ClosedNeedsContext:
+    """The host's per-process sets, Store and config, bound per call.
+
+    ``issue_state`` is passed in because it already carries the host's own
+    memo and the test-override rule (see ``issue_state.host_state``).
+
+    The skipped set is created lazily and kept on the host: it is a
+    per-process memory of what has already been reported, and a second pass
+    must not repeat a row.
+    """
+    skipped = getattr(host, "_closed_resolution_skipped", None)
+    if skipped is None:
+        skipped = host._closed_resolution_skipped = set()
+    return ClosedNeedsContext(
+        store=host.store, cfg=host.cfg, skipped=skipped,
+        live=getattr(host, "_live_issues", set()),
+        issue_state=issue_state, now=now)
+
+
+def resolve_closed(ctx: ClosedNeedsContext, index: dict) -> int:
+    """Log foreign threads once, then resolve only confirmed-closed local rows."""
+    try:
+        limit = max(1, int((ctx.cfg.get("engine") or {}).get(
+            "max_closed_thread_checks") or 10))
+    except (TypeError, ValueError):
+        limit = 10
+    current_repo = issuekey.repo_full((ctx.cfg.get("github") or {}).get("repo"))
+    for thread, repo in foreign_threads(index, current_repo=current_repo):
+        if thread in ctx.skipped:
+            continue
+        ctx.skipped.add(thread)
+        ctx.store.log_event({"type": "needs_person.resolution_skipped",
+                             "at": ctx.now(), "thread": thread, "repo": repo,
+                             "current_repo": current_repo})
+    plan = pending_rows(index, current_repo=current_repo, limit=limit)
+    return resolve(
+        index, plan, live=ctx.live, issue_state=ctx.issue_state,
+        log_row=lambda row: ctx.store.log_event({"at": ctx.now(), **row}))

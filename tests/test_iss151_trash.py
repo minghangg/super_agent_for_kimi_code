@@ -169,12 +169,12 @@ class TestConsumers(_Base):
         """The bin is global: a per-project key would be a second answer."""
         from super_agent import allowlist
 
-        entry = allowlist.validate({
-            "schema_version": 1,
-            "defaults": {"mode": "observe", "creation_mode": "pm_created"},
-            "projects": {"p": {"repo": "o/r", "cwd": ".", "trash_root": "D:/x"}},
-        })["projects"]["p"]
-        self.assertNotIn("trash_root", entry)
+        with self.assertRaises(allowlist.AllowlistError):
+            allowlist.validate({
+                "schema_version": 1,
+                "defaults": {"mode": "observe", "creation_mode": "pm_created"},
+                "projects": {"p": {"repo": "o/r", "cwd": ".", "trash_root": "D:/x"}},
+            })
         self.assertNotIn("trash", json.dumps(workbench_layout.ALLOWLIST_FLOOR))
 
     def test_criterion_4_an_external_bin_is_not_in_the_backup(self):

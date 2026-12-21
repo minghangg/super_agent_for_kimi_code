@@ -30,6 +30,7 @@ otherwise answer wrongly:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from .. import markers
 
@@ -41,7 +42,23 @@ from .. import markers
 # (#ISS-85). The spelling is matched generously - case, half- and full-width
 # brackets, and both colons - because it is written by hand.
 TASK_PREFIX_RE = re.compile(
-    r"^\s*[\[［]\s*(?:PM|supervisor)\s*[:：]\s*TASK\s*[\]］]\s*", re.I)
+    r"^\s*[\[［]\s*(?:PM|supervisor)\s*[:：]\s*TASK\s*[\]］]\s*", re.IGNORECASE)
+
+
+#: The one row a ``[PM:TASK]`` line leaves when its own text reads as a
+#: conclusion - the reply somebody forgot to send as a verdict (#ISS-85).
+TASK_CONCLUSION_ROW = {
+    "type": "pm.task_book_conclusion", "level": "warn",
+    "consumers": ["doctor"],
+    "reason": "a [PM:TASK] line reads as a conclusion; "
+              "use [PM] + verdict marker"}
+
+
+def task_conclusion_row(log_event: Callable[[dict], None],
+                        now: Callable[[], str], comment: dict) -> None:
+    """Write the task-book warning for one comment, at the caller's clock."""
+    log_event({**TASK_CONCLUSION_ROW, "at": now(),
+               "comment_id": comment.get("id")})
 
 
 def triage(comment: dict, *, role: str = "", escalation=None,
@@ -126,3 +143,47 @@ def triage(comment: dict, *, role: str = "", escalation=None,
     if escalated:
         return "needs_person", f"marker {escalated!r}"
     return "logged", ""
+
+
+def host_triage(host, now) -> Callable[[dict], tuple[str, str]]:
+    """``engine_triage`` bound to a host's role, markers and event sink.
+
+    This is the one line every caller that used to say ``host._triage`` now
+    says: the classifier keeps its module, and only the host facts are bound.
+    """
+    return lambda comment: engine_triage(
+        comment, role=host.role, markers=host.markers,
+        log_event=lambda row: host.store.log_event(row), now=now)
+
+
+def engine_triage(comment: dict, *, role: str = "", markers=None,
+                  log_event=None, now=None) -> tuple[str, str]:
+    """The engine's own wiring of :func:`triage`, in one place.
+
+    Three things are host facts, not classifier rules: the role, the marker
+    table and the event sink. They are passed in - never read from a module -
+    so a test that replaces the engine's marker reader still decides what
+    escalates.
+    """
+    return triage(
+        comment, role=role,
+        escalation=(lambda text, first_line_only: escalation_marker(
+            text, markers, first_line_only=first_line_only)
+            if markers is not None else ""),
+        log_task_conclusion=lambda c: task_conclusion_row(
+            log_event, now, c))
+
+
+def escalation_marker(body: str, configured, *, first_line_only: bool = True) -> str:
+    """Return the configured marker, or the valid five-part ``告警`` action."""
+    text = str(body or "")
+    if first_line_only:
+        text = markers.first_line(text)
+        five = markers.parse_five(text)
+        if five and five.get("action_ok") and five.get("do") == "告警":
+            return "[告警]"
+    lowered = text.lower()
+    for marker in configured:
+        if marker and marker in lowered:
+            return marker
+    return ""

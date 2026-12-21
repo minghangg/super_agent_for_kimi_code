@@ -76,7 +76,7 @@ def render(data: dict) -> str:
 def inventory(rows: list) -> str:
     """判据 3: the twelve configuration items, each with the operations behind it.
 
-    Printed from :mod:`super_agent.workbench_config_inventory`, which generates the
+    Printed from :mod:`super_agent.workbench_config_charter`, which generates the
     table from the live planner list — a typed table would say "covered" about an
     operation that was renamed (QA P1-5).
     """

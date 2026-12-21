@@ -280,18 +280,43 @@ class ConfigDeclaresThePolicy(unittest.TestCase):
         self.assertEqual(gh_client.policy()["max_concurrent"], 2)
         gh_client.configure(config.DEFAULTS["github"])
 
-    def test_a_wrong_type_degrades_to_the_safe_side(self):
-        """No type check in ``config.validate``; the client normalises instead.
+    def test_a_wrong_type_is_refused_and_the_previous_policy_survives(self):
+        """P1-2 A: illegal values raise instead of degrading silently.
 
-        ``bool("false")`` is True, so a string is read as "cache on", a
-        negative TTL as "no caching", and a cap of 0 as 1. Every wrong value
-        lands on the side that still answers requests.
+        This case used to pin the opposite: ``bool("false")`` read as "cache on",
+        a negative TTL as "no caching", a cap of 0 as 1. Each turned a
+        configuration mistake into a different policy nobody chose, so the
+        answer is now a ``ConfigError`` and **no partial adoption** -- the
+        policy in force after the failure is byte-identical to the one before
+        it, which is what makes a bad hot reload keep the last good value.
         """
-        gh_client.configure({"etag_cache": "false", "local_cache_ttl_s": -5,
-                             "max_concurrent": 0})
+        gh_client.configure(config.DEFAULTS["github"])
+        before = gh_client.policy()
+        cases = [
+            ({"etag_cache": "false"}, "github.etag_cache"),
+            ({"etag_cache": 1}, "github.etag_cache"),
+            ({"local_cache_ttl_s": -5}, "github.local_cache_ttl_s"),
+            ({"local_cache_ttl_s": "300"}, "github.local_cache_ttl_s"),
+            ({"max_concurrent": 0}, "github.max_concurrent"),
+            ({"max_concurrent": "abc"}, "github.max_concurrent"),
+            ({"max_concurrent": True}, "github.max_concurrent"),
+        ]
+        for section, named in cases:
+            with self.subTest(section=section):
+                with self.assertRaises(config.ConfigError) as caught:
+                    gh_client.configure(section)
+                self.assertIn(named, str(caught.exception))
+                self.assertEqual(gh_client.policy(), before,
+                                 "a refused value must not be half-applied")
+        gh_client.configure(config.DEFAULTS["github"])
+
+    def test_a_legal_section_still_applies(self):
+        """The refusal must not cost the ordinary case."""
+        gh_client.configure({"etag_cache": False, "local_cache_ttl_s": 0,
+                             "max_concurrent": 5})
         self.assertEqual(gh_client.policy(),
-                         {"etag_cache": True, "local_cache_ttl_s": 0.0,
-                          "max_concurrent": 1})
+                         {"etag_cache": False, "local_cache_ttl_s": 0.0,
+                          "max_concurrent": 5})
         gh_client.configure(config.DEFAULTS["github"])
 
 

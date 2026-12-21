@@ -210,7 +210,8 @@ class DoctorProcess(unittest.TestCase):
             pid_path = Path("engine.pid")
 
         with mock.patch.object(doctor_mod.health, "read", return_value={
-                "running": False, "last_loop_at": "2026-11-28T18:18:35+00:00",
+                "running": False, "phase": "stopped",
+                "last_loop_at": "2026-11-28T18:18:35+00:00",
                 "pid": 4242}), \
              mock.patch.object(Path, "read_text", side_effect=OSError):
             _name, ok, detail, _level, label = doctor_mod.process(Store())

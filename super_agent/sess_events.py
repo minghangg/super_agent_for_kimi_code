@@ -47,7 +47,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config as config_mod
-from . import log_rotate, session_events, session_ledger
+from . import log_rows, log_rotate, session_events, session_ledger
 from .session_ledger import FULL_SID_RE, sid_problem  # noqa: F401  console.py 用 EV.sid_problem
 
 ENV_STATE_DIR = "SESS_EVENTS_STATE_DIR"
@@ -213,6 +213,7 @@ def last_seq(state_dir=None) -> int:
 
 
 def _count_lines(path: Path) -> int:
+    """Physical lines, markers included. Kept for callers that report size."""
     try:
         with open(path, "rb") as fh:
             return sum(1 for _ in fh)
@@ -298,13 +299,17 @@ def emit(event_type: str, *, root=None, cfg: dict | None = None, **fields) -> di
     payload = validate(event_type, dict(fields))
     path = events_path(root)
     with _FileLock(lock_path(root)):
-        if _count_lines(path) >= event_line_limit(root, cfg):
+        rows = log_rows.read_count(path)
+        if rows >= event_line_limit(root, cfg):
             _rotate(path)
+            log_rows.forget(path)
+            rows = 0
         record = {"seq": last_seq(root) + 1, "type": event_type}
         record.update(payload)
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+        log_rows.save_count(path, rows + 1)
     return record
 
 

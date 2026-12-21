@@ -19,17 +19,19 @@ the workbench layer, whether or not the workbench configured one.
 Why this module exists (ISS-95)
 -------------------------------
 Before this, the charter a fresh session read was a single file path handed to
-``dispatch_cli.charter_for()`` before it moved here. Two things were wrong with that:
-
-* the path came from the workbench, so a public checkout had no charter at all
-  and the failure was a silent empty string;
-* there was no way to keep private facts (project short names, host paths) out
-  of the general charter without forking the whole file.
+``dispatch_cli.charter_for()`` before it moved here. The path came from the
+workbench, so a public checkout had no charter at all and the failure was a
+silent empty string; and there was no way to keep private facts out of the
+general charter without forking the whole file.
 
 The rule now: **baseline always loads, supplement loads only if configured**.
 
-    baseline   <checkout>/rules/charters/<role>.md      missing ⇒ CharterMissing
+    baseline   <root>/rules/charters/<role>.md           missing ⇒ CharterMissing
     supplement <charter.supplement_root>/<role>.md      missing ⇒ normal
+
+``<root>`` is whatever :mod:`super_agent.package_resources` resolves: a source
+checkout while developing, the installed tree for a wheel. Both hold the same
+``rules/`` tree, so the rule does not depend on which shape is running.
 
 The asymmetry is the point. A missing baseline is a broken install: a session
 that never read its charter is the 2026-11-16 failure where a worker was born
@@ -46,6 +48,7 @@ import os
 from pathlib import Path
 
 from . import agent_config
+from . import package_resources
 
 #: Leaf names the built-in map may point at. A deployment can extend the map,
 #: but a leaf that is not one of these is a configuration mistake, not a file
@@ -57,7 +60,7 @@ CHARTER_DIR = "charters"
 CONTRACT_REL = Path("rules") / CHARTER_DIR / "session_contract.md"
 
 
-class CharterMissing(RuntimeError):
+class CharterMissing(package_resources.InstallIncomplete):
     """A session was about to be created without its baseline charter.
 
     Deliberately an exception rather than an empty return: the caller must
@@ -74,14 +77,17 @@ class CharterMissing(RuntimeError):
 def baseline_root() -> Path:
     """Where the general charters live.
 
-    ``charter.baseline_root`` when configured, else ``<checkout>/rules/charters``.
-    The fallback is a public path on purpose: a fresh clone must be able to
-    create a session, and the charters ship with the package.
+    ``charter.baseline_root`` when configured, else the shipped tree that
+    :mod:`super_agent.package_resources` resolves. That resolver answers for
+    both shapes -- a source checkout and an installed wheel -- so the fallback
+    is not "assume a checkout": an installed wheel that carries no ``rules/``
+    reports a missing baseline instead of pointing at a directory that cannot
+    exist.
     """
     raw = str(agent_config.get("charter.baseline_root") or "").strip()
     if raw:
         return Path(os.path.expanduser(raw)).resolve()
-    return (Path(__file__).resolve().parents[1] / "rules" / CHARTER_DIR).resolve()
+    return package_resources.rules_root() / CHARTER_DIR
 
 
 def supplement_root() -> str:
@@ -118,7 +124,7 @@ def contract_file() -> str:
     if explicit:
         path = Path(os.path.expanduser(explicit))
         return str(path) if path.is_file() else ""
-    shipped = Path(__file__).resolve().parents[1] / CONTRACT_REL
+    shipped = package_resources.root() / CONTRACT_REL
     return str(shipped) if shipped.is_file() else ""
 
 
@@ -157,14 +163,12 @@ def project_root(cwd: str = "", raw=None) -> str:
     """Where one project's own role charters live; ``""`` if none.
 
     ``charter.project_root`` wins when set. Otherwise the answer is derived from
-    the project's ``cwd`` -- ``<cwd>/.kimi/rules`` -- because a project already
-    keeps its own rules there (measured: six repositories on this machine), and
-    one project has one PM, so the derivation is deterministic rather than a
-    guess. No ``cwd`` and no declaration means no project layer: only the roles
-    that work inside a project can read one, and they always know where it is.
+    the project's ``cwd`` -- ``<cwd>/.kimi/rules``. No ``cwd`` and no declaration
+    means no project layer: only the roles that work inside a project can read
+    one, and they always know where it is.
 
-    ``raw`` is the declared value; omitted means "read this process's config",
-    the same split :func:`repo_root` documents (#179).
+    Superseded by :class:`~super_agent.project_spec.ProjectSpec` for callers that
+    have one (P3-2); kept for the legacy derivation and for the config page.
     """
     if raw is None:
         raw = str(agent_config.get("charter.project_root") or "").strip()
@@ -199,10 +203,9 @@ REPO_BOUND = ("supervisor", "scout", "reviewer", "auditor", "planner", "analyst"
 def _bound_role(name: str) -> str:
     """``worker``/``qa``/``at``/``pm``, or ``repo`` for everything else.
 
-    The session name decides, longest prefix first, and a name that starts with
-    none of them is ``repo``: the shorter layer set is the safe default, because
-    reading one project's rules into a deployment-level session is the error
-    that stays invisible.
+    The name prefix decides; anything else is ``repo`` -- the shorter layer set
+    is the safe default, because reading a project's rules into a
+    deployment-level session is the error that stays invisible.
     """
     low = str(name or "").strip().lower()
     for prefix, role in PROJECT_PREFIXES:
@@ -225,7 +228,8 @@ def _role_file(root: str, leaf: str) -> str:
     return str(candidate) if candidate.is_file() else ""
 
 
-def charter_layers(name: str, cwd: str = "", *, repo=None, project=None) -> list[str]:
+def charter_layers(name: str, cwd: str = "", *, repo=None, project=None,
+                   spec=None) -> list[str]:
     """Every rule file this session reads, in order, with fixed positions.
 
     ``[contract, baseline, workbench, project]`` -- a layer with nothing to
@@ -233,25 +237,22 @@ def charter_layers(name: str, cwd: str = "", *, repo=None, project=None) -> list
     always the workbench layer. The baseline must exist; everything else may be
     absent (#191 判据 1: 3 layers for repo-bound roles, 4 for project-bound).
 
-    ``cwd`` is the project directory, needed only for the derived
-    ``charter.project_root``. A project-bound session always has one; a
-    repo-bound session has none and therefore no project layer.
+    **Three directories, three questions** (P3-2): ``cwd`` is where the process
+    runs and nothing more; ``spec`` is which project the session serves. A QA in
+    the shared session root still reads its own project's ``qa.md``, because the
+    layer comes from ``spec.rules_root`` and the identity from ``spec.key``.
+    ``spec`` omitted keeps the old derivation from ``cwd``.
 
     ``repo``/``project`` are the declared roots when the caller holds a
-    **document** rather than this process's config (the configuration page
-    inspects another deployment); omitted, they are resolved from the config, so
-    every existing caller keeps its answer. This is also how the page answers
-    「this value, if saved, gives this layer list」 before anything is written.
-
-    Raises :class:`CharterMissing` for the same reasons
-    :func:`charter_files` always did -- an unmapped name, a missing baseline
-    file, a missing baseline root. Reading a session's charter is not a place
-    where "no file" may silently become "no rules".
+    **document** rather than this process's config; omitted, they are resolved
+    from the config. Raises :class:`CharterMissing` for an unmapped name, a
+    missing baseline file, or a missing baseline root -- reading a session's
+    charter is not a place where "no file" may become "no rules".
     """
     leaf = leaf_for(name)
     if not leaf:
         raise CharterMissing(
-            f"会话名 {name!r} 没有对应的章程（charter.map 未命中任何前缀）",
+            f"会话名 {name!r} 没有对应的章程（charter.map 未命中任何前缀）" + agent_config._charter_map.prefixes_hint(agent_config.charter_map()),
             name=name)
 
     root = baseline_root()
@@ -267,16 +268,26 @@ def charter_layers(name: str, cwd: str = "", *, repo=None, project=None) -> list
               _role_file(repo_root(repo), leaf),
               ""]
     if _bound_role(name) in PROJECT_BOUND:
-        layers[3] = _role_file(project_root(cwd, project), leaf)
+        layers[3] = project_layer(leaf, cwd, project, spec)
     return layers
+
+
+def project_layer(leaf: str, cwd: str = "", project=None, spec=None) -> str:
+    """The project layer: ``spec.rules_root`` when a spec is given, else ``cwd``.
+
+    A spec with no ``rules_root`` answers ``""``: "this project declared no
+    rules" is a fact the spec established. Repo-bound roles never get here.
+    """
+    if spec is None:
+        return _role_file(project_root(cwd, project), leaf)
+    root = getattr(spec, "rules_root", None)
+    return _role_file(str(root) if root else "", leaf)
 
 
 def leaf_for(name: str) -> str:
     """The charter file name for a session name; ``""`` when the map has no hit.
 
-    The map is prefix-based and ordered, longest prefix first, so
-    ``pm-<project>`` wins over a bare ``pm`` entry. ``agent_config.charter_map()``
-    already returns the merged (built-in + configured) table in order.
+    Prefix-based and ordered longest first, so ``pm-<project>`` wins over ``pm``.
     """
     low = str(name or "").strip().lower()
     if not low:

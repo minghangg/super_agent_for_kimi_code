@@ -35,10 +35,10 @@ from pathlib import Path
 #: matter how large it got. The entries below the marker are recorded at the size
 #: they had the day the blind spot closed.
 BASELINE = {
-    "engine.py": 5787,
+    "engine.py": 1458,
     "wss_bus.py": 4289,
-    "decide_watch.py": 4237,
-    "dispatch_cli.py": 1537,
+    "decide_watch.py": 2180,
+    "dispatch_cli.py": 1321,
     "console.py": 1436,
     "cli.py": 1385,
     "reporter.py": 1350,
@@ -47,11 +47,30 @@ BASELINE = {
     "direct.py": 1141,
     "autostart.py": 933,
     "assignments.py": 932,
-    "store.py": 821,
+    "store.py": 613,
+    # ``store_outbox`` was first measured after P4-7-B moved the counter file in
+    # (recorded in both tables below so the entry is not read as a new file).
+    "store_outbox.py": 394,
+    # ``at_routes`` was under the target until P4-7 moved the AT watchdog's
+    # engine-side reading into it; this is its first measurement. The entry sits
+    # in both tables so it is not read as a new file. Lower it, never raise it.
+    "engine_parts/at_routes.py": 364,
+    # P4-7 moved the archive adapter/session-API choice in here, which pushed
+    # ``archive`` past the target. First measurement; lower it, never raise it.
+    "engine_parts/archive.py": 365,
+    # P4-7 merged the thin config helpers in (workbench_config_paths into
+    # ``io``, workbench_config_inventory into ``charter``), which pushed both
+    # past the target. First measurement; lower them, never raise them.
+    "workbench_config_charter.py": 413,
+    "workbench_config_io.py": 455,
     # ---- first measured in #164, when the scan became recursive -----------
     "decide_watch_parts/liveness.py": 790,
     "monitor.py": 624,
     "wss_bus_parts/self_test.py": 611,
+    # P4-7-C moved the self-test out of ``decide_watch``. It is the same debt in
+    # a new file: recorded, so the split is not blocked for being the size the
+    # old module already was. Lower it, never raise it.
+    "decide_watch_selftest.py": 836,
     "ctx_gate.py": 603,
     "brief.py": 578,
     "requirements.py": 549,
@@ -63,6 +82,16 @@ BASELINE = {
     "envelope.py": 412,
     "bus.py": 398,
     "requirement_cli.py": 376,
+    # The S2 child-config generator crossed the line when the fleet bring-up
+    # (2026-12-14) gave the spec a mode and policy lists to carry: 299 logic
+    # lines at HEAD, first measurement over the target. Recorded, not split:
+    # the user ruled (2026-12-14) that hitting the number must not shatter a
+    # complete feature. Lower it, never raise it.
+    "project_process.py": 390,
+    # Same bring-up, same ruling: the P3-1 spec grew mode/issues/actions/roles
+    # parsers and crossed with its sibling. First measurement over the target;
+    # lower it, never raise it.
+    "project_spec.py": 385,
 }
 
 #: Code lines (no blanks, no ``#``-only lines) at the moment that metric started
@@ -75,10 +104,10 @@ BASELINE = {
 #: comments explain *why*, and deleting them to hit a number is the loss the rule
 #: exists to prevent. These are current values, not historical peaks.
 CODE_BASELINE = {
-    "engine.py": 3485,
+    "engine.py": 1113,
     "wss_bus.py": 2526,
-    "decide_watch.py": 2638,
-    "dispatch_cli.py": 1214,
+    "decide_watch.py": 1662,
+    "dispatch_cli.py": 991,
     "console.py": 1170,
     "cli.py": 896,
     "reporter.py": 1011,
@@ -87,11 +116,21 @@ CODE_BASELINE = {
     "direct.py": 908,
     "autostart.py": 752,
     "assignments.py": 777,
-    "store.py": 675,
+    "store.py": 462,
+    # ``store_outbox`` carried the machine before P4-7-B and was never recorded
+    # because it stayed under the target. The counters moved in and pushed it
+    # over 300 logic lines; this is its first measurement. Lower it, never raise
+    # it.
+    "store_outbox.py": 323,
+    "engine_parts/at_routes.py": 321,
+    "engine_parts/archive.py": 304,
+    "workbench_config_charter.py": 314,
+    "workbench_config_io.py": 330,
     # ---- first measured in #164, when the scan became recursive -----------
     "decide_watch_parts/liveness.py": 623,
     "monitor.py": 521,
     "wss_bus_parts/self_test.py": 592,
+    "decide_watch_selftest.py": 691,
     "ctx_gate.py": 488,
     "brief.py": 488,
     "requirements.py": 471,
@@ -103,6 +142,9 @@ CODE_BASELINE = {
     "envelope.py": 323,
     "requirement_cli.py": 322,
     "bus.py": 311,
+    # First measurement, paired with the BASELINE entries above (2026-12-14).
+    "project_process.py": 315,
+    "project_spec.py": 315,
 }
 
 

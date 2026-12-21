@@ -349,8 +349,8 @@ class Dedupe(Base):
 
         ``_mark_blocked(cid=55)`` goes into the assignment's ``tombstone``, and
         ``store.mark_uncertain`` writes an outbox record that carries the
-        delivery id *only* in ``input_ref`` (``Store._transition`` never copies
-        ``comment_id`` on this path). Without reading ``input_ref`` the two rows
+        delivery id *only* in ``input_ref`` (``StoreOutbox._transition`` never
+        copies ``comment_id`` on this path). Without reading ``input_ref`` the two rows
         can never share a signature and the same failure is shown twice.
 
         The record is produced by the real store, so if the store ever starts

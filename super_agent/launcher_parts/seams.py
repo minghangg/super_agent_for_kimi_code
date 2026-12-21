@@ -97,23 +97,45 @@ def steer_transport(sid: str, text: str):
     return direct.steer(sid, text)
 
 
-def boot_id() -> str:
-    """The daemon's boot id, or ``""`` when it is down (which is not an error)."""
-    try:
-        from .. import wss_bus
-
-        return str((wss_bus.bus_health() or {}).get("boot_id") or "")
-    except Exception:                   # noqa: BLE001
-        return ""
+def _is_local(bus) -> bool:
+    """Is ``bus`` the in-process daemon module (the legacy host), not a client?"""
+    return getattr(bus, "__name__", "") == "super_agent.wss_bus"
 
 
-def thresholds():
-    from .. import wss_bus
+def boot_id(bus=None, *, headless: bool = False) -> str:
+    """The daemon's boot id through the **shared client** (S0).
 
-    return wss_bus.guardian_thresholds()
+    ``bus`` is the controller-injected client; ``None`` keeps the legacy meaning
+    "the in-process daemon module" and only that. In headless mode there is no
+    in-process daemon, so ``None`` refuses (:class:`~super_agent.bus_client.BusError`)
+    instead of reporting ``""`` - an empty boot id makes every heartbeat look
+    like a fresh daemon. An injected client that cannot answer also raises; only
+    the legacy local module may answer ``""`` while it is not running.
+    """
+    from .. import bus_client
+
+    resolved = bus if bus is not None else bus_client.resolve_bus(
+        None, headless=headless, role="seams.boot_id")
+    return bus_client.boot_id_of(
+        resolved, role="seams.boot_id", local_empty=_is_local(resolved))
 
 
-def patrol_module(bus, *, dw=None):
+def thresholds(bus=None, *, headless: bool = False) -> dict:
+    """The heartbeat registry through the shared client (S0). Never returns ``{}``.
+
+    A dead daemon raises :class:`~super_agent.bus_client.BusError`; returning an
+    empty table would make ``write_heartbeat`` a no-op for every name and silently
+    switch the guardian checks off. ``None`` means the legacy in-process daemon
+    module, and headless mode refuses that meaning.
+    """
+    from .. import bus_client
+
+    resolved = bus if bus is not None else bus_client.resolve_bus(
+        None, headless=headless, role="seams.thresholds")
+    return bus_client.threshold_map(resolved, role="seams.thresholds")
+
+
+def patrol_module(bus, *, dw=None, headless: bool = False):
     """The module whose guardian registry the patrol reads (#138 P0-1).
 
     Production's only launcher entry calls ``build_runner`` **without** ``bus``
@@ -125,31 +147,47 @@ def patrol_module(bus, *, dw=None):
     ``c2.config()`` already falls back to ``wss_bus`` when ``bus is None``, but the
     fallback only reached ``event_source``. Resolving it here keeps one answer for
     "which module owns the registry" instead of a second copy in the leg.
+
+    Headless mode has no in-process registry to fall back to (S0): it refuses
+    (:class:`~super_agent.bus_client.BusError`) rather than registering the
+    heartbeat into a module nobody serves.
     """
+    from .. import bus_client
+
     if bus is not None:
         return bus
+    if headless:
+        raise bus_client.BusError(
+            "seams.patrol_module: headless 模式必须注入共享 bus，拒绝回落本地 wss_bus")
     if dw is None:
         from .. import decide_watch as dw
-    source = getattr(getattr(dw, "_cfg")(), "event_source", None)
+    source = getattr(dw._cfg(), "event_source", None)
     if source is not None:
         return source
-    from .. import wss_bus
-
-    return wss_bus
+    return bus_client.local_daemon()
 
 
-def heartbeat(store_root: Path):
-    """A heartbeat writer bound to **this** state root on every beat."""
+def heartbeat(store_root: Path, *, bus=None, headless: bool = False,
+              owner: str = ""):
+    """A heartbeat writer bound to **this** state root on every beat.
+
+    ``bus`` is threaded through to :func:`thresholds`/:func:`boot_id` so a
+    headless project process reads the shared daemon's registry instead of a
+    local module (S0). ``owner`` is the process's project key, which
+    :func:`wss_heartbeat.bind` uses to refuse a second project overwriting the
+    first one's binding inside one process.
+    """
     from .. import wss_heartbeat
 
     def write(name: str, extra: dict | None = None) -> None:
         try:
-            wss_heartbeat.bind(thresholds=thresholds,
+            wss_heartbeat.bind(thresholds=lambda: thresholds(bus, headless=headless),
                                state_root=lambda: Path(store_root),
-                               boot_id=boot_id, log=lambda _msg: None)
+                               boot_id=lambda: boot_id(bus, headless=headless),
+                               log=lambda _msg: None, owner=owner)
             wss_heartbeat.write_heartbeat(name, extra)
         except Exception:               # noqa: BLE001  a beat never kills a round
-            pass
+            return
 
     return write
 
@@ -244,7 +282,8 @@ def workspace_root(cfg: dict) -> Path:
 
 
 def config(cfg: dict, store, *, bus=None, port: int = 0,
-           wait: float | None = None):
+           wait: float | None = None, headless: bool = False,
+           owner: str = ""):
     """The complete ``DecideWatchConfig`` for this launcher. No guesswork.
 
     Assembled here rather than in ``c2`` (#138 rework): every injection this
@@ -260,22 +299,36 @@ def config(cfg: dict, store, *, bus=None, port: int = 0,
     session files. **Assembly never raises** (P0-1): an undeclared session root
     degrades through :func:`seams.session_files_or_engine_root`, and the reason
     reaches the health row via ``register_c2``.
+
+    ``bus=None`` means the legacy in-process daemon module; ``headless=True``
+    has no such module and refuses it (S0). The port resolves through
+    :data:`bus_client.PORT` - the one place the literal lives.
     """
+    from .. import bus_client
     from .. import decide_watch as dw
 
-    if bus is None:
-        from .. import wss_bus as bus
+    room = cfg.get("engine") or {}
+    resolved_bus = bus if bus is not None else bus_client.resolve_bus(
+        None, headless=headless, role="seams.config")
+    if owner:
+        # Claimed here, not on the first beat: a fleet that hands two projects
+        # to one heartbeat module is refused at assembly, where the caller can
+        # see it, instead of inside a beat whose failure is swallowed.
+        from .. import wss_heartbeat
+
+        wss_heartbeat.claim(owner)
 
     state = Path(store.root)
     paths = session_files_or_engine_root(cfg, state)
     workspace = workspace_root(cfg)
-    engine_cfg = cfg.get("engine") or {}
-    resolved_port = int(port or getattr(bus, "PORT", 58800))
+    # 0 is not a port: an unconfigured local module and an uninjected client
+    # both answer 0, so the documented default is the only usable answer.
+    resolved_port = int(port or getattr(resolved_bus, "PORT", 0) or bus_client.PORT)
     waits = float(wait if wait is not None
-                  else (engine_cfg.get("decide_watch_wait_s") or DEFAULT_WAIT_S))
+                  else (room.get("decide_watch_wait_s") or DEFAULT_WAIT_S))
 
     def inject(path: str, body: dict, port_=0):
-        return bus.bus_post(path, body, port=port_ or resolved_port)
+        return resolved_bus.bus_post(path, body, port=port_ or resolved_port)
 
     return dw.DecideWatchConfig(
         state_root=state,
@@ -283,8 +336,9 @@ def config(cfg: dict, store, *, bus=None, port: int = 0,
         bind_path=paths["bind"],
         ledger_path=paths["ledger"],
         workspace_root=workspace,
-        event_source=bus,
-        heartbeat=heartbeat(state),
+        event_source=resolved_bus,
+        heartbeat=heartbeat(state, bus=resolved_bus, headless=headless,
+                            owner=owner),
         inject_event=inject,
         ps_json=ps_json,
         windowless_python=windowless_python,

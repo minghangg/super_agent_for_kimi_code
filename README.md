@@ -1,10 +1,12 @@
-[English](README.en.md) | [中文](README.md)
-
 # super_agent_for_kimi_code
 
 > **给「一个人同时跑好几个 AI 编码项目」的人：一个调度器 ＋ 一层外置记忆。**
 > 你需要的不是更大的上下文窗口，而是让不该待在上下文里的东西搬出去。
 > [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) 的周边工具，非官方，与 Moonshot AI 无关。
+
+**文档地图**：`docs/quickstart.md`（五分钟上手）→ `docs/usage.md`（日常操作全量参考）
+→ `docs/config.md`（全部配置键）→ `docs/STATUS.md`（现状）→ `docs/architecture/`（设计档案）。
+多项目机队的部署侧手册由工作台自带（如 `<workbench>/docs/fleet_ops_manual.md`）。
 
 ---
 
@@ -253,7 +255,7 @@ grep -c '"type": "run.started"' D:/my_workbench/data/events.jsonl   # 累计跑�
 python -m super_agent.launcher status                               # last_loop_at = 最近一轮完成时间
 ```
 
-`status` 打的是锁与健康快照（`last_loop_at`、`phase`、`code_commit`），`--state-dir` 是**全局选项**，要写在 `status` 前面：`python -m super_agent.launcher --state-dir <state_dir> status`（写在后面会被 argparse 拒掉）。第三个观测点是 readapi 的 `/healthz`（默认 `58732`，`--config` 里 `readapi.port` 可改）——**不是页面端口**：页面（`58733`）只服务 `/`、`/deployment`、`/projects`、`/config`、`/backups` 和 `/api/*.json`，没有 `/healthz`（不带 token 时任何路径都先回 401，带上才看得出 404）。它给各条腿的 `running`／`last_error`，但没有轮次字段；轮次仍然只能从 `events.jsonl` 或 `health.json` 的 `last_loop_at` 读。
+`status` 打的是锁与健康快照（`last_loop_at`、`phase`、`code_commit`），`--state-dir` 是**全局选项**，要写在 `status` 前面：`python -m super_agent.launcher --state-dir <state_dir> status`（写在后面会被 argparse 拒掉）。readapi 的 `/healthz`（默认 `58732`）与工作台的 `/health`（默认 `58733`）共用健康投影；`health.running` 不能单独证明存活。
 
 用 `launcher run` 而不是 `cli run` 的区别只有一处，但正是这一步要的：**launcher 把本地页面当作一条腿一起起**。地址不在标准输出里，而写在 `<state_dir>/workbench_ui.url`：
 
@@ -335,7 +337,7 @@ super_agent/
   assignments.py       Thread × Assignment 生命周期（queued → working → waiting_review → …）
   store.py             index / events / outbox / health —— 除记录外全部可重建
   github_source.py     只读采集 Issue 评论
-  dispatch_adapter.py  建、绑、归档 —— 与会话打交道的那层薄壳
+  engine_parts/archive.py  归档一个会话 —— 唯一后端 direct，回读确认才算成功
   brief.py · ctx_gate.py · reporter.py    恢复包 · 上下文闸 · 状态页
 tests/                 持续增加，标准库 unittest，每条反例都写成测试
 config/                白名单：允许碰哪个项目、哪张单、哪个动作

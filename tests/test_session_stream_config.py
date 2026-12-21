@@ -29,6 +29,8 @@ from pathlib import Path
 
 from super_agent import session_events
 
+import pytest
+
 ENV_KEYS = ("SESS_EVENTS_STATE_DIR", "LWA_STATE_DIR")
 
 
@@ -74,3 +76,6 @@ class ChainResolution(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+#: ``os.chdir`` is process-wide: the lock in conftest.py serialises these.
+pytestmark = pytest.mark.chdir

@@ -116,18 +116,39 @@ def _probe_cmdline(pid: int) -> str | None:
     return _procs.proc_cmdline(pid)
 
 
-def _cmdline_matches(pid: int, recorded_hash: str) -> bool:
-    """True when the live pid's command line still hashes to the record.
+def _cmdline_matches(pid: int, recorded_hash: str, *, unknown: bool = True) -> bool:
+    """Compare a live command line, with the caller choosing the unknown answer.
 
-    When the platform cannot report the command line (no /proc, wmic missing)
-    the check is skipped rather than guessed: a live pid with the recorded
-    hash and no way to disprove it is treated as the incumbent.
+    Lock takeover keeps the historical ``unknown=True`` incumbent answer. A
+    destructive signal uses ``unknown=False`` instead: no command line means no
+    proof of identity, so it must not be sent.
     """
     text = _pid_cmdline(pid)
     if text is None:
-        return True
+        return unknown
     return _cmdline_hash(text.split()) == recorded_hash or \
         _cmdline_hash([text]) == recorded_hash
+
+
+def matches_record(pid: int, recorded_hash: str) -> bool:
+    """Does the live ``pid`` still run the command line the record names?
+
+    Public name for the pid-reuse check used before a signal. The lock-takeover
+    path keeps the old conservative-incumbent answer; this path refuses when
+    the command line cannot be read, because an unknown identity is not proof.
+    """
+    return _cmdline_matches(pid, recorded_hash, unknown=False)
+
+
+def matches_record_or_none(pid: int, recorded_hash: str):
+    """The tri-state identity check: ``True``/``False``/``None``.
+
+    ``None`` means the command line could not be read - "I could not verify"
+    instead of matches_record's "I verified and it is not the one". Callers
+    that act on the difference (renew a lease, refuse a signal) need the two
+    answers apart: a transient probe failure must not read as a reused pid.
+    """
+    return _cmdline_matches(pid, recorded_hash, unknown=None)
 
 
 class PidLock:

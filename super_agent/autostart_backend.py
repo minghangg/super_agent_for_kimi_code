@@ -91,19 +91,38 @@ def resolve(requested: str, *, host: Host | None = None) -> tuple[str, str]:
     return name, ""
 
 
-def posix_install(backend: str, spec: Spec, exe: str, *,
-                  dry_run: bool = False) -> int:
-    """Install through one POSIX backend. ``backend`` must already be resolved."""
+def posix_install(backend: str, spec: Spec, exe: str, *, dry_run: bool = False,
+                  unit_dir=None, crontab=None, systemctl=None) -> int:
+    """Install through one POSIX backend. ``backend`` must already be resolved.
+
+    Every injection is forwarded to the backend that writes: ``unit_dir`` to
+    systemd, ``crontab`` to cron (a ``(read, write)`` pair), ``systemctl`` as
+    the runner seam. A parameter that stops at this function and never reaches
+    the write is exactly how a test wrote to a real login directory (on the
+    Linux validation host, 2026-12-09) - so each one is *required* to be passed through here.
+    """
     if backend == "systemd":
-        return autostart_systemd.install(spec, exe, dry_run=dry_run)
+        # None means "the real systemctl": the backend default only applies
+        # when the caller passes nothing at all, so a None arriving here from
+        # an explicit kwarg must be replaced, not forwarded.
+        return autostart_systemd.install(
+            spec, exe, dry_run=dry_run,
+            systemctl=systemctl or autostart_systemd._systemctl,
+            unit_dir=unit_dir)
     if backend == "cron":
-        return autostart_cron.install(spec, exe, dry_run=dry_run)
+        read, write = crontab if crontab is not None else (None, None)
+        return autostart_cron.install(spec, exe, dry_run=dry_run, read=read,
+                                      write=write)
     raise ValueError(f"不是 POSIX 后端：{backend!r}")
 
 
-def posix_uninstall(backend: str, spec: Spec, *, dry_run: bool = False) -> int:
+def posix_uninstall(backend: str, spec: Spec, *, dry_run: bool = False,
+                    unit_dir=None, crontab=None, systemctl=None) -> int:
     if backend == "systemd":
-        return autostart_systemd.uninstall(spec, dry_run=dry_run)
+        return autostart_systemd.uninstall(spec, dry_run=dry_run,
+                                           systemctl=systemctl, unit_dir=unit_dir)
     if backend == "cron":
-        return autostart_cron.uninstall(spec, dry_run=dry_run)
+        read, write = crontab if crontab is not None else (None, None)
+        return autostart_cron.uninstall(spec, dry_run=dry_run, read=read,
+                                        write=write)
     raise ValueError(f"不是 POSIX 后端：{backend!r}")

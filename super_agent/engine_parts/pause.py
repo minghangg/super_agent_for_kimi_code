@@ -16,6 +16,8 @@ double run the same code.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .. import issuekey, needs
@@ -212,3 +214,44 @@ def read_budget(record: dict | None, configured: int) -> tuple[int, bool]:
 def issue_number(value) -> int | None:
     """``#12``/``12``/``owner/name#12`` → 12; anything else → None."""
     return issuekey.issue_number(value)
+
+
+@dataclass(frozen=True)
+class ResumeContext:
+    """The Store and clock used by the manual resume operation."""
+
+    store: object
+    now: Callable[[], str]
+
+
+def resume(ctx: ResumeContext, issue, *, by: str = "",
+           max_pages: int | None = None, detail: str = "") -> dict:
+    """Lift every pause naming one issue, log it, then save the changed index."""
+    number = issue_number(issue)
+    out = {"changed": False, "reason": "", "number": number,
+           "max_pages": max_pages}
+    if number is None:
+        out["reason"] = f"cannot read an issue number from {issue!r}"
+        return out
+    index = ctx.store.load_index()
+    keys = [key for key in (index.get("issues") or {})
+            if issue_number(key) == number]
+    if not keys:
+        out["reason"] = f"issue #{number} is not in the index"
+        return out
+    lifted = lift(index, keys, by=str(by or ""), max_pages=max_pages,
+                  mark=needs.mark)
+    if lifted["changed"]:
+        for key in keys:
+            if not is_paused((index.get("issues") or {}).get(key)):
+                ctx.store.log_event({
+                    "type": "read.resumed", "at": ctx.now(), "issue": number,
+                    "thread": str(key), "by": str(by or ""),
+                    "was": lifted["reason"], "detail": str(detail or ""),
+                    "max_pages": max_pages})
+        ctx.store.save_index(index)
+        out["changed"] = True
+        out["reason"] = lifted["reason"]
+    else:
+        out["reason"] = f"#{number} has no read pause"
+    return out

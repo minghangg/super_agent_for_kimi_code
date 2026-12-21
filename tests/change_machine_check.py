@@ -315,6 +315,7 @@ def hook(event, args):
 sys.addaudithook(hook)
 
 from super_agent import issue_cli
+
 # The module global is read on every call (``url = f"{API}{path}"``), so
 # assigning it routes the GitHub side to the stub without touching the source.
 issue_cli.API = github_base

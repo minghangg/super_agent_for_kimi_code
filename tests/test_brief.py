@@ -181,6 +181,20 @@ class SessionRootFromConfig(BriefBase):
         text = brief_mod.render(out, limits=brief_mod.Limits())
         self.assertIn("SAFKC_WORKBENCH", text)
 
+    def test_role_section_reads_the_charter_through_the_resolver(self):
+        """The charter comes from ``charters``, not from a guessed workbench path.
+
+        A workbench has no ``rules/charters/`` of its own (that tree ships with
+        the package), so a section built from ``root / "rules/charters/…"``
+        reports a loaded charter as missing. This pins the resolver as the one
+        answer and checks the reported path is the baseline that really exists.
+        """
+        items = brief_mod._role_items(self.lwa, "supervisor")
+        texts = [item.text for item in items]
+        joined = "\n".join(texts)
+        self.assertNotIn("未找到", joined)
+        self.assertTrue(any("supervisor.md" in text for text in texts), joined)
+
     def test_the_roster_follows_the_configured_root_not_a_sibling(self):
         """Cross-contamination guard, kept from the old ``wb_root`` branch.
 
