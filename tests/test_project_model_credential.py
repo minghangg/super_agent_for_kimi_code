@@ -21,6 +21,7 @@ Run: ``python -m pytest tests/test_project_model_credential.py -q``
 """
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -161,6 +162,48 @@ class AWrongKeyCreatesNoSession(unittest.TestCase):
 
         record = {"role": "qa", "project": "x", "issue": 1}
         self.assertIsNone(sess.project_spec(record, Args(), lambda: Table()))
+
+
+class AWorkbenchAnchoredRulesRootResolves(unittest.TestCase):
+    """#3: ``project_spec`` passes the workbench root to ``spec_from_entry``."""
+
+    def _entry(self) -> dict:
+        return {"repo": "owner/x", "cwd": tempfile.gettempdir(),
+                "rules_root": {"path": "config/projects/safkc",
+                               "anchor": "workbench"}}
+
+    def _spec(self, root_patch):
+        from super_agent import agent_config
+        from super_agent import pm_dispatch_session as sess
+
+        class Args:
+            no_spec = False
+
+        class Table:
+            def project(self, key):
+                return dict(entry)
+
+        entry = self._entry()
+        record = {"role": "pm", "project": "superagent", "issue": 3}
+        with root_patch(agent_config):
+            return sess.project_spec(record, Args(), lambda: Table())
+
+    def test_a_workbench_anchored_rules_root_resolves(self):
+        root = Path(tempfile.gettempdir()) / "wb"
+        spec = self._spec(lambda cfg: mock.patch.object(
+            cfg, "root", return_value=(root, "env")))
+        self.assertEqual(spec.rules_root,
+                         (root / "config" / "projects" / "safkc").resolve())
+
+    def test_a_missing_workbench_root_still_refuses_clearly(self):
+        from super_agent import pm_dispatch_session as sess
+
+        def missing(cfg):
+            return mock.patch.object(
+                cfg, "root", side_effect=cfg.WorkbenchRootMissing("no root"))
+
+        with self.assertRaises(sess.SessionRefused):
+            self._spec(missing)
 
 
 if __name__ == "__main__":

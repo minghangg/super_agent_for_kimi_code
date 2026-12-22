@@ -142,17 +142,38 @@ def projects_of(table: dict) -> dict:
     return projects if isinstance(projects, dict) else {}
 
 
+def has_project_layer(table: dict) -> bool:
+    """True when the table declares a ``projects`` layer at all.
+
+    A schema 1 table has none; :func:`table_problem` accepts that as a valid
+    table, so an explicit ``--project`` must not be read as a typo against an
+    absent layer. Without the layer the key falls back to the global role
+    profile and the caller warns that the project has no override (#3). A table
+    that *has* the layer still refuses a name it does not list (#162 判据 5).
+    """
+    return isinstance(table, dict) and isinstance(table.get("projects"), dict)
+
+
 def check_project(table: dict, project: str) -> None:
     """Raise :class:`UnknownProject` unless ``project`` is declared.
 
-    An empty ``table`` is exempt on purpose: it means "no usable table" (missing
-    or malformed file), which the caller already reports as a WARN and degrades
-    to the built-in default. Refusing there would turn "this deployment never
-    configured model profiles" into "every dispatch with --project fails", and
-    the module's standing rule is that a broken config changes no behaviour.
+    Three tables are answered without a refusal:
+
+    * an empty ``table`` means "no usable table" (missing or malformed file),
+      which the caller already reports as a WARN and degrades to the built-in
+      default;
+    * a table without a ``projects`` layer (schema 1) has no project dimension
+      at all; ``--project`` falls back to the global role profile with the
+      "no project override" WARN instead of being called a typo.
+
+    A table that declares the layer still refuses any name it does not list:
+    "the project name is a typo" and "this project has no model of its own"
+    stay different events.
     """
     key = str(project or "").strip()
     if not key or not isinstance(table, dict) or not table:
+        return
+    if not has_project_layer(table):
         return
     known = projects_of(table)
     if key not in known:
@@ -192,6 +213,10 @@ def pick(table: dict, role: str, project: str = "", *,
             return dict(entry), "project"
     entry = (table.get("profiles") or {}).get(role)
     if entry_ok(entry):
+        if key and not has_project_layer(table) and not quiet:
+            warn(f"项目 `{key}` 在画像表里没有覆盖，角色 `{role}` 用的是全局画像"
+                 f"（source=role）；要按项目定就在表里登记 "
+                 f"projects.{key}.profiles.{role}")
         return dict(entry), "role" if key else "config"
     if quiet:
         return dict(FALLBACK_PROFILE), "fallback"
@@ -203,4 +228,5 @@ def pick(table: dict, role: str, project: str = "", *,
 
 
 __all__ = ["FALLBACK_PROFILE", "SCHEMA_VERSIONS", "UnknownProject", "check_project",
-           "entry_ok", "pick", "projects_of", "projects_problem", "warn"]
+           "entry_ok", "has_project_layer", "pick", "projects_of",
+           "projects_problem", "warn"]

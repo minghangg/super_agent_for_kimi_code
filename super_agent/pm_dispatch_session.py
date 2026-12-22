@@ -106,6 +106,23 @@ def session_name(record: dict, args) -> str:
     return args.name or f"{record['role']}-{record['project']}-{record['issue']}"
 
 
+def _workbench_root():
+    """The deployment root a relative ``rules_root`` may anchor to, or ``None``.
+
+    ``project_spec`` has to hand this to :func:`project_spec.spec_from_entry`: an
+    allowlist entry using the ``workbench`` anchor cannot resolve without it, and
+    the PM's four-step chain is refused before a session exists (#3). ``None``
+    when no root resolves keeps the old behaviour -- the spec reader still says
+    which anchor it could not resolve.
+    """
+    from super_agent import agent_config
+    try:
+        root, _source = agent_config.root()
+    except agent_config.WorkbenchRootMissing:
+        return None
+    return root
+
+
 def project_spec(record: dict, args, allowlist):
     """The :class:`~super_agent.project_spec.ProjectSpec` this session serves.
 
@@ -125,7 +142,8 @@ def project_spec(record: dict, args, allowlist):
     if not isinstance(entry, dict) or not entry:
         return None
     try:
-        return spec_mod.spec_from_entry(record["project"], entry)
+        return spec_mod.spec_from_entry(record["project"], entry,
+                                       workbench_root=_workbench_root())
     except spec_mod.ProjectSpecError as exc:
         raise SessionRefused(f"项目 {record['project']!r} 的 Spec 解析失败：{exc}") from None
 

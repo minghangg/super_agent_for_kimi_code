@@ -139,6 +139,7 @@ def matrix(root, doc: dict, project_names=()) -> dict:
     else:
         rotation_source = "画像表"
     declared = set(table_mod.projects_of(table))
+    has_layer = table_mod.has_project_layer(table)
     names = sorted({str(n) for n in project_names if str(n).strip()} | declared)
     project_rows = []
     for name in names:
@@ -147,7 +148,7 @@ def matrix(root, doc: dict, project_names=()) -> dict:
                 continue
             cell = effective(table, role, name)
             cell["declared"] = name in declared
-            if not cell["declared"] and cell["layer"] != "override":
+            if has_layer and not cell["declared"] and cell["layer"] != "override":
                 # #162 判据 5: an **explicit** ``--project <p>`` must be declared
                 # in the table or it raises ``UnknownProject``. So "this project
                 # inherits" is true only for the key the dispatcher *infers* from
@@ -160,6 +161,11 @@ def matrix(root, doc: dict, project_names=()) -> dict:
                 # global layer answered: a role with no global profile falls to
                 # ``builtin``, and that row fails on an explicit ``--project`` for
                 # exactly the same reason.
+                #
+                # A table with **no** ``projects`` layer (schema v1) is the other
+                # case (#3): there is no layer to be a member of, an explicit
+                # ``--project`` falls back to the global profile with a WARN, so
+                # the cell must not claim the dispatcher refuses it.
                 cell["layer_note"] = "--project 会被拒（UnknownProject）：表里没登记这个项目"
                 cell["inherits_from"] = cell["layer"]
                 cell["layer"] = "undeclared"

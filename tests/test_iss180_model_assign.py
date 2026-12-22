@@ -253,6 +253,13 @@ class InheritanceIsALayer(_Base):
         self.assertIn("项目覆盖", page)
 
     def test_an_undeclared_role_reads_as_builtin(self):
+        # A table that **has** a projects layer, listing another project: ``alpha``
+        # is undeclared and the explicit flag is refused (#162 判据 5). A table
+        # with no layer at all falls back instead (#3).
+        self.profiles.write_text(json.dumps({
+            **support.TABLE,
+            "projects": {"gamma": {"profiles": {}}},
+        }), encoding="utf-8")
         data = models.matrix(self.root, self.doc(), ["alpha"])
         cells = {(row["project"], row["role"]): row for row in data["project_rows"]}
         cell = cells[("alpha", "steward")]
@@ -501,8 +508,12 @@ class UndeclaredProjectIsNotInheritance(_Base):
     def setUp(self):
         super().setUp()
         table = json.loads(self.profiles.read_text("utf-8"))
-        table.pop("projects", None)
-        table["schema_version"] = 1
+        # #3: a schema 1 table has **no** projects layer, and an explicit
+        # ``--project`` falls back to the global role profile. The refusal
+        # (#162 判据 5) applies to a table that *has* the layer; shape the
+        # fixture as schema 2 with a layer that lists someone else.
+        table["projects"] = {"gamma": {"profiles": {}}}
+        table["schema_version"] = 2
         self.profiles.write_text(json.dumps(table), encoding="utf-8")
 
     def cells(self) -> dict:
@@ -549,6 +560,40 @@ class UndeclaredProjectIsNotInheritance(_Base):
         # project), so it now inherits for real instead of being refused.
         self.assertTrue(cells[("beta", "qa")]["declared"])
         self.assertEqual(cells[("beta", "qa")]["layer"], "global")
+
+
+class SchemaOneProjectFallsBack(_Base):
+    """#3: a schema 1 table has no project layer, so ``--project`` inherits.
+
+    ``table_problem`` accepts a v1 table; ``check_project`` used to refuse any
+    explicit ``--project`` against it. The page and the dispatcher must agree:
+    the cell reads 「继承全局」 and the dispatch resolves the global role profile
+    with a WARN.
+    """
+
+    def setUp(self):
+        super().setUp()
+        table = json.loads(self.profiles.read_text("utf-8"))
+        table.pop("projects", None)
+        table["schema_version"] = 1
+        self.profiles.write_text(json.dumps(table), encoding="utf-8")
+
+    def test_the_cell_is_not_marked_undeclared(self):
+        data = models.matrix(self.root, self.doc(), ["alpha"])
+        cell = next(row for row in data["project_rows"]
+                    if row["project"] == "alpha" and row["role"] == "qa")
+        self.assertFalse(cell["declared"])
+        self.assertEqual(cell["layer"], "global")
+
+    def test_the_dispatch_resolves_the_global_profile(self):
+        from iss162_support import cmd, isolated_table
+
+        with isolated_table(self.table()):
+            rc, raw, err = cmd("--profile", "qa", "--project", "alpha", "--json")
+        self.assertEqual(rc, 0, err)
+        got = json.loads(raw)
+        self.assertEqual((got["model"], got["source"]), ("global-qa", "role"))
+        self.assertIn("没有覆盖", err)
 
 
 class UnreadableAllowlistRefusesTheWrite(_Base):

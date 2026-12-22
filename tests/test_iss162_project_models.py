@@ -119,6 +119,30 @@ class UnknownProjectIsRefused(unittest.TestCase):
         self.assertIn("nosuch", err)
         self.assertEqual(out, "")
 
+    def test_a_schema_one_table_accepts_any_project(self):
+        """#3: no ``projects`` layer is not the same as a typo.
+
+        ``table_problem`` accepts a schema 1 table; an explicit ``--project``
+        therefore falls back to the global role profile with a WARN instead of
+        ``UnknownProject``.
+        """
+        with isolated_table({"schema_version": 1,
+                             "rotation": [{"model": "cb-deepseek-v4.1-flash",
+                                           "effort": "high"}],
+                             "profiles": {"qa": {"model": "qa-model",
+                                                 "effort": "medium"}}}):
+            rc, out, err = cmd("--profile", "qa", "--project", "superagent",
+                               "--json")
+        self.assertEqual(rc, 0, err)
+        got = json.loads(out)
+        self.assertEqual((got["model"], got["source"]), ("qa-model", "role"))
+        self.assertIn("没有覆盖", err)
+
+    def test_check_project_skips_a_table_without_the_layer(self):
+        table_mod.check_project({"schema_version": 1, "profiles": {}}, "any")
+        with self.assertRaises(table_mod.UnknownProject):
+            table_mod.check_project(_v2(profiles={}, projects={"other": {}}), "any")
+
     def test_the_table_helper_raises_rather_than_warning(self):
         with self.assertRaises(table_mod.UnknownProject):
             table_mod.pick(_v2(profiles={}), "qa", "nosuch")
