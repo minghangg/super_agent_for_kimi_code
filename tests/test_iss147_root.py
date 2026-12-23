@@ -128,12 +128,13 @@ class Compatibility(_Base):
         self.assertEqual(source, "legacy")
 
     def test_nothing_declared_is_empty_and_silent(self) -> None:
-        """``""`` means "not configured"; the refusal belongs to the caller."""
+        """``""`` means "not configured"; only the missing-schema WARN is said."""
         self.write({})
         self.env(None)
         root, stderr = self.call(agent_config.lwa_root)
         self.assertEqual(root, "")
-        self.assertEqual(stderr, "")
+        self.assertIn("schema_version", stderr)
+        self.assertNotIn("被忽略", stderr)
 
 
 class Wording(_Base):

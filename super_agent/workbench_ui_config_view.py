@@ -57,20 +57,20 @@ PATHS = (
 )
 
 
-def ports(doc: dict) -> list[dict]:
-    """P1: each port's config key, the declared value, the default, and whether
-    something is listening on it.
+def ports(doc: dict, effective: dict | None = None) -> list[dict]:
+    """P1: each port's config key, declared flag, current value and listening.
 
-    The probe is a local ``connect_ex`` with a 0.3 s timeout: four ports, no DNS,
-    no name resolution. "Someone is listening" is not "**this** deployment is
-    listening" — the column is labelled in the page accordingly, because claiming
-    ownership from a TCP handshake would be the kind of guess this page exists to
-    avoid.
+    ``doc`` is the **raw engine document** (what the operator declared);
+    ``effective`` is the merged config (defaults + document) supplying the
+    current value. ``listening`` is only "something accepts a TCP connection on
+    loopback" — it never claims the listening process belongs to this deployment.
     """
+    merged = effective if effective is not None else doc
     out = []
     for name, key, default, role in PORTS:
         declared = _get(doc, key)
-        value = int(declared) if isinstance(declared, int) else default
+        current = _get(merged, key)
+        value = int(current) if isinstance(current, int) and not isinstance(current, bool)             else default
         out.append({"name": name, "key": key, "value": value, "default": default,
                     "declared": declared is not None, "role": role,
                     "listening": _listening(value)})

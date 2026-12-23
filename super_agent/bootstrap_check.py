@@ -31,13 +31,73 @@ from . import workbench_root
 
 #: Checks in the order a newcomer meets them. A failure early explains later
 #: ones, so the report keeps this order instead of sorting by verdict.
-ORDER = ("interpreter", "package", "workbench", "rules", "session-root",
-         "runtime-root", "models", "credential", "project", "allowlist")
+ORDER = ("interpreter", "package", "workbench", "agent-config",
+         "legacy-ui-engine-keys", "rules", "session-root", "runtime-root",
+         "models", "credential", "project", "allowlist")
 
 
-def _row(name: str, ok: bool, detail: str, fix: str = "") -> dict:
+def _row(name: str, ok: bool, detail: str, fix: str = "",
+         level: str = "") -> dict:
     return {"name": name, "ok": bool(ok), "detail": str(detail),
-            "level": "ok" if ok else "fail", "fix": str(fix)}
+            "level": level or ("ok" if ok else "fail"), "fix": str(fix)}
+
+
+def _agent_root():
+    try:
+        return agent_config.root()[0]
+    except (agent_config.ConfigError, OSError):
+        return None
+
+
+def check_agent_config(root=None) -> dict:
+    """Read-only agent.json audit: unknown keys, private sections, dead keys."""
+    from . import agent_config_validation as validation
+
+    base = Path(root) if root is not None else _agent_root()
+    path = (base / "config" / "agent.json") if base is not None else None
+    if path is None or not path.is_file():
+        return _row("agent-config", True, "无 config/agent.json（未初始化）",
+                    "python -m super_agent.cli init --root <root>")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return _row("agent-config", False,
+                    f"{path} 读不出：{type(exc).__name__}: {exc}",
+                    f"修复 {path} 的 JSON")
+    report = validation.audit(doc, path=path)
+    unknown = ", ".join(report.get("unknown_keys") or []) or "无"
+    private = ", ".join(report.get("private_sections") or []) or "无"
+    legacy = ", ".join(item["key"] for item in report.get("legacy") or []) or "无"
+    detail = f"未知键={unknown}；合法私有节={private}；历史死键={legacy}"
+    if not report["ok"]:
+        return _row("agent-config", False,
+                    f"{detail}；错误：{'；'.join(report['errors'][:3])}",
+                    f"修 {path} 的未知键/类型（写前备份）")
+    if report.get("warnings"):
+        return _row("agent-config", True,
+                    f"{detail}；{'；'.join(report['warnings'])}",
+                    level="warn")
+    return _row("agent-config", True, detail)
+
+
+def check_legacy_ui_keys(root=None) -> dict:
+    """N-05: engine legacy UI keys accepted for now, with per-key WARN."""
+    from . import workbench_ui_legacy as legacy_mod
+
+    base = Path(root) if root is not None else _agent_root()
+    path = (base / "engine.json") if base is not None else None
+    if path is None or not path.is_file():
+        return _row("legacy-ui-engine-keys", True, "engine.json 不存在：无旧 UI 键")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return _row("legacy-ui-engine-keys", False,
+                    f"{path} 读不出：{type(exc).__name__}: {exc}", f"修复 {path}")
+    lines = legacy_mod.warnings_for_doc(doc, base)
+    if not lines:
+        return _row("legacy-ui-engine-keys", True, "无 workbench_ui 历史死键")
+    return _row("legacy-ui-engine-keys", True, "；".join(lines),
+                fix=legacy_mod.migrate_command(base), level="warn")
 
 
 def check_interpreter() -> dict:
@@ -249,19 +309,29 @@ def check_allowlist() -> dict:
     return _row("allowlist", True, f"{path} projects={', '.join(names)}")
 
 
+def _safe(name: str, fn, *args, **kwargs) -> dict:
+    try:
+        return fn(*args, **kwargs)
+    except agent_config.ConfigError as exc:
+        return _row(name, False, str(exc),
+                    f"修 config/agent.json：{name} 检查未运行")
+
+
 def run_checks(*, project: str | None = None, cwd: str | None = None) -> dict:
     """Every check, in :data:`ORDER`; ``ok`` is the conjunction."""
     rows = [
         check_interpreter(),
         check_package(),
         check_workbench(),
-        check_rules(),
-        check_session_root(),
-        check_runtime_root(),
-        check_models(),
+        check_agent_config(),
+        check_legacy_ui_keys(),
+        _safe("rules", check_rules),
+        _safe("session-root", check_session_root),
+        _safe("runtime-root", check_runtime_root),
+        _safe("models", check_models),
         check_credential(project),
         check_project(project, cwd),
-        check_allowlist(),
+        _safe("allowlist", check_allowlist),
     ]
     order = {name: index for index, name in enumerate(ORDER)}
     rows.sort(key=lambda row: order.get(row["name"], 99))
@@ -270,9 +340,11 @@ def run_checks(*, project: str | None = None, cwd: str | None = None) -> dict:
 
 __all__ = [
     "ORDER",
+    "check_agent_config",
     "check_allowlist",
     "check_credential",
     "check_interpreter",
+    "check_legacy_ui_keys",
     "check_models",
     "check_package",
     "check_project",

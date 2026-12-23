@@ -61,13 +61,19 @@ _result = workbench_result.result
 
 
 # ------------------------------------------------------------------ inspect
-def inspect(root=None, *, env=None, inferred=None) -> dict:
+def inspect(root=None, *, env=None, inferred=None, engine_config=None,
+            engine_config_source="") -> dict:
     """What this deployment resolves to. Read-only; never raises for a bad root.
 
     A missing root is a *result* (``ok=False``, ``code=root_missing``), not an
     exception: ``inspect`` is the call a page makes on startup, and a page that
     throws instead of rendering "not configured" is a page nobody can use to fix
     it. Commands that must not run without a root check ``ok`` themselves.
+
+    ``engine_config`` is the launcher's ``--config``/startup path (engine source contract). When
+    absent the actual engine file is ``<root>/engine.json``; the evidence carries
+    the path label, the raw document and the load source so the write service,
+    the port section and the exporter read one answer.
     """
     try:
         # ``inferred`` is the caller's *runtime* root (that is the thing it can
@@ -132,6 +138,20 @@ def inspect(root=None, *, env=None, inferred=None) -> dict:
     evidence["token"] = _token_source(resolved, doc, env)
     evidence["redacted"] = agent_config_view.describe_redacted(
         agent_config, doc=doc, config_path=cfg_path, root=resolved)
+    from . import workbench_engine_config as engine_cfg_mod
+
+    engine_cfg = engine_cfg_mod.resolve(
+        resolved, explicit=engine_config, source=engine_config_source)
+    evidence["engine_config"] = engine_cfg
+    evidence["engine_config_path"] = engine_cfg["path"]
+    evidence["engine_config_source"] = engine_cfg["source"]
+    evidence["engine_document"] = dict(engine_cfg["document"])
+    if engine_cfg["problem"]:
+        warnings.append(engine_cfg["problem"])
+    from . import workbench_ui_legacy
+
+    warnings.extend(workbench_ui_legacy.warnings_for_doc(
+        engine_cfg["document"], resolved))
     return _result("inspect", evidence=evidence, warnings=warnings)
 
 
@@ -186,35 +206,35 @@ def _project_table(doc: dict) -> dict:
 
 
 # ----------------------------------------------------------------- validate
-def validate(candidate, *, schema_version=None) -> dict:
-    """May ``candidate`` be the private document? Answers, does not save.
+def validate(candidate, *, schema_version=None, path="config/agent.json") -> dict:
+    """May ``candidate`` be the private **agent** document? Answers, does not save.
 
-    Two layers, in this order: the document's own shape (mapping, declared
-    ``schema_version``) and then ``config.validate`` — the one gate the engine
-    already trusts — over the merged result. Running the gate here rather than
-    re-implementing its checks is the point: a second opinion about what a valid
-    config is would be the "two answers" failure this service exists to prevent.
+    Shared with ``agent_config.load``/``peek`` and config import: the engine's
+    ``config.validate`` is the wrong schema for this file (#F-01), so the
+    independent agent validator is the one gate here.
     """
-    from . import config as config_mod
+    from . import agent_config_validation as validation
 
     if not isinstance(candidate, dict):
         return _result("validate", ok=False, code="schema_invalid",
                        errors=[f"顶层应是 JSON 对象，实际是 {type(candidate).__name__}"])
-    want = agent_config.SCHEMA_VERSION if schema_version is None else schema_version
-    problem = agent_config.schema_problem(
-        {"schema_version": candidate.get("schema_version", want)})
-    evidence = {"schema_version": candidate.get("schema_version"), "merged_keys": []}
-    if problem:
-        return _result("validate", ok=False, code="schema_invalid",
-                       evidence=evidence, errors=[problem])
-    try:
-        merged = config_mod.load(overrides=candidate)
-    except config_mod.ConfigError as exc:
-        return _result("validate", ok=False, code="config_invalid",
-                       evidence=evidence, errors=[str(exc)])
-    evidence["merged_keys"] = sorted(merged)
+    checked = candidate
+    if schema_version is not None and schema_version != agent_config.SCHEMA_VERSION:
+        checked = {**candidate, "schema_version": schema_version}
+    report = validation.validate(checked, path=path)
+    evidence = {"schema_version": candidate.get("schema_version"),
+                "merged_keys": sorted(candidate)}
+    warnings = list(report["warnings"]) + [
+        item["message"] for item in report["legacy"]]
+    if not report["ok"]:
+        code = "schema_invalid" if any(
+            "：schema_version" in line for line in report["errors"]) \
+            else "config_invalid"
+        return _result("validate", ok=False, code=code, evidence=evidence,
+                       errors=list(report["errors"]), warnings=warnings)
+    evidence["private_sections"] = list(report["private_sections"])
     evidence["revision_candidate"] = _candidate_revision(candidate)
-    return _result("validate", evidence=evidence)
+    return _result("validate", evidence=evidence, warnings=warnings)
 
 
 def _candidate_revision(candidate: dict) -> str:

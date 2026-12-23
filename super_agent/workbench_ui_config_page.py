@@ -64,6 +64,8 @@ OPERATION_LABELS = {
     "charter_repo_root_update": ("改工作仓层根", "L1", {"repo_root": "绝对路径"}),
     "charter_project_root_update": ("改项目层根", "L2",
                                     {"project_root": "绝对路径"}),
+    "legacy_ui_keys_migrate": ("迁移 engine 历史 UI 键", "N-05",
+                               {"overwrite_ui": "冲突时显式覆盖（true）"}),
 }
 
 #: The two imports, which take a body from a file rather than from fields. The
@@ -95,12 +97,26 @@ def view(insp: dict) -> dict:
 
     doc, problem = workbench_ui_config.document(cfg)
     matrix = model_section.view(doc, root)
+    from . import workbench_engine_config as engine_mod
+    from . import workbench_ui_legacy as legacy_ops
+
+    engine_ctx = engine_mod.from_inspect(insp, root=root)
+    engine_doc = engine_ctx.get("document") or {}
+    effective = engine_mod.effective(engine_doc)
+    warnings = list(insp.get("warnings") or [])
+    for line in legacy_ops.warnings_for_doc(engine_doc, root):
+        if line not in warnings:
+            warnings.append(line)
+    if engine_ctx.get("problem"):
+        warnings.append(engine_ctx["problem"])
     return {
         "ok": True,
-        "warnings": list(insp.get("warnings") or []),
+        "warnings": warnings,
         "document_problem": problem,
         "root": root,
-        "ports": cv.ports(doc),
+        "engine_config": engine_mod.public(engine_ctx),
+        "ports": cv.ports(engine_doc, effective),
+        "legacy_ui": legacy_ops.page_section(root, engine_doc),
         "paths": cv.paths(doc, root),
         "trash": cv.trash(doc, root),
         "models": cv.models(doc, root=root),
@@ -196,6 +212,9 @@ def render(data: dict) -> str:
     body.append('<p class="hint">写操作一律 preview → 看 diff → 带 confirm:true 再 apply；'
                 '写前自动备份，失败按字节回滚。GET 仍然零写入。</p>')
     body.append(_ports(data["ports"]))
+    from . import workbench_ui_legacy as legacy_ops
+
+    body.append(legacy_ops.render(data.get("legacy_ui") or {}))
     body.append(_paths(data["paths"], data["trash"]))
     body.append(model_section.render(data["model_matrix"] or {}))
     body.append(_models(data["models"]))

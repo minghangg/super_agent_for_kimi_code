@@ -131,7 +131,9 @@ def export_paths(root, doc: dict) -> list[tuple[str, Path]]:
         if not plabel or Path(plabel).is_absolute():
             plabel = profiles.name
         out.append((plabel, profiles))
-    return out
+    from . import workbench_engine_config as engine_mod
+
+    return engine_mod.append_export_paths(out, root)
 
 
 def _model_profiles_path(root, doc: dict):
@@ -200,6 +202,8 @@ def export(root, doc: dict | None = None) -> dict:
     if rules_text:
         payload["rules"] = rules_text
     text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    from . import workbench_engine_config as engine_mod
+
     return result("config_export", evidence={
         "files": files, "bytes": len(text.encode("utf-8")),
         "dropped": list(DROPPED_FIELDS), "count": len(files),
@@ -208,6 +212,7 @@ def export(root, doc: dict | None = None) -> dict:
         "auth_files": len(auth_files),
         "findings": findings,
         "contains_credentials": bool(auth_files),
+        **engine_mod.export_evidence(base),
     }, warnings=warnings) | {"text": text}
 
 

@@ -34,6 +34,7 @@ import os
 from pathlib import Path
 
 from . import workbench_config_write as writer
+from . import workbench_external_proof as external_proof
 from .workbench_result import result
 
 
@@ -68,6 +69,16 @@ def _probe(directory: Path) -> str:
             # the write refusal above is the fact that matters.
             pass
     _prune_dirs(made)
+    return ""
+
+
+def _external_preflight(target: Path) -> str:
+    """Read-only check for an external target's parent (no probe file written)."""
+    parent = target.parent
+    if not parent.is_dir():
+        return f"外部目标父目录不存在：{parent.name}"
+    if not os.access(parent, os.W_OK):
+        return "外部目标父目录不可写"
     return ""
 
 
@@ -129,8 +140,13 @@ def write_many(files: list[dict], *, root, label: str) -> dict:
         target = Path(item["path"])
         key = str(target.resolve()) if target.parent.exists() else str(target)
         if key in seen:
-            problems.append(f"同一文件出现两次：{target}")
+            problems.append(f"同一文件出现两次：{item.get('rel') or target.name}")
         seen.add(key)
+        if not external_proof.within_root(root, target):
+            problem = _external_preflight(target)
+            if problem:
+                problems.append(f"{item['rel']}：{problem}")
+            continue
         empty = _probe(target.parent)
         if empty:
             problems.append(f"{item['rel']}：{empty}")

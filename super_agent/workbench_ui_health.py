@@ -184,23 +184,36 @@ def config_state(root: Path, ev: dict, started_at_utc) -> dict:
     candidates = []
     declared = str(ev.get("config_path") or "")
     if declared:
-        candidates.append(Path(declared))
-    candidates.append(Path(root) / "engine.json")
-    newest, newest_path = None, ""
-    for path in candidates:
+        candidates.append((Path(declared), ""))
+    engine_ev = ev.get("engine_config") or {}
+    abs_engine = str(engine_ev.get("abs_path") or "") if isinstance(engine_ev, dict) else ""
+    if abs_engine:
+        candidates.append((Path(abs_engine),
+                           str(engine_ev.get("label") or engine_ev.get("path") or "")))
+    candidates.append((Path(root) / "engine.json", ""))
+    newest, newest_path, newest_label = None, "", ""
+    seen = set()
+    for path, label in candidates:
+        key = str(path.resolve()) if path.exists() else str(path)
+        if key in seen:
+            continue
+        seen.add(key)
         try:
             moment = path.stat().st_mtime
         except OSError:
             continue
         if newest is None or moment > newest:
-            newest, newest_path = moment, str(path)
+            newest, newest_path, newest_label = moment, str(path), label
     if newest is None:
         return {"path": "", "mtime": "", "restart_pending": None,
                 "problem": "读不到配置文件的 mtime：无法判断改了有没有重启"}
     started = _epoch(started_at_utc)
     pending = None if started is None else newest > started
+    shown = workbench_ui_config.relative_to_root(newest_path, root)
+    if newest_path == abs_engine and newest_label and             newest_label not in ("engine", "engine.json"):
+        shown = newest_label
     return {
-        "path": workbench_ui_config.relative_to_root(newest_path, root),
+        "path": shown,
         "mtime": timefmt.epoch(newest),
         "restart_pending": pending,
         "problem": "" if started is not None else

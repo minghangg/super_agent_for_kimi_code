@@ -94,6 +94,11 @@ def _validate_logs(cfg: dict) -> None:
 
 
 def validate(cfg: dict) -> dict:
+    from . import workbench_ui_legacy
+
+    problem = workbench_ui_legacy.strict_problem(cfg)
+    if problem:
+        raise ConfigError(problem)
     # Unknown keys first (P1-2 B): a typo like ``workbench_ui.prot`` must be
     # named as a key error, not discovered later as "the port did nothing".
     _validate_keys(cfg)

@@ -36,6 +36,7 @@ BODIES = {
     "charter_repo_root_update": {"repo_root": "rules-workbench"},
     "charter_project_root_update": {"project_root": "rules-project"},
     "rules_import": {"rules": {"repo": {"worker.md": "# worker\n"}}},
+    "legacy_ui_keys_migrate": {},
 }
 
 

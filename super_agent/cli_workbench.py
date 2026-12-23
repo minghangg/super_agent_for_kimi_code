@@ -129,18 +129,39 @@ def workbench_line() -> list[str]:
         return [f"workbench unresolved ({exc})"]
     doc: dict = {}
     config_path = root / "config" / "agent.json"
+    lines = []
     if config_path.is_file():
         try:
-            # The **root's** document, not the ambient loader: ``load()`` answers
-            # for the file this process would read (this checkout's, when nothing
-            # is exported), and ``doctor`` is describing the root it just resolved.
             doc = agent_config.peek(config_path)
-        except agent_config.AgentConfigError:
+        except agent_config.AgentConfigError as exc:
             doc = {}                # ``inspect`` is the call that refuses a bad file
+            lines.append(f"WARN agent 配置校验：{exc}")
+        try:
+            raw_doc = json.loads(config_path.read_text(encoding="utf-8"))
+            from . import agent_config_validation as validation
+
+            audit = validation.audit(raw_doc, path=config_path)
+            lines.append(
+                "agent-config audit unknown="
+                + (",".join(audit["unknown"]) or "-")
+                + " private=" + (",".join(audit["private_sections"]) or "-")
+                + " legacy=" + (",".join(x["key"] for x in audit["legacy"]) or "-"))
+        except (OSError, ValueError):
+            pass
+    engine_path = root / "engine.json"
+    if engine_path.is_file():
+        try:
+            from . import workbench_ui_legacy as legacy_mod
+
+            engine_doc = json.loads(engine_path.read_text(encoding="utf-8"))
+            lines.extend("WARN " + line for line in legacy_mod.warnings_for_doc(
+                engine_doc, root))
+        except (OSError, ValueError):
+            pass
     bin_path, bin_source = workbench_layout.trash_dir(root, doc)
-    lines = [(f"workbench root={root} source={source} "
-              f"data={root / 'data'} state={root / 'state'} "
-              f"trash={bin_path} trash_source={bin_source}")]
+    lines.insert(0, (f"workbench root={root} source={source} "
+                     f"data={root / 'data'} state={root / 'state'} "
+                     f"trash={bin_path} trash_source={bin_source}"))
     for name in workbench_service.REQUIRED_DIRS:
         if not (root / name).is_dir():
             lines.append(f"WARN workbench 缺目录 {name}/：内容缺＝没装好")

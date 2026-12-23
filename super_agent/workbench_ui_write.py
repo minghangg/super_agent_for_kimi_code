@@ -253,15 +253,16 @@ def dispatch(insp: dict, operation: str, suffix: str, body: dict) -> dict:
     if problem:
         return {"ok": False, "code": "config_unreadable",
                 "errors": [problem], "warnings": [], "evidence": {}}
+    engine_ctx = ev.get("engine_config") or {}
     if operation in service.READ_ONLY_OPERATIONS:
         if suffix == "apply":
             return {"ok": False, "code": "export_is_read_only",
                     "errors": [(f"{operation} 是导出（只读）：请用 preview 端点取回文本，"
                                 "apply 不重复执行")], "warnings": [], "evidence": {}}
-        return service.export(root, doc, operation, body)
+        return service.export(root, doc, operation, body, engine=engine_ctx)
     if suffix == "preview":
-        return service.preview(root, doc, operation, body)
-    return service.apply(root, doc, operation, body)
+        return service.preview(root, doc, operation, body, engine=engine_ctx)
+    return service.apply(root, doc, operation, body, engine=engine_ctx)
 
 
 __all__ = ["CSRF_HEADER", "DRAIN_TIMEOUT", "MAX_BODY", "MAX_DRAIN", "PREFIX",

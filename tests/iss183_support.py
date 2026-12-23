@@ -191,13 +191,8 @@ class Harness(unittest.TestCase):
     def _write_agent_config(self):
         (self.root / "agent.json").write_text(json.dumps({
             "paths": {"state_dir": str(self.state)},
-            "github": {"repo": REPO, "source": "live",
-                       "projects": {PROJECT: REPO}},
-            "engine": {"session_state_dir": str(self.state),
-                       "supervisor_keys": [SUP_KEY],
-                       "at_question_port": self.port,
-                       "archived_crosscheck": False,
-                       "allowlist": ["issue_comment.created"]},
+            "github": {"projects": {PROJECT: REPO}},
+            "engine": {"supervisor_keys": [SUP_KEY]},
         }), encoding="utf-8")
 
     def _write_allowlist(self):

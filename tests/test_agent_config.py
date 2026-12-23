@@ -125,13 +125,15 @@ class OverrideMappingTest(_Isolated):
                                "projects_file": str(self.root / "table.json")}})
         self.assertEqual(agent_config.projects(), {"demo": "owner/repo"})
 
-    def test_only_declared_keys_are_merged(self):
-        """A key ``config`` does not declare would bypass ``validate``."""
-        self.write({"paths": {"state_dir": str(self.root / "s")},
-                    "unknown_section": {"anything": 1}})
-        overrides = agent_config.overrides()
-        self.assertNotIn("unknown_section", overrides)
-        config.load(overrides=overrides)      # validate accepts what we injected
+    def test_unknown_keys_are_refused_by_the_agent_validator(self):
+        """Strict agent validation (agent contract): an unknown section is refused."""
+        path = self.write({"paths": {"state_dir": str(self.root / "s")},
+                           "unknown_section": {"anything": 1}})
+        with self.assertRaises(agent_config.AgentConfigError) as caught:
+            agent_config.load()
+        message = str(caught.exception)
+        self.assertIn(str(path), message)
+        self.assertIn("unknown_section", message)
 
     def test_declared_lwa_root_reaches_the_caller(self):
         """#140: a declared workbench root must arrive, not just be readable.
@@ -518,9 +520,11 @@ class AutostartTasksTest(_Isolated):
         self.write({"autostart": {"tasks": {"wss_bus": "  ", "decide_watch": "X"}}})
         self.assertEqual(agent_config.autostart_tasks(), {"decide_watch": "X"})
 
-    def test_non_mapping_is_empty_not_an_exception(self):
+    def test_non_mapping_is_refused_by_the_strict_validator(self):
         self.write({"autostart": {"tasks": ["not", "a", "table"]}})
-        self.assertEqual(agent_config.autostart_tasks(), {})
+        with self.assertRaises(agent_config.AgentConfigError) as caught:
+            agent_config.autostart_tasks()
+        self.assertIn("autostart.tasks", str(caught.exception))
 
 
 if __name__ == "__main__":

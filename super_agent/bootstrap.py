@@ -88,8 +88,10 @@ def render(report: dict, *, as_json: bool = False) -> int:
     width = max((len(row["name"]) for row in report["checks"]), default=4)
     for row in report["checks"]:
         mark = "OK  " if row["ok"] else "FAIL"
+        if row.get("level") == "warn":
+            mark = "WARN"
         print(f"[{mark}] {row['name'].ljust(width)}  {row['detail']}")
-        if not row["ok"] and row["fix"]:
+        if (not row["ok"] or row.get("level") == "warn") and row["fix"]:
             print(f"         fix: {row['fix']}")
     failed = sum(1 for row in report["checks"] if not row["ok"])
     print(f"result: {'ok' if report['ok'] else f'{failed} 项缺'} "

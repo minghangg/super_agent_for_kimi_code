@@ -138,7 +138,8 @@ def _serve_guarded(server, report) -> None:
 
 
 async def serve(host: str, port: int, store, *, token: str | None = None,
-                config_root=None, config_problem="", transport=None):
+                config_root=None, config_problem="", transport=None,
+                engine_config=None, engine_config_source=""):
     """Bind, publish the URL, and serve on a daemon thread. Returns the server.
 
     Binding goes through ``asyncio.to_thread`` because ``make_server`` blocks;
@@ -167,7 +168,9 @@ async def serve(host: str, port: int, store, *, token: str | None = None,
     try:
         server, chosen = await asyncio.to_thread(
             serve_mod.make_server, host=host, port=port, token=token,
-            inspect=lambda: view_mod.inspect(inferred=store.root),
+            inspect=lambda: view_mod.inspect(
+                inferred=store.root, engine_config=engine_config,
+                engine_config_source=engine_config_source),
             allow_fixed_port=True, log_error=report,
             config=(config_root, config_problem), transport=transport)
     except OSError as exc:
@@ -202,7 +205,7 @@ async def _shutdown(server) -> None:
 
 
 def register_workbench_ui(cfg, store, rn, *, runner_mod, budget, enable,
-                          keep, transport=None) -> None:
+                          keep, transport=None, config_path=None) -> None:
     """Register the page leg, or a disabled row that says why it is off.
 
     ``transport`` reaches the bound server (#181): without it every answer stops
@@ -240,11 +243,12 @@ def register_workbench_ui(cfg, store, rn, *, runner_mod, budget, enable,
     # the failure stays in its row and makes the aggregate ``ready`` false.
     rn.register(SECTION, lambda stop_event: _body(
         stop_event, host=host, port=port, store=store, keep=keep, rn=rn,
-        transport=chosen), kind=runner_mod.SERVICE, budget=budget,
-        severity="optional")
+        transport=chosen, engine_config=config_path), kind=runner_mod.SERVICE,
+        budget=budget, severity="optional")
 
 
-async def _body(stop_event, *, host, port, store, keep, rn, transport=None) -> None:
+async def _body(stop_event, *, host, port, store, keep, rn, transport=None,
+                engine_config=None) -> None:
     """The service body: serve until stop, then release the port.
 
     The bind failure is written onto the row **before** it is re-raised, because
@@ -269,7 +273,10 @@ async def _body(stop_event, *, host, port, store, keep, rn, transport=None) -> N
                      "建议在 agent.json 写 engine.workbench_root")
     try:
         server = await serve(host, port, store, config_root=workbench,
-                             config_problem=problem, transport=transport)
+                             config_problem=problem, transport=transport,
+                             engine_config=engine_config,
+                             engine_config_source=("argument"
+                                                   if engine_config else "default"))
     except WorkbenchLegError as exc:
         health.last_error = str(exc)
         health.enabled = False

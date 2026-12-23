@@ -75,14 +75,25 @@ def config_import(root, doc: dict, body: dict) -> dict:
         return plan(target=target_rel, document={}, restart=NEEDS_RESTART,
                     code="target_unreadable", errors=[str(exc)])
     merged = cfg_io.merge(current, incoming)
+    validation_warnings: list[str] = []
     if target_rel == "config/agent.json":
+        from . import agent_config_validation as agent_validation
+
+        report = agent_validation.validate(merged, path=target_rel)
+        if not report["ok"]:
+            return plan(target=target_rel, document=current, restart=NEEDS_RESTART,
+                        code="invalid_document",
+                        errors=[f"导入后未通过校验：{'；'.join(report['errors'])}"])
+        validation_warnings = agent_validation.warning_lines(report)
+    elif Path(target_rel).name == "engine.json":
         _, problem = writer.validate_document(merged)
         if problem:
             return plan(target=target_rel, document=current, restart=NEEDS_RESTART,
                         code="invalid_document", errors=[f"导入后未通过校验：{problem}"])
     conflicts = cfg_io.conflicts(current, incoming)
-    warnings = [(f"导入覆盖 {len(conflicts)} 个字段（冲突项见 evidence.conflicts）；"
-                 "未在导入文件里的字段保持原值")]
+    warnings = validation_warnings + [
+        (f"导入覆盖 {len(conflicts)} 个字段（冲突项见 evidence.conflicts）；"
+         "未在导入文件里的字段保持原值")]
     if target_rel == "config/agent.json":
         warnings.append("agent.json 改动需重启引擎才生效（档 B）")
     primary = plan(target=target_rel, document=merged, restart=NEEDS_RESTART,

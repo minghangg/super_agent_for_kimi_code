@@ -72,6 +72,36 @@ def public(made: dict) -> dict:
     return body
 
 
+def safe_body(body: dict) -> dict:
+    """A response body with internal absolute paths removed.
+
+    ``target`` stays a safe label (``engine`` / root-relative /
+    ``external:engine``); every file entry is named by its ``rel`` label.
+    """
+    out = dict(body or {})
+    out.pop("abs_path", None)
+    for key, value in list(out.items()):
+        if str(key).startswith("_") or key == "abs_path":
+            out.pop(key, None)
+    for key in ("extra_files", "rules_files", "credential_files"):
+        items = out.get(key)
+        if isinstance(items, list):
+            out[key] = [_safe_file(item) for item in items]
+    if out.get("target"):
+        out["path"] = out["target"]
+    return out
+
+
+def _safe_file(item):
+    if not isinstance(item, dict):
+        return item
+    out = dict(item)
+    out.pop("path", None)
+    if item.get("rel"):
+        out["path"] = item["rel"]
+    return out
+
+
 def redact_preview(made: dict) -> dict:
     """Hide a masked field's value in the **response**, keeping it in the plan.
 
@@ -131,4 +161,5 @@ def _mask(value):
 
 
 __all__ = ["CREDENTIAL_BYTES_KEY", "MASK", "MASKED_PATHS", "is_credential_plan",
-           "mask_rows", "public", "redact_preview", "strip_credential_bytes"]
+           "mask_rows", "public", "redact_preview", "safe_body",
+           "strip_credential_bytes"]

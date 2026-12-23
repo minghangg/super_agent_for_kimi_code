@@ -153,8 +153,7 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
 
     if engine is None:
         engine = build_engine_component(cfg, store, bus, session_api=session_api)
-    if keep is not None:
-        keep["engine"] = engine
+    if keep is not None: keep["engine"] = engine
 
     rn = runner_mod.Runner(round_source=engine, loop_log_root=store.root)
     # Severity is declared here, not inside the runner (#P4-1): the engine round
@@ -194,7 +193,8 @@ def build_runner(cfg: dict, store, *, engine=None, bus=None, session_api=None,
                                 get_health=rn.health, keep=keep)
     workbench_leg.register_workbench_ui(cfg, store, rn, runner_mod=runner_mod,
                                         budget=budget, enable=enable_workbench_ui,
-                                        keep=keep, transport=at_transport)
+                                        keep=keep, transport=at_transport,
+                                        config_path=(keep or {}).get("engine_config"))
     return rn
 
 
@@ -270,7 +270,7 @@ def cmd_run(args) -> int:
               flush=True)
 
     rn = None
-    held: dict = {}
+    held: dict = {"engine_config": getattr(args, "config", None)}
     health: dict = {}
     try:
         rn = build_runner(cfg, store, enable_wss=args.wss, keep=held,

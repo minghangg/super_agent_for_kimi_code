@@ -192,3 +192,30 @@
 - `ctx_gate.thresholds` 非法值 → WARN 一行＋该项/整节回退默认（`docs/ctx_gate.md`）。
 - fleet 子配置带监听腿/端口请求 → S1 拒绝清单命中，cmd_run 拒起（#155 preflight）。
 - agent.json 损坏 → 做任何事之前失败并打印路径（console/工具统一 rc=2）。
+
+## 8. 升级说明与兼容窗口（N-05 / display_tz）
+
+- **引擎配置的 `workbench_ui.session_days` / `max_failures` / `lockout_minutes`**：
+  实际值只从 `<root>/config/workbench_ui.json` 读取。当前兼容发布窗口内，engine 配置里
+  仍接受这三键，但 doctor、`bootstrap check` 与配置页逐项发
+  `legacy_ui_engine_key` WARN（点名目标 `config/workbench_ui.json`），页面将它们标为
+  「不生效」。迁移命令：
+
+  ```bash
+  python -m super_agent.workbench_ui_legacy preview --root <root>
+  python -m super_agent.workbench_ui_legacy apply --root <root> --confirm
+  ```
+
+  网页端用配置写操作的 `legacy_ui_keys_migrate` preview/apply（同一事务写 UI 文件并
+  从 engine 移除三键；与 UI 已有值冲突时先展示 diff，需显式 `overwrite_ui=true`）。
+  下一发布版本会从 engine `ALLOWED_KEYS` 删除这三键并对残留键报专用
+  `legacy_ui_keys` 错误；升级前请先完成迁移。
+
+- **agent 配置的 `display_tz`**：这是历史死键，实际显示时区在 engine 配置（默认
+  `<root>/engine.json` 或启动 `--config`）。`display_tz_update` 写入实际 engine 文件、
+  在同一事务里移除 agent 中的旧键，并返回 `saved_value` / `effective_value` /
+  `restart_required`。修复命令：
+
+  ```bash
+  python -m super_agent.workbench_config_display --root <root> --set display_tz=UTC --confirm
+  ```

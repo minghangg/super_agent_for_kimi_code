@@ -63,6 +63,13 @@ def report(ctx: DoctorContext) -> dict:
     add(*checks_mod.supervisor_visibility(
         ctx.cfg, ctx.store.events_path, ctx.malformed_sid_row, ctx.tail_events))
     add(*checks_mod.charters())
+    from .. import workbench_ui_legacy
+
+    legacy = workbench_ui_legacy.warnings_for_doc(ctx.cfg)
+    if legacy:
+        checks.append({"name": "legacy-ui-engine-keys", "ok": True,
+                       "detail": "；".join(legacy), "level": "warn",
+                       "label": "legacy-ui-engine-keys"})
     counters = ctx.store.load_counters()
     return {"checks": checks,
             "external_actions": int(counters.get("external_actions") or 0),

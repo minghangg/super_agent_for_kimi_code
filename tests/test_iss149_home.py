@@ -53,10 +53,7 @@ ROOT = Path(__file__).resolve().parent.parent
 THREAD = "owner/demo#7"
 AGENT_DOC = {
     "schema_version": 1,
-    "role": "supervisor",
-    "mode": "observe",
     "paths": {"state_dir": "data"},
-    "github": {"source": "none"},
 }
 ALLOWLIST = {"schema_version": 1, "projects": {}}
 

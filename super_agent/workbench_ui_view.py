@@ -53,9 +53,12 @@ HEARTBEAT_STALE_S = health_projection.DEFAULT_STALE_AFTER_S
 
 
 # --------------------------------------------------------------------- inspect
-def inspect(root=None, *, env=None, inferred=None) -> dict:
+def inspect(root=None, *, env=None, inferred=None, engine_config=None,
+            engine_config_source="") -> dict:
     """The one service call; re-exported so callers do not import two modules."""
-    return workbench_service.inspect(root, env=env, inferred=inferred)
+    return workbench_service.inspect(
+        root, env=env, inferred=inferred, engine_config=engine_config,
+        engine_config_source=engine_config_source)
 
 
 def inspect_json(insp: dict) -> dict:
@@ -76,6 +79,11 @@ def inspect_json(insp: dict) -> dict:
     token["file"] = _relative(token.get("file"), root)
     ev["token"] = token
     ev["config_path"] = _relative(ev.get("config_path"), root)
+    if isinstance(ev.get("engine_config"), dict):
+        from . import workbench_engine_config as engine_mod
+
+        ev["engine_config"] = engine_mod.public(ev["engine_config"])
+        ev["engine_config_path"] = ev["engine_config"]["path"]
     return {**insp, "evidence": ev}
 
 

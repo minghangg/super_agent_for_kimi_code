@@ -209,14 +209,14 @@ class Validate(_Temp):
         self.assertTrue(out["ok"])
         self.assertTrue(out["evidence"]["revision_candidate"])
 
-    def test_the_engine_gate_is_the_one_that_refuses(self):
-        # ``engine_preapproved`` is refused by ``config.validate``; the service
-        # must surface that reason rather than invent its own rule.
+    def test_the_agent_validator_is_the_one_that_refuses(self):
+        # validate uses the agent schema, not the engine gate. An
+        # engine-only key is refused with its full key path.
         out = workbench_service.validate(
             {"schema_version": 1, "engine": {"creation_mode": "engine_preapproved"}})
         self.assertFalse(out["ok"])
         self.assertEqual(out["code"], "config_invalid")
-        self.assertIn("pm_created", out["errors"][0])
+        self.assertIn("engine.creation_mode", out["errors"][0])
 
     def test_a_non_mapping_is_a_schema_error(self):
         out = workbench_service.validate(["not", "a", "mapping"])

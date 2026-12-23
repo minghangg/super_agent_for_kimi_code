@@ -21,7 +21,7 @@ AGENT_DOC = {
     "schema_version": 1,
     "paths": {"state_dir": "data"},
     "github": {"token_env": "GITHUB_TOKEN", "token_file": "auth/github.env"},
-    "engine": {"model_profile_file": ""},
+    "engine": {"model_profiles_path": ""},
 }
 
 ALLOWLIST = {

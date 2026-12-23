@@ -150,6 +150,21 @@ def _read(path: Path) -> dict:
     return data
 
 
+def _checked(data: dict, target: Path) -> dict:
+    """The document after the agent validator; warnings go to stderr once."""
+    from . import agent_config_validation as validation
+    from . import workbench_root_declared as declared_mod
+
+    if not target.is_file():
+        return data
+    report = validation.validate(data, path=target)
+    if not report["ok"]:
+        raise AgentConfigError("；".join(report["errors"]))
+    for line in validation.warning_lines(report):
+        declared_mod.say_once(line)
+    return data
+
+
 def peek(path: Path | str) -> dict:
     """Read one private file **without** touching the cached mapping.
 
@@ -161,11 +176,7 @@ def peek(path: Path | str) -> dict:
     that asked about one file deserves that file's error.
     """
     target = Path(path).resolve()
-    data = _read(target)
-    problem = schema_problem(data)
-    if problem:
-        raise AgentConfigError(f"{target}：{problem}")
-    return data
+    return _checked(_read(target), target)
 
 
 def load(path: Path | str | None = None, *, refresh: bool = False) -> dict:
@@ -179,10 +190,7 @@ def load(path: Path | str | None = None, *, refresh: bool = False) -> dict:
     key = str(target)
     if _CACHE is not None and not refresh and _CACHE_PATH == key:
         return _CACHE
-    data = _read(target)
-    problem = schema_problem(data)
-    if problem:
-        raise AgentConfigError(f"{target}：{problem}")
+    data = _checked(_read(target), target)
     _CACHE = data
     _CACHE_PATH = key
     return _CACHE
