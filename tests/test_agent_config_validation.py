@@ -170,8 +170,8 @@ class UnknownAndSchema(unittest.TestCase):
         made = service.apply(wb, {"schema_version": 1}, "config_import", {
             "files": {"config/agent.json": doc}, "confirm": True})
         self.assertFalse(made["ok"])
-        self.assertEqual(made["code"], "invalid_document")
-        self.assertIn("unknown_section", made["errors"][0])
+        self.assertEqual(made["code"], "invalid_member")
+        self.assertIn("unknown_section", "".join(made["errors"]))
 
     def test_import_accepts_a_default_floor_with_legal_private_sections(self):
         wb = self._workbench()

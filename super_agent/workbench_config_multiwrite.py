@@ -76,7 +76,12 @@ def _external_preflight(target: Path) -> str:
     """Read-only check for an external target's parent (no probe file written)."""
     parent = target.parent
     if not parent.is_dir():
-        return f"外部目标父目录不存在：{parent.name}"
+        ancestor = parent
+        while ancestor.parent != ancestor and not ancestor.exists():
+            ancestor = ancestor.parent
+        if not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+            return "外部目标父目录不可创建或不可写"
+        return ""
     if not os.access(parent, os.W_OK):
         return "外部目标父目录不可写"
     return ""

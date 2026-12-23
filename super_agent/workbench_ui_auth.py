@@ -70,6 +70,73 @@ def document(root) -> tuple[dict, str]:
     return data, ""
 
 
+UI_KEYS = ("password_hash", "session_days", "max_failures", "lockout_minutes",
+           "leftover_days")
+TOP_KEYS = ("schema_version", SECTION)
+
+
+def document_problem(doc) -> str:
+    """Pure shape/range check for ``config/workbench_ui.json`` (no side effects).
+
+    Top-level keys are ``schema_version``/``workbench_ui`` (underscore comments
+    exempt); the section accepts the five known fields only. ``leftover_days``
+    is validated here too, with the range :mod:`workbench_ui_project_sources`
+    enforces, so a package cannot drop it while fixing the password fields.
+    """
+    if not isinstance(doc, dict):
+        return f"顶层应是 JSON 对象，实际是 {type(doc).__name__}"
+    for key in doc:
+        name = str(key)
+        if name.startswith("_"):
+            continue
+        if name not in TOP_KEYS:
+            return f"未知配置键 {name}；该段允许：{', '.join(TOP_KEYS)}"
+    version = doc.get("schema_version")
+    if version is not None and (isinstance(version, bool)
+                                or not isinstance(version, int)):
+        return f"schema_version 应为整数，实际是 {version!r}"
+    section = doc.get(SECTION)
+    if section is None:
+        return ""
+    if not isinstance(section, dict):
+        return f"{SECTION} 应是对象，实际是 {type(section).__name__}"
+    for key in section:
+        name = str(key)
+        if name.startswith("_"):
+            continue
+        if name not in UI_KEYS:
+            return (f"未知配置键 {SECTION}.{name}；该段允许："
+                    + ", ".join(UI_KEYS))
+    if "password_hash" in section and not isinstance(section["password_hash"], str):
+        return (f"{SECTION}.password_hash 应为字符串，实际是 "
+                f"{type(section['password_hash']).__name__}")
+    checks = (("session_days", DEFAULT_SESSION_DAYS, SESSION_DAYS_RANGE, int),
+              ("max_failures", DEFAULT_MAX_FAILURES, MAX_FAILURES_RANGE, int),
+              ("lockout_minutes", DEFAULT_LOCKOUT_MINUTES,
+               LOCKOUT_MINUTES_RANGE, float),
+              ("leftover_days", 7, (1, 365), int))
+    for key, default, limits, kind in checks:
+        if key not in section:
+            continue
+        raw = section[key]
+        if isinstance(raw, bool):
+            return f"{SECTION}.{key} 不是数字：{raw!r}"
+        if key == "leftover_days":
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                return f"{SECTION}.{key} 不是整数：{raw!r}"
+        else:
+            _, problem = _number(section, key, default, limits, kind)
+            if problem:
+                return problem
+            continue
+        low, high = limits
+        if not low <= value <= high:
+            return f"{SECTION}.{key} 越界（{low}-{high}）：{value}"
+    return ""
+
+
 def _number(section: dict, key: str, default, limits, kind=float) -> tuple:
     """``(value, problem)`` for one bounded number."""
     raw = section.get(key)
@@ -126,4 +193,5 @@ def settings(root) -> dict:
 
 __all__ = ["DEFAULT_LOCKOUT_MINUTES", "DEFAULT_MAX_FAILURES", "DEFAULT_SESSION_DAYS",
            "FILE_REL", "LOCKOUT_MINUTES_RANGE", "MAX_FAILURES_RANGE", "SECTION",
-           "SESSION_DAYS_RANGE", "document", "path", "settings"]
+           "SESSION_DAYS_RANGE", "TOP_KEYS", "UI_KEYS", "document",
+           "document_problem", "path", "settings"]

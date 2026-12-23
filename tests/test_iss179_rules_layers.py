@@ -347,7 +347,7 @@ class TestQaReturn(_Base):
                            {"files": {"config/agent.json": {},
                                       "../escape.json": {"x": 1}}})
         self.assertFalse(made["ok"])
-        self.assertEqual(made["code"], "bad_path")
+        self.assertEqual(made["code"], "forbidden_member")
         self.assertFalse((self.base / "escape.json").exists())
 
     def test_p0_2_an_absolute_name_is_refused(self):
@@ -361,7 +361,8 @@ class TestQaReturn(_Base):
     # ---------------------------------------------------------------- P0-3
     def test_p0_3_a_traversing_name_cannot_reach_auth(self):
         made = self._apply("config_import",
-                           {"files": {"x/../auth/github.env": "dG9rZW4="}})
+                           {"files": {"x/../auth/github.env": "dG9rZW4="},
+                            "include_sensitive": True})
         self.assertTrue(made["ok"], made)
         self.assertTrue((self.root / "auth" / "github.env").is_file())
         self.assertFalse((self.root / "x").exists())
@@ -387,14 +388,15 @@ class TestQaReturn(_Base):
         (self.root / "auth" / "qa" / "github.env").write_text(
             "GITHUB_TOKEN_FILE=pointer\n", encoding="utf-8")
         package = json.loads(service.export(self.root, _doc(),
-                                            "config_export", {})["text"])
+                                            "config_export",
+                                            {"include_sensitive": True})["text"])
         self.assertIn("auth/qa/github.env", package["auth"])
         self.assertIn("明文凭据", package["readme"])
         target = self.base / "fresh"
         (target / "config").mkdir(parents=True)
         made = service.apply(target, _doc(), "config_import",
                              {"files": package["files"], "auth": package["auth"],
-                              "confirm": True})
+                              "include_sensitive": True, "confirm": True})
         self.assertTrue(made["ok"], made)
         restored = target / "auth" / "qa" / "github.env"
         self.assertEqual(restored.read_text("utf-8"), "GITHUB_TOKEN_FILE=pointer\n")
@@ -404,12 +406,13 @@ class TestQaReturn(_Base):
         (self.root / "auth").mkdir(parents=True)
         (self.root / "auth" / "key.bin").write_bytes(blob)
         package = json.loads(service.export(self.root, _doc(),
-                                            "config_export", {})["text"])
+                                            "config_export",
+                                            {"include_sensitive": True})["text"])
         target = self.base / "fresh2"
         (target / "config").mkdir(parents=True)
         made = service.apply(target, _doc(), "config_import",
                              {"files": package["files"], "auth": package["auth"],
-                              "confirm": True})
+                              "include_sensitive": True, "confirm": True})
         self.assertTrue(made["ok"], made)
         self.assertEqual((target / "auth" / "key.bin").read_bytes(), blob)
 

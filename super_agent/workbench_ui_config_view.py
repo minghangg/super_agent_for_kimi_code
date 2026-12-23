@@ -314,8 +314,10 @@ def operations(root) -> dict:
          "note": "确认后 apply：预导入备份 → 暂存 → 对账 → 原子切换 → 失败恢复"},
         {"name": "ledger_export", "kind": "io", "note": "按项目／时间导出 JSONL，报告坏行"},
         {"name": "ledger_import", "kind": "io", "note": "只追加匹配行，原有行数不减"},
-        {"name": "config_export", "kind": "io", "note": "导出脱敏副本，token 0 命中"},
-        {"name": "config_import", "kind": "io", "note": "逐字段 diff；拒绝 auth/；写前备份"},
+        {"name": "config_export", "kind": "io",
+         "note": "导出 schema v3 配置包；普通包不含 auth/ 与密码哈希（敏感需显式 include_sensitive）"},
+        {"name": "config_import", "kind": "io",
+         "note": "成员白名单与逐类校验、逐成员 diff、整批回滚；auth/密码哈希需敏感确认"},
     ], "root": str(root)}
 
 

@@ -219,3 +219,64 @@
   ```bash
   python -m super_agent.workbench_config_display --root <root> --set display_tz=UTC --confirm
   ```
+
+## 9. 配置包（schema v3）与迁移说明
+
+配置包是一个 JSON 文档，由配置中心导出、预览、恢复。它只覆盖配置项
+（agent / engine / allowlist 及其 overlay / 项目登记 / 模型档案 / 角色配置 /
+`workbench_ui` / 规则 / 凭据），**不含运行态数据**；整机数据迁移请用磁盘完整迁移包
+（`python -m super_agent.migration`），与配置包格式不同。
+
+### 9.1 包结构
+
+顶层字段：`schema_version`（当前 `3`）、`package_kind`（`config`）、
+`format_revision`（`1`）、`created_at`、`code_commit`、`include_sensitive`、
+`deletions`（显式点路径删除）、`members`（权威清单）、`files`、`rules`、`auth`
+（仅敏感包）、`readme`。
+
+每个 `members[]` 成员记录 `kind`、`source_binding`、`target_binding`、`sensitive`、
+`sha256`、`bytes`、`payload_key`。`kind` 允许：`agent`、`engine`、`allowlist`、
+`allowlist_overlay`、`gh_projects`、`model_profiles`、`roles`、`workbench_ui`、
+`rule`、`auth`。
+
+绑定语法：根内成员用相对路径（`root://…`）；根外成员用 `external:<kind>`
+（`engine` / `allowlist` / `overlay` / `gh_projects` / `model_profiles` / `roles` /
+`rules` / `auth`）。运行态目录（`data/`、`state/`、`sessions/`、`backups/`、
+`trash/`）与目录目标一律拒绝（`forbidden_member`）。
+
+普通包不含 `auth/` 与 `workbench_ui.password_hash`；敏感内容仅在显式
+`include_sensitive=true` 导出时出现，并在 README 顶部带敏感横幅。预算：整包
+4 MiB、单成员 512 KiB、成员 500 个、单层规则 200 个；超限导出报
+`package_budget_exceeded`。
+
+### 9.2 CLI
+
+```bash
+python -m super_agent.workbench_config_cli export --root <root> --out <package.json>
+python -m super_agent.workbench_config_cli preview --root <root> --package <package.json> \
+  [--remap <kind>=<path> ...]
+python -m super_agent.workbench_config_cli apply --root <root> --package <package.json> \
+  --plan-hash <hash> --confirm [--remap <kind>=<path> ...]
+```
+
+- `export`：可选 `--engine <配置>`、`--include-sensitive`。写出的包文件权限 `0600`
+  （新建父目录 `0700`）；stdout 输出 JSON 摘要（路径、成员计数、敏感标记、字节数）。
+- `preview`：零写入，返回 `plan_hash` 与成员 diff/evidence。外部成员（`external:*`）
+  必须带 `--remap` 给出目标路径，否则 `unresolved_binding`；remap 也接受
+  `--remap <旧路径>=<新路径>`。`--deletions <点路径>` 追加显式删除。
+- `apply`：必须带 `--plan-hash`（与 `preview` 输出一致）与 `--confirm`。包内容、
+  选项或目标文件 revision 变化后哈希不匹配，报 `plan_hash_mismatch`，需重新预览。
+  多文件写入在同一事务内提交，任一失败整批回滚。
+- 网页端同一能力走配置写操作 `config_import` 的 preview/apply。
+
+确认旗标（预览/应用阶段按需强制）：敏感包 apply 需 `--include-sensitive`；
+旧版 v2 包 apply 需 `--allow-legacy-v2`；覆盖目标已有 `workbench_ui.password_hash`
+需 `--confirm-sensitive-overwrite`；凭据指针变更需 `--confirm-credential-change`。
+输出中外部目标路径按安全标签脱敏。
+
+### 9.3 旧版 schema v2 包
+
+只允许既有白名单成员；未知/禁止/越界/运行态路径报 `unknown_member`、
+`forbidden_member`；外部声明指向根外且 basename 有歧义时报
+`legacy_external_ambiguous`。v2 包只能预览并需显式 `allow_legacy_v2` 才能 apply；
+其它版本号报 `unsupported_package_version`。

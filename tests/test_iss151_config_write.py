@@ -357,7 +357,10 @@ class TestNoCredential(_Base):
         self.assertTrue(out["ok"], out)
         self.assertTrue(out["evidence"]["findings"],
                         "凭据形状必须作为 finding 报出，不能静默")
-        self.assertIn("明文凭据", json.loads(out["text"])["readme"])
+        package = json.loads(out["text"])
+        self.assertEqual(package["schema_version"], 3)
+        self.assertNotIn("auth", package)
+        self.assertIn("super_agent.workbench_config_cli", package["readme"])
 
 
 class TestGates(_Base):
@@ -702,8 +705,9 @@ class TestQaReturn(_Base):
             json.dumps(agent), encoding="utf-8")
         status, out = self.preview("config_export", {})
         self.assertEqual(status, 200, out)
-        exported = json.loads(out["text"])["files"]
-        table = next(value for key, value in exported.items()
-                     if key.endswith("allowlist.json"))
+        package = json.loads(out["text"])
+        member = next(m for m in package["members"] if m["kind"] == "allowlist")
+        self.assertEqual(member["target_binding"], "external:allowlist")
+        table = package["files"]["external:allowlist"]
         self.assertIn("outside_proj", table["projects"],
                       "导出读的不是被声明的项目表")

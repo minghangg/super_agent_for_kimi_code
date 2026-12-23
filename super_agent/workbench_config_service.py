@@ -1,6 +1,5 @@
-"""``preview`` / ``apply`` for every configuration write (#151): the one place
-the workbench writes config files. Preview writes nothing (tree proof); apply
-requires ``confirm: true`` and runs the snapshot/swap/rollback transaction.
+"""``preview`` / ``apply`` for every configuration write (#151): preview writes
+nothing; apply requires ``confirm: true`` and one transactional write.
 """
 from __future__ import annotations
 
@@ -142,6 +141,10 @@ def plan(root, doc: dict, operation: str, body: dict, *, engine=None,
         made["summary"] = f"+{(made.get('evidence') or {}).get('appended', 0)} rows"
     evidence = _public(made)
     evidence["abs_path"] = str(abs_target)
+    if not _raw:
+        evidence = response.sanitize_paths(
+            evidence, (made.get("evidence") or {}).get("_redact_paths") or [],
+            root=root)
     return result("config_plan",
                   evidence=evidence if _raw else response.safe_body(evidence),
                   warnings=made["warnings"])
@@ -174,6 +177,9 @@ def preview(root, doc: dict, operation: str, body: dict, *, engine=None) -> dict
     if made.get("errors"):
         made["errors"] = engine_mod.guard_errors(made.get("errors"), ctx)
     if made.get("ok"):
+        made["evidence"] = response.sanitize_paths(
+            made["evidence"],
+            (made["evidence"] or {}).get("_redact_paths") or [], root=root)
         made["evidence"] = response.safe_body(made["evidence"])
         made = _redact_preview(made)
     if _is_credential_plan(made):
@@ -191,7 +197,10 @@ def apply(root, doc: dict, operation: str, body: dict, *, engine=None) -> dict:
         return result("config_apply", ok=False, code="confirm_required",
                       errors=[(f"写操作必须在请求体里带 \"{CONFIRM_KEY}\": true；"
                                "只接受 JSON 布尔 true，不接受字符串")])
-    made = plan(root, doc, operation, body, engine=engine, _raw=True)
+    plan_input = dict(body) if isinstance(body, dict) else body
+    if operation == "config_import" and isinstance(plan_input, dict):
+        plan_input["_phase"] = "apply"
+    made = plan(root, doc, operation, plan_input, engine=engine, _raw=True)
     if not made.get("ok"):
         refusal = result("config_apply", ok=False, code=made["code"],
                          evidence=made.get("evidence") or {}, errors=made["errors"])
@@ -290,23 +299,17 @@ def apply(root, doc: dict, operation: str, body: dict, *, engine=None) -> dict:
         warnings.append("台账只追加：原有行数不减（判据 11）")
     if restart != plan_base.IMMEDIATE:
         warnings.append("改动**需重启引擎**才生效（档 B）；当前进程仍按旧值运行")
+    evidence = response.sanitize_paths(
+        evidence, body_plan.get("_redact_paths") or [], root=root)
     return result("config_apply", evidence=evidence, warnings=warnings,
                   operation_id=operation_id)
 
-
-_write_hint = engine_mod.write_hint
 
 def _revision(document: dict) -> str:
     """The revision the document's bytes would have, computed without writing."""
     import hashlib
 
     return hashlib.sha256(writer.dumps(document)).hexdigest()[:12]
-
-
-def _target_path(root, rel: str) -> Path:
-    """The absolute path a plan's root-relative ``target`` names."""
-    path = Path(rel)
-    return path if path.is_absolute() else Path(root) / path
 
 
 def _label(operation: str) -> str:
@@ -350,7 +353,10 @@ def export(root, doc: dict, operation: str, body: dict, *, engine=None) -> dict:
         from . import workbench_config_io as cfg_io
 
         with engine_mod.use(engine_mod.context(root, engine)):
-            return cfg_io.export(root, doc)
+            return cfg_io.export(
+                root, doc,
+                include_sensitive=(isinstance(body, dict)
+                                   and body.get("include_sensitive") is True))
     if operation == "charter_layers_view":
         from . import workbench_config_charter as charter_ops
 
@@ -369,3 +375,10 @@ tree_state = plan_base.tree_state
 __all__ = ["CONFIRM_KEY", "GUARDED_OPERATIONS", "OPERATIONS", "PLANNERS",
            "READ_ONLY_OPERATIONS", "apply", "export", "plan", "preview",
            "tree_state"]
+
+
+if __name__ == "__main__":
+    print("workbench_config_service 没有 CLI；请用 "
+          "python -m super_agent.workbench_config_cli preview|apply|export",
+          file=__import__("sys").stderr)
+    raise SystemExit(2)

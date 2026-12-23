@@ -57,12 +57,13 @@ def config_write(handler, found: tuple[str, str]) -> None:
         handler._json(403, {"error": "csrf header required",
                             "detail": f"写请求必须带 {write_mod.CSRF_HEADER} 头"})
         return
+    operation, suffix = found
     try:
-        body = write_mod.read_body(handler)
+        body = write_mod.read_body(handler,
+                                   max_body=write_mod.limit_for(operation))
     except write_mod.WriteError as exc:
         handler._json(exc.status, {"error": exc.code, "detail": exc.detail})
         return
-    operation, suffix = found
     out = write_mod.dispatch(handler.server.inspection(), operation, suffix, body)
     handler._json(write_mod.status_for(out), out)
 

@@ -50,8 +50,20 @@ WRITERS: dict = {}
 #: Every provider name the registry knows. Assert the absence of others in tests.
 PROVIDERS: tuple = ("github", "fixture")
 
+#: Options a provider declares as **path** values: config-package import rewrites
+#: only these leaves (``credential_ref`` and other pointers are left alone).
+PATH_OPTIONS: dict = {
+    "github": frozenset({"cache_root", "fixture"}),
+    "fixture": frozenset({"fixture", "path"}),
+}
 
-def register(provider: str, *, reader, writer=None) -> None:
+
+def path_options(provider: str) -> frozenset:
+    """The option keys ``provider`` declares as paths (empty when none)."""
+    return PATH_OPTIONS.get(str(provider or "").strip().lower(), frozenset())
+
+
+def register(provider: str, *, reader, writer=None, paths=()) -> None:
     """Add one provider. Re-registering replaces it, so a test can stand in."""
     name = str(provider).strip().lower()
     if not name:
@@ -63,6 +75,8 @@ def register(provider: str, *, reader, writer=None) -> None:
     READERS[name] = reader
     if writer is not None:
         WRITERS[name] = writer
+    if paths:
+        PATH_OPTIONS[name] = frozenset(str(key) for key in paths)
 
 
 def providers() -> tuple:
@@ -183,11 +197,13 @@ register("fixture", reader=_fixture_reader)
 
 __all__ = [
     "CACHE_DIR_NAME",
+    "PATH_OPTIONS",
     "PROVIDERS",
     "READERS",
     "WRITERS",
     "build_reader",
     "build_writer",
+    "path_options",
     "project_reader",
     "project_source",
     "project_writer",

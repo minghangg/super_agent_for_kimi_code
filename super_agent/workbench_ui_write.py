@@ -160,7 +160,16 @@ def drain_body(handler) -> int:
         # still gets the 405, because the answer is the caller's job.
         return 0
 
-def read_body(handler) -> dict:
+def limit_for(operation: str) -> int:
+    """Body cap for one operation: 64 KiB normally, package budget for imports."""
+    if str(operation) == "config_import":
+        from . import workbench_config_package as pkg
+
+        return int(pkg.HTTP_MAX_BODY)
+    return MAX_BODY
+
+
+def read_body(handler, *, max_body: int | None = None) -> dict:
     """The request body as a JSON object, or :class:`WriteError`.
 
     ``Content-Length`` is the only length trusted, and it is capped **before**
@@ -184,11 +193,12 @@ def read_body(handler) -> dict:
         length = int(raw_len)
     except ValueError:
         _refuse(handler, 411, "length_required", "写请求必须带 Content-Length")
-    if length < 0 or length > MAX_BODY:
+    limit = MAX_BODY if max_body is None else int(max_body)
+    if length < 0 or length > limit:
         # The declared length is the whole answer: nothing past the cap is read
         # into memory, and the client still gets its status line.
         _refuse(handler, 413, "body_too_large",
-                f"请求体上限 {MAX_BODY} 字节，实际声明 {length}")
+                f"请求体上限 {limit} 字节，实际声明 {length}")
     raw = handler.rfile.read(length) if length else b""
     if len(raw) != length:
         raise WriteError(400, "body_truncated",
@@ -266,5 +276,5 @@ def dispatch(insp: dict, operation: str, suffix: str, body: dict) -> dict:
 
 
 __all__ = ["CSRF_HEADER", "DRAIN_TIMEOUT", "MAX_BODY", "MAX_DRAIN", "PREFIX",
-           "SUFFIXES", "WriteError", "dispatch", "drain_body", "paths",
-           "read_body", "route", "status_for"]
+           "SUFFIXES", "WriteError", "dispatch", "drain_body", "limit_for",
+           "paths", "read_body", "route", "status_for"]

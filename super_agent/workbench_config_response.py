@@ -23,6 +23,7 @@ Nothing here writes, reads a file, or knows an operation name.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 #: Fields whose value must never appear in a **response** (#176). A hash is not
 #: the password, but a preview body that printed it would hand anyone who sees a
@@ -87,6 +88,10 @@ def safe_body(body: dict) -> dict:
         items = out.get(key)
         if isinstance(items, list):
             out[key] = [_safe_file(item) for item in items]
+    for key in ("extra_files", "rules_files"):
+        items = out.get(key)
+        if isinstance(items, list):
+            out[key] = [_drop_bytes(item) for item in items]
     if out.get("target"):
         out["path"] = out["target"]
     return out
@@ -99,6 +104,53 @@ def _safe_file(item):
     out.pop("path", None)
     if item.get("rel"):
         out["path"] = item["rel"]
+    return out
+
+
+def sanitize_paths(value, mapping, *, root=None):
+    """Replace external absolute path strings with safe labels in a response."""
+    pairs = []
+    for item in mapping or []:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            pairs.append((str(item[0]), str(item[1])))
+    pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
+    if not pairs:
+        return value
+
+    def whole(text: str) -> str:
+        for path, label in pairs:
+            for variant in (path, path.replace("\\", "/"), path.replace("/", "\\")):
+                if variant and variant in text:
+                    return text.replace(variant, label)
+        try:
+            if text and Path(text).is_absolute():
+                if root is not None:
+                    Path(text).resolve().relative_to(Path(root).resolve())
+                    return text
+                return "external:path"
+        except (ValueError, OSError):
+            return "external:path"
+        return text
+
+    def walk(node):
+        if isinstance(node, str):
+            return whole(node)
+        if isinstance(node, dict):
+            return {key: (val if key in ("abs_path", "path", "rel")
+                          or str(key).startswith("_")
+                          else walk(val)) for key, val in node.items()}
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        return node
+
+    return walk(value)
+
+
+def _drop_bytes(item):
+    if not isinstance(item, dict):
+        return item
+    out = {key: value for key, value in item.items()
+           if key not in ("text", "data")}
     return out
 
 
@@ -162,4 +214,4 @@ def _mask(value):
 
 __all__ = ["CREDENTIAL_BYTES_KEY", "MASK", "MASKED_PATHS", "is_credential_plan",
            "mask_rows", "public", "redact_preview", "safe_body",
-           "strip_credential_bytes"]
+           "sanitize_paths", "strip_credential_bytes"]

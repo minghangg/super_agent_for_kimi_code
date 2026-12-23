@@ -6,7 +6,8 @@
 
 1. **凭据值只落在 `auth/` 或环境变量里，两者都不入 git。** `auth/github.env` 与
    `auth/projects/<项目键>.env` 里 `GITHUB_TOKEN=<值>` 那一行就是值本身（读侧只认这一行）；
-   本目录整目录被忽略，所以它进不了仓库。迁移包里要不要带它是 #179 的裁决范围，不是本文件。
+   本目录整目录被忽略，所以它进不了仓库。配置包默认不带 `auth/`；只有显式
+   `include_sensitive=true` 导出的敏感包才会携带，并须在导入时再次确认（见 `docs/config.md` 第 9 节）。
 2. **本目录整个被 `.gitignore` 忽略，且 `tools/privacy_gate.py` 把它列为运行期前缀。**
    目录下任何文件被跟踪，门禁就判 `runtime path tracked (prefix auth/)` 并 rc=1。
    连说明文档也不行——所以说明放在本文件。
