@@ -321,6 +321,38 @@ class StateDirIsolation(_Fixture):
                          Path(before).resolve(),
                          "没给 --state-dir 却改动了 session 根")
 
+    def test_a_declared_shared_events_path_keeps_the_session_root(self):
+        """A fleet child declares the deployment's shared stream (#47).
+
+        The child is started with ``--state-dir <runtime>`` and a config that
+        names ``engine.session_events_path=<wb>/data/events.jsonl``. The flag
+        must not shadow that declaration: the bindings (``sessions.json``,
+        ``issue_sessions.json``, ``ledger.jsonl``) live beside the shared
+        stream, and looking them up in the runtime root left the engine with
+        "no project pm session resolved" (superagent #3, 2026-12-23).
+        """
+        from super_agent import cli, session_broker
+
+        shared = self.base / "shared"
+        shared.mkdir()
+        cfg_path = self.base / "child-engine.json"
+        cfg_path.write_text(json.dumps({
+            "state_dir": str(self.engine_root),
+            "engine": {"session_events_path": str(shared / "events.jsonl")},
+        }), encoding="utf-8")
+        iso = self.base / "runtime"
+        iso.mkdir()
+        args = _Args(state_dir=str(iso))
+        args.config = str(cfg_path)
+        cfg, store = cli._build(args)
+
+        self.assertEqual(store.root.resolve(), iso.resolve())
+        self.assertEqual(str(cfg["engine"]["session_state_dir"]), "",
+                         "--state-dir 盖掉了声明的共享流 ⇒ 会话根落到空 runtime")
+        sessions, issues = session_broker.paths(cfg)
+        self.assertEqual(Path(sessions).parent, shared.resolve())
+        self.assertEqual(Path(issues).parent, shared.resolve())
+
 
 class _Args:
     """The flags ``cli._build`` reads (mirrors ``launcher_cli.Args``)."""

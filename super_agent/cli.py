@@ -108,6 +108,17 @@ def _build(args) -> tuple[dict, Store]:
     if args.source:
         overrides.setdefault("github", {})["source"] = args.source
     cfg = config_mod.load(args.config, overrides)
+    # A declared shared ``engine.session_events_path`` (fleet child configs from
+    # #47) is the session root's true source: the bindings live beside the
+    # shared stream, and the ``--state-dir`` override above shadowed it, so the
+    # child looked up ``sessions.json`` / ``issue_sessions.json`` in its runtime
+    # root (empty) and reported "no project pm session resolved" (measured
+    # 2026-12-23 on superagent #3: every QA verdict refused as undeliverable).
+    if args.state_dir:
+        shared_events = str((cfg.get("engine") or {})
+                            .get("session_events_path") or "").strip()
+        if shared_events:
+            cfg.setdefault("engine", {})["session_state_dir"] = ""
     allow_path = _allowlist_path(args)
     if not allow_path:
         allow_path = str((cfg.get("engine") or {}).get("project_allowlist") or "")
