@@ -418,10 +418,10 @@ python -m super_agent.workbench_config_display --root <root> --set display_tz=UT
 python -m super_agent.workbench_config_cli export --root <root> --out <package.json> \
   [--engine <engine.json>] [--include-sensitive]
 python -m super_agent.workbench_config_cli preview --root <root> --package <package.json> \
-  [--remap <kind>=<path> ...] [--deletions <点路径> ...] [--include-sensitive] \
+  [--engine <engine.json>] [--remap <kind>=<path> ...] [--deletions <点路径> ...] [--include-sensitive] \
   [--allow-legacy-v2] [--confirm-credential-change] [--confirm-sensitive-overwrite] [--json]
 python -m super_agent.workbench_config_cli apply --root <root> --package <package.json> \
-  --plan-hash <plan_hash> --confirm [--remap ...] [--deletions ...] [--json]
+  --plan-hash <plan_hash> --confirm [--engine <engine.json>] [--remap ...] [--deletions ...] [--json]
 ```
 
 - `export`：写出包文件权限 `0600`（父目录 `0700`）；stdout 打印摘要（路径、成员数、
@@ -429,7 +429,9 @@ python -m super_agent.workbench_config_cli apply --root <root> --package <packag
   `workbench_config_package.README_BODY` 生成，列出真实命令与恢复后检查。
 - `preview`：零写入；返回 `plan_hash` 与成员 diff/evidence。外部成员（`external:*`）
   必须带 `--remap KIND=PATH`（也接受 `--remap OLD=NEW`），否则 `unresolved_binding`。
-  `plan_hash` 确定性、无时钟；相同输入两次结果一致。
+  engine 的落点按 `--remap engine=PATH` → `--engine PATH` 指定的当前实际文件 →
+  默认 `<root>/engine.json` 解析；源包是 `root://engine.json` 时也不会绕过外部目标。
+  `plan_hash` 确定性、无时钟，绑定真实目标路径与原始 revision；相同输入两次结果一致。
 - `apply`：必须带与 preview 一致的 `--plan-hash` 与 `--confirm`（缺 `--confirm` 直接
   非零退出）；包内容、选项、字段或目标文件 revision 任一变化 → `plan_hash_mismatch`，
   需重新预览。多文件写入同一事务提交，失败整批回滚。

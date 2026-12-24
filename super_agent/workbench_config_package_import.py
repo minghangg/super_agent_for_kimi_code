@@ -162,6 +162,22 @@ def _v3_members(base, parsed, doc, current_tracked, paths, remap):
         if kind in ("agent", "workbench_ui"):
             target = base / ("config/agent.json" if kind == "agent"
                              else "config/workbench_ui.json")
+        elif kind == "engine":
+            current_engine = Path(paths["engine"]).resolve()
+            explicit = bindings.remap_for(remap, "engine", binding)
+            if explicit or current_engine != (base / "engine.json").resolve():
+                target = current_engine
+            else:
+                target, problem = bindings.resolve_binding(
+                    binding, root=base, doc=doc, allowlist=current_tracked,
+                    remap=remap, kind=kind)
+                if target is None:
+                    if _containment_problem(problem):
+                        errors.append(f"forbidden_member: engine {binding}：{problem}")
+                    else:
+                        unresolved.append({"kind": kind, "binding": binding,
+                                           "problem": problem})
+                    continue
         elif kind == "allowlist_overlay":
             explicit = bindings.remap_for(remap, "allowlist_overlay", binding)
             if explicit:
@@ -291,6 +307,7 @@ def _plan_hash_basis(root, body: dict, parsed: dict, options: dict,
         target_rows.append({
             "kind": kind,
             "binding": bindings.binding_for_path(root, path, kind),
+            "target": str(Path(path).resolve()),
             "revision_before": _raw_revision(path),
             "exists": Path(path).is_file(),
         })

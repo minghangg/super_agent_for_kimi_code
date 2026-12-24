@@ -66,17 +66,17 @@ class _Base(unittest.TestCase):
         self.assertTrue(out["ok"], out)
         return json.loads(out["text"])
 
-    def preview(self, package, **options):
+    def preview(self, package, *, engine=None, **options):
         doc = json.loads(
             (self.dst / "config" / "agent.json").read_text("utf-8"))
         return service.preview(str(self.dst), doc, "config_import",
-                               {**package, **options})
+                               {**package, **options}, engine=engine)
 
-    def apply(self, package, **options):
+    def apply(self, package, *, engine=None, **options):
         doc = json.loads(
             (self.dst / "config" / "agent.json").read_text("utf-8"))
         return service.apply(str(self.dst), doc, "config_import",
-                             {**package, **options, "confirm": True})
+                             {**package, **options, "confirm": True}, engine=engine)
 
 
 class BindingResolution(unittest.TestCase):
@@ -268,6 +268,33 @@ class OtherExternalMembers(_Base):
                          (tgt / "gh.json").resolve())
         self.assertEqual(Path(agent["models"]["profiles_file"]).resolve(),
                          (tgt / "models.json").resolve())
+
+
+class RootEngineToExternalTarget(_Base):
+    def test_root_engine_package_uses_context_or_remap_target(self):
+        engine = json.loads((self.src / "engine.json").read_text("utf-8"))
+        engine["display_tz"] = "UTC"
+        _json(self.src / "engine.json", engine)
+        package = self.export()
+        root_before = (self.dst / "engine.json").read_bytes()
+        for use_remap in (False, True):
+            with self.subTest(use_remap=use_remap):
+                external = _json(self.base / f"engine-{use_remap}.json",
+                                 {"display_tz": "Asia/Tokyo"})
+                options = ({"remap": {"engine": str(external)}} if use_remap else
+                           {"engine": engine_mod.resolve(
+                               self.dst, explicit=str(external))})
+                pre = self.preview(package, **options)
+                self.assertTrue(pre["ok"], pre)
+                member = next(row for row in pre["evidence"]["members"]
+                              if row["kind"] == "engine")
+                self.assertEqual(member["target"], "external:engine")
+                out = self.apply(package, plan_hash=pre["evidence"]["plan_hash"],
+                                 **options)
+                self.assertTrue(out["ok"], out)
+                self.assertEqual(json.loads(external.read_text("utf-8"))["display_tz"],
+                                 "UTC")
+                self.assertEqual((self.dst / "engine.json").read_bytes(), root_before)
 
 
 class DefaultOutsideRolesTable(_Base):

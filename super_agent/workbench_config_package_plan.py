@@ -43,6 +43,13 @@ def config_import(root, doc: dict, body: dict) -> dict:
     version = parsed["version"]
     ctx = engine_mod.current() or engine_mod.context(base)
     paths = helper._target_paths(base, doc, ctx)
+    engine_member = next((m for m in parsed.get("members") or []
+                          if m.get("kind") == "engine"), None)
+    if engine_member:
+        explicit = bindings.remap_for(
+            remap, "engine", str(engine_member.get("target_binding") or ""))
+        if explicit:
+            paths["engine"] = bindings._anchor_value(explicit, base).resolve()
     S = {"base": base, "doc": doc, "body": body, "parsed": parsed,
          "phase": phase, "remap": remap, "version": version,
          "include_sensitive": include_sensitive, "allow_legacy": allow_legacy,

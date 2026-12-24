@@ -101,9 +101,19 @@ def _emit(data: dict, as_json: bool = True) -> None:
     print(json.dumps(data, ensure_ascii=False, sort_keys=True, default=str))
 
 
+def _engine_context(root: Path, args):
+    from . import workbench_engine_config as engine_mod
+
+    explicit = args.engine
+    if explicit and not Path(explicit).is_absolute() and \
+            str(explicit) not in (engine_mod.DEFAULT_LABEL,
+                                  engine_mod.EXTERNAL_LABEL):
+        explicit = str(root / explicit)
+    return engine_mod.resolve(root, explicit=explicit)
+
+
 def cmd_export(args) -> int:
     from . import workbench_config_io as cfg_io
-    from . import workbench_engine_config as engine_mod
 
     root = Path(args.root).expanduser().resolve()
     if not root.is_dir():
@@ -113,12 +123,7 @@ def cmd_export(args) -> int:
     if problem:
         print(f"export: {problem}", file=sys.stderr)
         return 1
-    explicit = args.engine
-    if explicit and not Path(explicit).is_absolute() and \
-            str(explicit) not in (engine_mod.DEFAULT_LABEL,
-                                  engine_mod.EXTERNAL_LABEL):
-        explicit = str(root / explicit)
-    ctx = engine_mod.resolve(root, explicit=explicit)
+    ctx = _engine_context(root, args)
     out = cfg_io.export(root, doc, include_sensitive=bool(args.include_sensitive),
                         engine=ctx)
     if not out.get("ok"):
@@ -160,7 +165,8 @@ def cmd_preview(args) -> int:
     if doc_problem:
         print(f"preview: {doc_problem}", file=sys.stderr)
         return 1
-    out = service.preview(root, doc, "config_import", _body(package, args))
+    out = service.preview(root, doc, "config_import", _body(package, args),
+                          engine=_engine_context(root, args))
     _emit({key: out.get(key) for key in
            ("ok", "code", "errors", "warnings", "evidence")} | {
         "plan_hash": (out.get("evidence") or {}).get("plan_hash", "")})
@@ -188,7 +194,8 @@ def cmd_apply(args) -> int:
     body = _body(package, args)
     body["plan_hash"] = str(args.plan_hash)
     body["confirm"] = True
-    out = service.apply(root, doc, "config_import", body)
+    out = service.apply(root, doc, "config_import", body,
+                        engine=_engine_context(root, args))
     _emit({key: out.get(key) for key in
            ("ok", "code", "errors", "warnings", "evidence")})
     return 0 if out.get("ok") else 1

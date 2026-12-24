@@ -237,6 +237,14 @@ class TestForms(_Base):
         self.assertIn('action="/config/export/config_export"', page)
         self.assertNotIn("<script", page.lower())
 
+    def test_removed_read_only_port_and_rotation_wording_stays_gone(self):
+        page = self.render()
+        self.assertNotIn("端口是只读行", page)
+        self.assertNotIn("轮换不分项目（只读）", page)
+        self.assertNotIn("轮换不分项目，本页只读", page)
+        self.assertIn("engine_update", page)
+        self.assertIn("model_rotation_update", page)
+
     def test_no_form_carries_a_credential_field(self):
         page = self.render()
         self.assertNotIn('name="token"', page)

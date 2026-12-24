@@ -231,6 +231,33 @@ class RoundtripAndCli(_Base):
         self.assertIn("plan_hash_mismatch", proc.stdout)
         self.assertEqual(_tree(self.dst), before)
 
+    def test_cli_engine_option_binds_preview_and_apply_to_external_file(self):
+        engine = json.loads((self.src / "engine.json").read_text("utf-8"))
+        engine["display_tz"] = "UTC"
+        _json(self.src / "engine.json", engine)
+        package_path = self.write_package(self.export())
+        first = _json(self.base / "engine-one.json", {"display_tz": "Asia/Tokyo"})
+        second = _json(self.base / "engine-two.json", {"display_tz": "Asia/Tokyo"})
+        root_before = (self.dst / "engine.json").read_bytes()
+        preview_one = json.loads(self.cli(
+            "preview", "--root", str(self.dst), "--package", str(package_path),
+            "--engine", str(first)).stdout)
+        preview_two = json.loads(self.cli(
+            "preview", "--root", str(self.dst), "--package", str(package_path),
+            "--engine", str(second)).stdout)
+        self.assertTrue(preview_one["ok"], preview_one)
+        self.assertNotEqual(preview_one["plan_hash"], preview_two["plan_hash"],
+                            "不同真实目标即使内容相同也不能共用 plan_hash")
+        out = json.loads(self.cli(
+            "apply", "--root", str(self.dst), "--package", str(package_path),
+            "--engine", str(first), "--plan-hash", preview_one["plan_hash"],
+            "--confirm").stdout)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(json.loads(first.read_text("utf-8"))["display_tz"], "UTC")
+        self.assertEqual(json.loads(second.read_text("utf-8"))["display_tz"],
+                         "Asia/Tokyo")
+        self.assertEqual((self.dst / "engine.json").read_bytes(), root_before)
+
     def test_cli_bad_flags_and_bad_package_nonzero(self):
         package = self.export()
         bad = self.write_package({"schema_version": 9, "files": {}}, "bad.json")

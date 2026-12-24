@@ -181,8 +181,8 @@ def matrix(root, doc: dict, project_names=()) -> dict:
             "project_names": names,
             "project_rows": project_rows,
             "note": ("覆盖（override）只改该项目的该角色；继承全局（global）跟着全局行走；"
-                     "内置默认（builtin）是没人声明时的兜底。worker 的模型来自轮换，"
-                     "轮换不分项目，本页只读。")}
+                     "内置默认（builtin）是没人声明时的兜底。worker 的模型来自轮换；"
+                     "全局轮换可用 model_rotation_update 修改，项目级轮换不支持。")}
 
 
 def catalog_problem(model: str, effort: str) -> str:

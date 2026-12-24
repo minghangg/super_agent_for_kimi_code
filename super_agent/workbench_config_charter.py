@@ -339,7 +339,7 @@ ITEMS = (
     ("角色规则", ("charter_repo_root_update", "charter_project_root_update",
                   "rules_import", "charter_layers_view")),
     ("本地时间", ("display_tz_update",)),
-    ("端口常驻", ()),                      # read-only by design (P1), see below
+    ("端口常驻", ("engine_update",)),
     ("台账导入导出", ("ledger_import", "ledger_export")),
     ("配置导入导出", ("config_import", "config_export")),
     ("auth 目录与角色权限", ("role_update",)),
@@ -354,9 +354,7 @@ ITEMS = (
 #: Items the page covers **without** a write operation, and why that is coverage
 #: rather than a gap. Named rather than folded into "no operation" so the table
 #: can tell "read-only by design" from "missing".
-READ_ONLY = {
-    "端口常驻": "端口是只读行（P1）：改端口归 #156 与各单自身配置节，本页不写",
-}
+READ_ONLY = {}
 
 #: Known limits, each with where it is tracked. A table that only says "covered"
 #: hides the one thing an operator will hit; these are the rows QA can check.
@@ -365,7 +363,7 @@ LIMITS = (
     # 「模型表按角色全局分配，无项目维度」 stopped being true. What is still a
     # limit is the part the ruling keeps: workers run the rotation, and the
     # rotation is not project-scoped.
-    ("项目×角色模型", "每个项目可覆盖任意角色；worker 走轮换，轮换不分项目（只读）"),
+    ("项目×角色模型", "每个项目可覆盖任意角色；worker 全局轮换用 model_rotation_update 修改；项目级轮换不支持"),
     ("auth 目录与角色权限", "auth/ 只显示清点，不回显内容；权限矩阵只读"),
 )
 

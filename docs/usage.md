@@ -182,10 +182,10 @@ python tools/privacy_gate.py          # rc=0（--refs all 扫全历史）
 python -m super_agent.workbench_config_cli export --root <root> --out <package.json>
 # 目标机预览（零写入；外部成员必须 --remap KIND=PATH，也收 OLD=NEW）
 python -m super_agent.workbench_config_cli preview --root <root> --package <package.json> \
-  [--remap <kind>=<path> ...] [--deletions <点路径> ...]
+  [--engine <实际 engine.json>] [--remap <kind>=<path> ...] [--deletions <点路径> ...]
 # 用预览打印的 plan_hash 应用（缺 --confirm 非零退出；任何漂移 plan_hash_mismatch）
 python -m super_agent.workbench_config_cli apply --root <root> --package <package.json> \
-  --plan-hash <plan_hash> --confirm [--remap ...]
+  --plan-hash <plan_hash> --confirm [--engine <实际 engine.json>] [--remap ...]
 ```
 
 - 普通包不含 `auth/` 与 `workbench_ui.password_hash`（UI 其他字段保留）；敏感包顶部带
