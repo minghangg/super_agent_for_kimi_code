@@ -1,34 +1,19 @@
 """The FleetController: one process that owns N project processes (P5-2).
 
 One ``ProjectSpec`` per project, one runtime root per project
-(``<control_root>/projects/<key>/runtime``). Per project it **adopts** a process
-that is already healthy or **starts** one, and it is the only writer of that
-project's lease. It holds no business state - index, outbox, cursor and ledger
-stay in the project's own runtime root - so a restart loses nothing.
+(``<control_root>/projects/<key>/runtime``). Per project it **adopts** a healthy
+process or **starts** one; it is the only writer of that project's lease and
+holds no business state (index/outbox/cursor/ledger stay in the project's
+runtime root).
 
-Restart decision (``decide``), from :func:`super_agent.fleet_lease.assess`:
+Decision (``decide``, from :func:`super_agent.fleet_lease.assess`):
+adoptable -> adopt; absent/dead -> start; expired/revoked -> stop leftover then
+start; unmanaged/mismatch/unknown -> refuse. Stop (``stop``): revoke -> one
+graceful signal to that pid -> wait within budget -> handle that pid's tree
+only. Autostart registers this controller, never one entry per project.
 
-* ``adoptable`` -> adopt, never spawn (lease + live pid + matching command line
-  are all required, so a reused pid is not adopted);
-* ``absent`` / ``dead`` -> start;
-* ``expired`` / ``revoked`` -> stop the leftover child first, then start - never
-  spawn beside it;
-* ``unmanaged`` / ``mismatch`` / ``unknown`` -> refuse with the reason. A live
-  process this fleet did not start is neither adopted nor duplicated.
-
-Stop (``stop``): revoke the lease -> one graceful signal to **that pid** -> wait
-within the budget -> handle only that pid's own tree. Nothing here matches a
-process name. Tree cleanup is platform-specific and stated as such: Windows uses
-``taskkill /PID <pid> /T /F``; POSIX has no tree cleanup, so a residual reports
-``tree_cleanup: "unsupported"`` instead of claiming one.
-
-Autostart: the OS registers **this controller** only, never one entry per
-project. This module does not touch ``autostart``; the later card wires that one
-entry.
-
-Deferred: a child that outlives its controller is caught here as ``expired`` and
-stopped by the next controller. Child-side self-exit on an expired lease needs
-``launcher.py`` to read the lease, which is out of this card's scope.
+Deferred: child-side self-exit on an expired lease is handled by the next
+controller; ``launcher.py`` reading the lease is out of this card's scope.
 """
 from __future__ import annotations
 
