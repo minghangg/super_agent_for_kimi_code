@@ -229,6 +229,13 @@ class TestForms(_Base):
         page = self.render()
         self.assertIn("X-SAFKC-WRITE", page)
         self.assertIn('"confirm": true', page)
+        # The page completes without JavaScript: a real POST form per operation,
+        # a hidden CSRF field, and the preview -> confirm route it posts to.
+        self.assertIn('<form method="post" action="/config/write/', page)
+        self.assertIn('action="/config/write/project_add/preview"', page)
+        self.assertIn('name="csrf"', page)
+        self.assertIn('action="/config/export/config_export"', page)
+        self.assertNotIn("<script", page.lower())
 
     def test_no_form_carries_a_credential_field(self):
         page = self.render()

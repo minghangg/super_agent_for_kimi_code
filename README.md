@@ -4,8 +4,9 @@
 > 你需要的不是更大的上下文窗口，而是让不该待在上下文里的东西搬出去。
 > [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) 的周边工具，非官方，与 Moonshot AI 无关。
 
-**文档地图**：`docs/quickstart.md`（最小 allowlist）→ `docs/usage.md`（日常操作全量参考）
-→ `docs/config.md`（全部配置键）→ `docs/STATUS.md`（现状）→ `docs/architecture/`（设计档案）。
+**文档地图**：`docs/quickstart.md`（最小 allowlist → 网页第一次配置）→ `docs/usage.md`
+（日常操作、配置包/完整迁移/备份三种产物）→ `docs/config.md`（全部配置键、来源优先级、
+重载与重启语义）→ `docs/STATUS.md`（现状）→ `docs/architecture/`（设计档案）。
 多项目机队的部署侧手册由工作台自带（如 `<workbench>/docs/fleet_ops_manual.md`）。
 
 ---
@@ -120,29 +121,44 @@ SAFKC_WORKBENCH=D:/my_workbench bash D:/my_workbench/scripts/start_launcher.sh
 
 没设根时它会直接说「先建根」并 rc=2，不会崩栈。默认 `mode=observe`、`source=none`：只算不写、不读远端，先把环境跑通。
 
-`init` 建的是**两个**配置文件，别混：`config/agent.json` 是私有配置（加载器自动读，只有固定映射表里的键被投影出去），`engine.json` 是引擎配置（模板作为 `--config` 传进去）。**页面端口写在 `engine.json` 里才稳**：`workbench_ui` 不在 `agent.json` 的映射表里，正常部署下会被丢弃，页面就用默认端口；把它当 `--config` 传入则能生效，但那是 `config.load` 顺带深合并整份文件的副作用，不是配置契约——**别依赖**（QA 实测两种传法都能起，差别只在有没有走契约）。
+`init` 建的是**两个**配置文件，别混：`config/agent.json` 是私有配置（加载器自动读，只有固定映射表里的键被投影出去，未知键会被严格校验拒绝），`engine.json` 是引擎配置（模板作为 `--config` 传进去）。**页面端口、`readapi`、`bus` 等监听段只能写在 `engine.json`**；写进 `agent.json` 会被按未知键拒绝并报错，不会再有「静默丢弃或顺带生效」的旧行为。
 
-**验证起来了（三判据）**，另开一个终端：
+**验证起来了**，另开一个终端：
 
 ```bash
-python -c "import json,sys; h=json.load(open(sys.argv[1])); print(h.get('pid'), h.get('code_commit'), h.get('degraded'))" D:/my_workbench/data/health.json
+python -c "import json,sys; h=json.load(open(sys.argv[1])); print(h.get('running'), h.get('pid'), h.get('last_loop_at'), h.get('code_commit'))" D:/my_workbench/data/health.json
+cat D:/my_workbench/data/workbench_ui.url
 ```
 
-`pid` 每次启动都变；`code_commit` 与 `git rev-parse --short HEAD` 一致；`degraded=false`。三项都对＝真起来了。要看页面地址读 `<根>/data/workbench_ui.url`。
+判活看三件套：`running=true` 且 `pid` 存活、`last_loop_at` 心跳新鲜（<300s）、监听端口归同一 pid；`code_commit` 与 `git rev-parse --short HEAD` 一致。`degraded` 只汇总部分腿（例如总线没起时它可能为 `true`），`health.running` 是上一次写入的遗言，都不能单独当存活证明；页面地址以 `workbench_ui.url` 为准，组件健康行（`/health` 或 `data/health.json` 的组件列表）逐腿给出状态与 `last_error`。
 
-**那个文件不存在＝页面没起**，而最常见的原因是端口被占（默认 `58733`）。先查：`netstat -ano | grep 58733`。要换端口就写进 `<根>/engine.json`（不是 `agent.json`）：
+**`workbench_ui.url` 不存在＝页面腿没起**，最常见的原因是端口被占（默认 `58733`）。先查：`netstat -ano | grep 58733`。要换端口就写进 `<根>/engine.json`（不是 `agent.json`）：
 
 ```json
 {"workbench_ui": {"port": 58999}}
 ```
 
-⚠️ 已知缺陷（属 #204，不在本单修）：端口被占时页面腿**静默缺席**——没有报错、`degraded` 仍为 `false`、`events.jsonl` 里也没有对应记录，只有「`workbench_ui.url` 不存在」这一条能看出问题。核对时请以那个文件为准，不要只看 `degraded=false`。
+端口被占或 bind 失败时，组件健康行会记录 `last_error` 并清掉 `workbench_ui.url`，引擎照常跑轮次；换端口或关掉页面腿（`"enabled": "off"`）后重启即可。
+
+### 打开页面完成第一次配置
+
+启动后从 `<根>/data/workbench_ui.url` 打开页面（地址每次启动重新生成；设过常驻密码后先到 `/login` 输入密码，`?t=` 令牌仅供首次设置密码与救急）：
+
+1. **`/config`** 看脱敏配置与四端口表：来源、当前有效值、重启级别、待重启提示。
+2. **`/config/write`** 用真实表单 preview → confirm → apply 改配置：项目增改删（仓库、`cwd`、`mode`、`issues`、`actions`、角色、`at_mode`、`rules_root`、`source`、`credential` 指针）、`gh_projects` 项目登记、模型画像与 worker rotation、`engine_update`（`display_tz`、四端口等）、`ctx_gate` 阈值、角色表、配置包/账本/规则导入导出。预览显示逐文件 diff 与 `plan_hash`，确认后才写入；字段/目标 revision 变化会要求重新预览。
+3. **`/config/credentials`** 按项目设置或清除 GitHub 凭据（只写不读回，预览只给项目、目标与掩码）。
+4. **`/migration`** 做整机迁移：源机导出、干净目标机恢复或同机 clone，详见 `docs/usage.md`。
+5. **`/health`** 看每腿健康与端口冲突；**`/projects`**、**`/overview`**、**`/deployment`**、**`/backups`** 等同源只读页回答「现在配成了什么、跑到哪」。
+
+改 `engine.json`/`config/agent.json` 的磁盘直接编辑仍可用；未知键、类型错、越界端口一律拒绝并报字段路径（见 `docs/config.md`）。`allowlist.json` 每轮热重载，其余配置按重启级别生效。
+
+**新手完整主线**：安装/`init` → 启动 → 打开页面 → `bootstrap check` → 页面新增项目并登记 `gh_projects`、凭据、模型 → 预览确认配置 → 配置包导出（`/config/write` 或 `workbench_config_cli`）或源机完整导出（`/migration` 或 `migration export`）→ 可信通道传包 → 目标机恢复（`migration restore` 或 bootstrap 页面 `/migration`）与检查。命令细节见 `docs/usage.md` §6。
 
 想让它真读 GitHub，把 `SAFKC_SOURCE=live` 和 token 交给它；想让它真做事，再填白名单、换 `SAFKC_MODE=assist`。下面的七步是每一步的细看版，踩过的坑都在里面。
 
 ### 第一次完整链路前：`bootstrap check` / `run`
 
-`init` + `observe` 不是终点。`bootstrap check` 是只读预检：不改任何文件，逐项报告「这里能不能跑完整链路」（解释器、包、工作台根、规则、session root、运行态根、模型画像、凭据、项目、白名单），缺什么给一行 `fix`。
+`init` + `observe` 不是终点。`bootstrap check` 是只读预检：不改任何文件，逐项报告「这里能不能跑完整链路」（解释器、包、工作台根、agent 配置、旧 UI 键、规则、session root、运行态根、模型画像、凭据、项目、白名单），缺什么给一行 `fix`。
 
 ```bash
 python -m super_agent.bootstrap check --root D:/my_workbench
@@ -196,7 +212,7 @@ python -m super_agent.cli inspect
 
 只要设了根，`config/agent.json` 与 `<根>/allowlist.json` 都会被自动推导（`#P1-1`）。`SAFKC_ALLOWLIST` 仍可用于高级覆盖；在 `<根>/config/agent.json` 里写 `"github": {"allowlist_file": "<绝对路径>"}` 也可。`init` 在根下建好的空 `allowlist.json` 会被默认读取。
 
-**`agent.json` 不是 `--config`。** `init` 生成两个文件：`config/agent.json`（私有配置，加载器 `agent_config` 自动读，键按固定映射表投影）与 `engine.json`（引擎配置，作为 `--config` 传入）。页面端口、`workbench_ui` 这类引擎级段只认后者——写进 `agent.json` 时那一项会被丢弃，页面落默认端口（端口是否可用是另一回事，见下文「已知缺陷」）。模板里的 `SAFKC_ENGINE` 默认就指向 `<根>/engine.json`。
+**`agent.json` 不是 `--config`。** `init` 生成两个文件：`config/agent.json`（私有配置，加载器 `agent_config` 自动读，键按固定映射表投影）与 `engine.json`（引擎配置，作为 `--config` 传入）。页面端口、`workbench_ui`、`readapi`、`bus` 这类监听段只认后者——写进 `agent.json` 会被严格校验器按未知键拒绝并报错；改端口最省事是直接在页面 `/config/write` 做 `engine_update` 或编辑 `<根>/engine.json`。模板里的 `SAFKC_ENGINE` 默认就指向 `<根>/engine.json`。
 
 回收站地址可配（`paths.trash_root`，全局共用、不分项目）：不配置就是 `<root>/trash`，改了地址**不迁移已有内容**，旧目录原地不动。`inspect` 的 `evidence.trash` 报实际路径与来源（`config`／`default`），`doctor` 的 `workbench` 行打 `trash=… trash_source=…`。
 
@@ -225,9 +241,9 @@ EOF
 python -m super_agent.cli doctor
 ```
 
-`config` 行应变成 `allowlist ok projects=['my-project']`。填错（缺 `schema_version`、`repo` 不是 `owner/name`）会看到 `[FAIL] config-bad: allowlist …` 并以 rc=1 结束，不会静默跳过。之后 `once`／`run` 怎么办取决于有没有上一份好副本（`<state_dir>/allowlist.last-good`）：有就继续用那一份并打一条 WARN，没有就 `config refused: …`、rc=2，一轮都不跑。两种结果与原文见 [docs/quickstart.md](docs/quickstart.md)。字段含义见 `config/sample.allowlist.json`。
+`config` 行应变成 `allowlist ok projects=['my-project']`。填错（缺 `schema_version`、`repo` 不是 `owner/name`）会看到 `[FAIL] config-bad: allowlist …` 并以 rc=1 结束，不会静默跳过。之后 `once`／`run` 怎么办取决于有没有上一份好副本（`<state_dir>/allowlist.last-good`）：有就继续用那一份并打一条 WARN，没有就 `config refused: …`、rc=2，一轮都不跑。两种结果与原文见 [docs/quickstart.md](docs/quickstart.md)。字段含义见 [docs/config.md](docs/config.md) §5 与 `config/sample.allowlist.json`。
 
-上面那份是九字段的全量写法。新人不该第一次就抄九字段：加载器只强制 `schema_version`、`projects`、每个项目的 `repo` 与 `cwd`，其余都有默认值。最小可跑的一份在 [docs/quickstart.md](docs/quickstart.md)。
+上面那份是全量写法。新人不该第一次就抄全量：加载器只强制 `schema_version`、`projects`、每个项目的 `repo` 与 `cwd`，其余都有默认值。最小可跑的一份在 [docs/quickstart.md](docs/quickstart.md)；也可以直接在页面 `/config/write` 新增项目。本地覆盖写 `<根>/allowlist.local.json`（只允许覆盖 `repo`/`issues`/`actions`/`mode`/`roles`/`at_mode`），项目名与仓库登记写到 `<根>/config/gh_projects.json`，GitHub 凭据写到 `/config/credentials`（落 `<根>/auth/projects/<项目>.env`）。
 
 读的是哪一份也要看清：`doctor` 的 `paths` 行会打 `allowlist=<路径>`。设了 `SAFKC_WORKBENCH` 时它默认指向 `<根>/allowlist.json`（`init` 已在根下建好这份空文件）。也可以在 `<根>/config/agent.json` 里加 `"github": {"allowlist_file": "<绝对路径>"}`——相对路径按进程当前目录解释，会把指向悄悄落到别处（实测：写 `"allowlist.json"` 得到 `config-bad: cannot read allowlist allowlist.json; nothing is allowed`）。
 
@@ -240,7 +256,7 @@ cat > safkc.json <<'EOF'
 EOF
 ```
 
-token 需要什么 scope 见 [docs/auth.md](docs/auth.md)；不要把它写进任何被跟踪的文件。
+token 需要什么 scope 见 [docs/auth.md](docs/auth.md) 与 `docs/config.md` §8；优先在页面 `/config/credentials` 按项目写入（只写不读回），或使用 `auth/github.env`；不要写进任何被跟踪的文件。
 
 **6. 跑一轮，看它读到了什么。**
 
@@ -277,8 +293,8 @@ cat D:/my_workbench/data/workbench_ui.url
 # http://127.0.0.1:58733/?t=<token>
 ```
 
-- 端口默认 `58733`；要改就在 `--config` 那份 JSON 里写 `{"workbench_ui": {"port": 58734}}`——`workbench_ui` 不在私有配置的映射表里，写进 `agent.json` 的那一项会被丢弃，页面落默认端口；
-- 同理关页面：`--config` 那份里写 `{"workbench_ui": {"enabled": "off"}}`（`off`／`none`／`0`／`false` 等价）；
+- 端口默认 `58733`；要改就在 `<根>/engine.json` 里写 `{"workbench_ui": {"port": 58734}}`（或页面 `/config/write` 的 `engine_update`）——`workbench_ui` 只认引擎配置，写进 `agent.json` 会被未知键校验拒绝；
+- 同理关页面：`engine.json` 里写 `{"workbench_ui": {"enabled": "off"}}`（字符串 `off`／`none`／`0`／`false` 或布尔 `false` 等价）；
 - **token 每次启动重新生成**，所以地址永远从这个文件读，不要硬编码、也不要存进任何被跟踪的文件；
 - **常驻登录密码**（#176）：打开 `/login`，在「设置登录密码」里设一个（需带 `?t=` 令牌，防止先到者抢设）。之后：
    - 未登录访问任何页面 ⇒ 登录页；密码对 ⇒ 种一个 30 天的签名 Cookie，**引擎重启不影响它**；
@@ -288,11 +304,11 @@ cat D:/my_workbench/data/workbench_ui.url
    - 忘记密码：删掉该文件里的 `workbench_ui.password_hash` 后重启页面，用启动时打印的 `?t=` 进入重设；
    - 登出用 `POST /logout`（清 Cookie），不用 GET——一键登出链接会被预取清掉会话；
    - 会话是**无状态签名**：登出只让浏览器不再发送它，浏览器外留存的旧值一直有效到过期或改密码；
-- `<state_dir>/workbench_ui.url` **不存在＝页面没起**。最常见的原因是端口被占：先 `netstat -ano | grep 58733` 看有没有别的进程听着，有就换端口或关页面，再跑一次；引擎本身不受影响，照常跑轮次。
+- `<state_dir>/workbench_ui.url` **不存在＝页面腿没起**。最常见的原因是端口被占或 bind 失败：先 `netstat -ano | grep 58733` 看有没有别的进程听着；组件健康行会写 `last_error`，页面 `/health` 与 `/config/write` 的端口表也会标冲突（配置内重复 `config_duplicate` 或被占 `port_in_use`）。换端口或关页面后重启；引擎本身不受影响，照常跑轮次。
 
 实测过一遍：`{"workbench_ui": {"port": 58734}}` 起完后 `workbench_ui.url` 就是 `http://127.0.0.1:58734/?t=…`，`curl` 该地址得 `http=200`，页面标题是「现在什么需要我」。
 
-打开首页应看到「需要我」：只读、GET 请求，不写配置、不启停进程。旁边的「部署」「项目」「配置（脱敏）」「备份／归档」四页回答的是「这东西现在配成了什么」，与 `inspect` 同源。
+打开首页（`/`）应看到「需要我」：读取与跳转都是 GET。导航覆盖 `/overview`（总体概览）、`/deployment`（部署）、`/projects`（项目）、`/questions`（AT 问卷）、`/config`（配置，脱敏）、`/config/write`（配置写操作）、`/config/credentials`（项目凭据）、`/migration`（迁移任务）、`/backups`（备份/归档）、`/health`（健康）、`/timeline`（时间线）、`/backlog`（积压）、`/search`（搜索）、`/events`（事件流）、`/audit`（操作审计）。只读页与 `inspect` 同源；写页面走 preview → confirm → apply，真实表单无 JavaScript 也能完成。
 
 白名单拒绝**不在标准输出里**。它写进 `<state_dir>/events.jsonl` 的一行（没定根时是本仓的 `data/events.jsonl`）：
 

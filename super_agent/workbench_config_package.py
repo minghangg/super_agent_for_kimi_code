@@ -33,9 +33,18 @@ HTTP_MAX_BODY = PACKAGE_MAX_BYTES + 64 * 1024
 
 README_BODY = """# 配置包（schema v3）
 
-本包由配置中心导出，用 `super_agent.workbench_config_cli` 预览与恢复。
-普通包不含 `auth/` 与 `workbench_ui.password_hash`；敏感内容仅在显式
-`include_sensitive=true` 时出现。
+本包由配置中心导出，只含配置项，不含运行态数据；用 `super_agent.workbench_config_cli`
+预览与恢复。普通包不含 `auth/` 与 `workbench_ui.password_hash`（保留其他 UI 字段）；
+敏感内容仅在显式 `include_sensitive=true`（CLI `--include-sensitive`）导出时出现，
+此时包顶部带敏感横幅，只经可信通道传输并在用完后删除。
+
+## 导出（在源工作台）
+
+```bash
+python -m super_agent.workbench_config_cli export --root <root> --out <package.json>
+```
+
+需要凭据或登录密码哈希时追加 `--include-sensitive`。
 
 ## 预览（不写文件）
 
@@ -43,16 +52,41 @@ README_BODY = """# 配置包（schema v3）
 python -m super_agent.workbench_config_cli preview --root <root> --package <package.json>
 ```
 
-把 stdout 给出的 `plan_hash` 带入 apply：
+预览零写入，输出成员 diff、`plan_hash` 与敏感掩码。根外成员（engine/allowlist/
+overlay/gh_projects/model_profiles/roles/rules/auth）必须显式提供
+`--remap <kind>=<目标路径>`（也接受 `--remap <旧路径>=<新路径>`），否则报
+`unresolved_binding`。需要显式删除某个点路径时追加 `--deletions <点路径>`。
+
+## 应用
+
+把预览 stdout 给出的 `plan_hash` 带入 apply（缺少 `--confirm` 不会写入）：
 
 ```bash
 python -m super_agent.workbench_config_cli apply --root <root> \\
   --package <package.json> --plan-hash <plan_hash> --confirm
 ```
 
-根外成员需要显式 `--remap <kind>=<目标路径>`（engine/allowlist/overlay/
-gh_projects/model_profiles/roles）。完整机器迁移请使用完整迁移包与
-`python -m super_agent.migration`，它与本配置包格式不同。
+包内容、字段、选项或目标文件 revision 任一变化都会报 `plan_hash_mismatch`，需重新
+预览。确认旗标：敏感包需 `--include-sensitive`；旧版 v2 包需 `--allow-legacy-v2`
+（普通 v2 仅可预览）；覆盖目标已有 `workbench_ui.password_hash` 需
+`--confirm-sensitive-overwrite`；凭据指针变更需 `--confirm-credential-change`；
+删除密码哈希需 `--deletions workbench_ui.password_hash --include-sensitive`。
+多文件写入同一事务提交，失败整批回滚。
+
+## 恢复后检查
+
+```bash
+python -m super_agent.cli inspect --root <root>
+python -m super_agent.bootstrap check --root <root>
+```
+
+需要重启的项按预览/页面提示重启引擎后再核对页面 `/config` 与 `/health`。
+
+## 不要与其他格式混用
+
+完整机器迁移（含运行态数据）使用完整迁移包与 `python -m super_agent.migration`
+（`export` / `restore` / `status`），备份使用 `python -m super_agent.cli backup`；
+本配置包 JSON 不能交给 `migration restore`，备份包与完整迁移包也不是本格式。
 """
 
 BANNER = (

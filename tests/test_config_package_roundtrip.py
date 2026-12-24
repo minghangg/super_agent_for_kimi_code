@@ -245,6 +245,17 @@ class RoundtripAndCli(_Base):
                                      "--plan-hash", "x", expect=None).returncode, 0)
         self.assertNotEqual(self.cli("bogus", expect=None).returncode, 0)
 
+    def test_cli_apply_without_confirm_exits_two_and_writes_nothing(self):
+        package_path = self.write_package(self.export())
+        first = json.loads(self.cli("preview", "--root", str(self.dst),
+                                    "--package", str(package_path)).stdout)
+        before = _tree(self.dst)
+        proc = self.cli("apply", "--root", str(self.dst), "--package",
+                        str(package_path), "--plan-hash", first["plan_hash"],
+                        expect=2)
+        self.assertIn("--confirm", proc.stderr)
+        self.assertEqual(_tree(self.dst), before)
+
 
 class SizeBudgets(_Base):
     def test_large_package_over_64k_roundtrip_over_real_http(self):

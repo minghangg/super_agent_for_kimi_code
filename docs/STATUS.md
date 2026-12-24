@@ -11,6 +11,9 @@
 - **Reporter 已完成**：只读首屏、三类动作桶、unknown 不读成 none（#49）。
 - **#52 已实施**：`auth/` `rules/` `data/` 三层骨架落地；运行态默认根为 `data/`，旧根 `state/` 由 `choose_root()` 回退读取并 WARN（见 `AGENTS.md` §3）。
 - **AT 模式已实现（#110）**：Issue 版本化需求包、精确批准、Assignment revision/hash 门禁、T1/T2 PM 路由、旧 outbox 失效、本地选项问卷和答案文档。操作见 `docs/at_mode.md`；公开默认 `at_mode=false`。
+- **配置中心与网页配置已完成**：引擎/代理配置严格未知键校验与类型检查；四端口共享 `listener_config`（loopback、1–65535、enabled 词汇、冲突与组件健康行）；`/config` 脱敏视图与 `/config/write` 表单 preview → confirm → apply（`csrf`、`plan_hash`、签名 `plan_token`、`plan_stale`）；上传/下载与暂存清理；`/config/credentials` 项目凭据只写不读回；模型画像、角色表、`gh_projects`、阈值写操作；`workbench_ui` 三键与 `display_tz` 兼容窗口及迁移命令。规则见 `docs/config.md` §3–§13。
+- **配置包与完整迁移已完成**：schema v3 配置包 CLI（export/preview/apply、`plan_hash` 绑定、外部成员 remap、敏感与预算边界、v2 仅预览）；整机迁移任务（export/restore/status/worker 与页面 `/migration`，源停/导出/恢复/启动状态机、维护锁与目标路径锁、`start_spec`、完成回执 `migration-receipt.json`、同机 clone 与端口 remap）。操作见 `docs/usage.md` §6。
+- **旧只读口径已废止**：配置页写操作、页面腿 bind 失败不再静默缺席（写组件健康行 `last_error` 并清 `workbench_ui.url`）；`health.running` 不可单独作存活证明，判活以 pid＋心跳＋端口归属与组件行为准（`README.md`「验证起来了」）。
 
 ## 在办与待开工
 
@@ -69,6 +72,17 @@ AT 模式每轮都从 Issue 重建需求投影，所以那次读取必须是**�
 **不放进本仓。** 验收记录必然包含本机的绝对路径（检出目录、解释器、临时工作台），
 而 `privacy_gate` 的 drive-path 规则把它判为泄漏 —— 这条规则是对的：一份公开仓的文档
 不该带另一台机器的目录。记录写在工作区的临时目录，结论与命令形态在这里概述即可。
+
+## 配置/迁移问题关闭状态（概览）
+
+配置能力修复覆盖默认 `init` 配置校验、非法 allowlist/overlay/新项目、`gh_projects` 跨源冲突、
+保留未知目标项目与显式删除、越界/运行态路径拒绝、大包双向预算、根外外部成员 remap、普通与
+敏感 UI 字段边界、旧 v2 与未知版本、字段/目标 revision/过期计划绑定、四端口与 enabled/冲突、
+迁移后 CLI 状态与完成回执、N-05 三键审计与迁移、干净目标 CLI/bootstrap 双路径、真实
+`start_spec` 启动与单任务互斥。逐项测试与反例核查见各测试文件（`tests/test_config_*`,
+`tests/test_workbench_*`, `tests/test_iss151_*`, `tests/test_iss179_rules_layers.py`,
+`tests/test_migration.py`, `tests/test_deployment_preview.py`）；配置与流程规则分别见
+`docs/config.md` 与 `docs/usage.md` §6。
 
 ## 判据
 

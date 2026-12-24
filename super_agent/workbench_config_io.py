@@ -59,14 +59,56 @@ BANNER = (
 #: README for the schema-v3 config package; only the real CLI entry is named.
 README_BODY = """# 配置包（schema v3）
 
-用 `super_agent.workbench_config_cli` 预览与恢复：
+本包由配置中心导出，只含配置项，不含运行态数据；用 `super_agent.workbench_config_cli`
+预览与恢复。普通包不含 `auth/` 与 `workbench_ui.password_hash`（保留其他 UI 字段）；
+敏感内容仅在显式 `--include-sensitive` 导出时出现，顶部带「明文凭据」横幅，只经可信
+通道传输并在用完后删除。
+
+## 导出
+
+```bash
+python -m super_agent.workbench_config_cli export --root <root> --out <package.json>
+```
+
+需要凭据或登录密码哈希时追加 `--include-sensitive`。
+
+## 预览（不写文件）
 
 ```bash
 python -m super_agent.workbench_config_cli preview --root <root> --package <package.json>
-python -m super_agent.workbench_config_cli apply --root <root> --package <package.json> --plan-hash <hash> --confirm
 ```
 
-完整机器迁移请用 `python -m super_agent.migration`（与配置包格式不同）。
+把 stdout 给出的 `plan_hash` 带入 apply；根外成员必须显式
+`--remap <kind>=<目标路径>`（也接受 `--remap <旧路径>=<新路径>`），否则报
+`unresolved_binding`。需要显式删除时追加 `--deletions <点路径>`。
+
+## 应用
+
+```bash
+python -m super_agent.workbench_config_cli apply --root <root> \\
+  --package <package.json> --plan-hash <plan_hash> --confirm
+```
+
+缺少 `--confirm` 不会写入；包内容、字段、选项或目标 revision 变化报
+`plan_hash_mismatch`，需重新预览。敏感包需 `--include-sensitive`；旧版 v2 需
+`--allow-legacy-v2`；覆盖已有密码哈希需 `--confirm-sensitive-overwrite`；凭据指针
+变更需 `--confirm-credential-change`；删除哈希需
+`--deletions workbench_ui.password_hash --include-sensitive`。
+
+## 恢复后检查
+
+```bash
+python -m super_agent.cli inspect --root <root>
+python -m super_agent.bootstrap check --root <root>
+```
+
+需要重启的项按提示重启引擎后核对 `/config` 与 `/health`。
+
+## 不要与其他格式混用
+
+完整机器迁移请用完整迁移包与 `python -m super_agent.migration`
+（`export` / `restore` / `status`），备份用 `python -m super_agent.cli backup`；
+本配置包 JSON 不能交给 `migration restore`。
 """
 
 #: 判据 7's check, reused rather than re-expressed. A hit is a **finding**, not a

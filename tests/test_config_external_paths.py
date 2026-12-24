@@ -270,6 +270,40 @@ class OtherExternalMembers(_Base):
                          (tgt / "models.json").resolve())
 
 
+class DefaultOutsideRolesTable(_Base):
+    """The default role table lives in the checkout, outside the root."""
+
+    def test_default_root_outside_roles_table_roundtrip(self):
+        from super_agent import role_config
+
+        checkout = self.base / "checkout"
+        roles = _json(checkout / "config" / "roles.local.json",
+                      {"roles": {"worker": {"aliases": ["wk"],
+                                            "prefix": "WK"}}})
+        env = {k: v for k, v in os.environ.items()
+               if k != "SAFKC_ROLES_FILE"}
+        with mock.patch.object(role_config, "CHECKOUT", checkout), \
+                mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(role_config.table_path(), roles)
+            package = self.export()
+            member = next(m for m in package["members"]
+                          if m["kind"] == "roles")
+            self.assertEqual(member["source_binding"], "external:roles")
+            self.assertEqual(member["target_binding"], "external:roles")
+            shutil.rmtree(checkout)
+            target = self.base / "roles-dst" / "roles.local.json"
+            no_remap = self.preview(package)
+            self.assertFalse(no_remap["ok"])
+            self.assertEqual(no_remap["code"], "unresolved_binding")
+            pre = self.preview(package, remap={"roles": str(target)})
+            self.assertTrue(pre["ok"], pre)
+            out = self.apply(package, remap={"roles": str(target)})
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(
+                json.loads(target.read_text("utf-8")),
+                {"roles": {"worker": {"aliases": ["wk"], "prefix": "WK"}}})
+
+
 class PathFieldRewriting(_Base):
     def test_cwd_rules_root_and_provider_path_options_are_rewritten(self):
         old_cwd = self.base / "old-project"

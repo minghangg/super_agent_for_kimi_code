@@ -449,6 +449,13 @@ class TestRestartMarker(_Base):
         _status, out = self.apply("display_tz_update",
                                   {"display_tz": "UTC", "confirm": True})
         self.assertTrue(any("重启" in line for line in out["warnings"]), out)
+        from super_agent import config
+
+        engine = json.loads((self.root / "engine.json").read_text("utf-8"))
+        self.assertEqual(engine.get("display_tz"), "UTC")
+        self.assertNotIn("display_tz", self.doc())
+        self.assertEqual(config.load(self.root / "engine.json")["display_tz"],
+                         "UTC")
 
 
 class TestLedger(_Base):

@@ -85,6 +85,26 @@ python -m super_agent.project_process --runtime-root <r> \
 章程四层解析是库能力（`charters.charter_layers(name, cwd, spec=...)`），
 工作台侧的接线自检见部署自带的 `charter_wiring_check.py`。
 
+### 配置、迁移与预检入口
+
+```bash
+python -m super_agent.bootstrap check --root <root> [--project <key> --cwd <dir>] [--json]
+python -m super_agent.bootstrap run --confirm --repo <owner/name> --root <root>
+python -m super_agent.workbench_config_cli export --root <root> --out <package.json>
+python -m super_agent.workbench_config_cli preview --root <root> --package <package.json> [--remap KIND=PATH ...]
+python -m super_agent.workbench_config_cli apply --root <root> --package <package.json> --plan-hash <hash> --confirm
+python -m super_agent.migration export --root <source> --out <dir> [--include-auth] [--json]
+python -m super_agent.migration restore --package <pkg> --target <root> --dry-run
+python -m super_agent.migration restore --package <pkg> --target <root> --yes [--remap KEY.DIR=NEW ...] [--json]
+python -m super_agent.migration status --root <controller> --job <id> [--runtime-root <dir>] [--json]
+python -m super_agent.migration_worker --root <controller> --job <id> [--runtime-root <dir>]
+python -m super_agent.workbench_ui_legacy preview --root <root>
+python -m super_agent.workbench_ui_legacy apply --root <root> --confirm
+python -m super_agent.workbench_config_display --root <root> --set display_tz=UTC --confirm
+```
+
+三种产物的用途、格式与流程见 §6；配置键见 `docs/config.md`。
+
 ## 3. 一条 issue 的完整生命周期
 
 1. **建单**：`issue_cli create`（默认挂 `stage:on-hold`）→ `flow` 选 `at/standard`。
@@ -122,7 +142,141 @@ python tools/privacy_gate.py          # rc=0（--refs all 扫全历史）
 （`tools/architecture_map.py` 生成，p4_6 测试钉住）；提交作者 safkc-bot
 （privacy_gate 扫作者与 origin 私账号）。
 
-## 6. 改配置的入口
+## 6. 改配置、配置包、完整迁移与备份
 
-改键先查 `docs/config.md` 的合法键表——未知键=拒起。模式/阈值类的行为差异，
-改配置即可验证：`cli inspect` 看解析，`doctor` 看运行面。
+先认准三种产物，**格式与入口不通用**：
+
+| 产物 | 形态 | 包含 | 入口 | 用途 |
+|---|---|---|---|---|
+| 配置包（schema v3） | 单个 JSON（`package_kind=config`） | agent/engine/allowlist+overlay/gh_projects/模型/角色/workbench_ui/规则/凭据（敏感） | `workbench_config_cli`、页面 `/config/write` 导出导入 | 只搬配置；不含运行态 |
+| 完整迁移包 | 目录包（manifest＋control＋运行态等） | 运行态数据、规则、外部成员、可选凭据 | `migration export/restore`、页面 `/migration` | 整机/同机 clone 迁移 |
+| 备份包 | 目录包（可校验哈希） | 工作台快照（`--backup-mode` 可控） | `cli backup` / `backup-verify`、`cli migration-preview` / `migration-apply` | 本地回滚/普通备份 |
+
+**不能混用**：配置包 JSON 不能交给 `migration restore`；`cli backup` 的备份包不是完整
+迁移包；`cli export/restore`（旧 #81 工作台备份迁移）也不是 `python -m super_agent.migration`
+完整迁移。
+
+### 6.1 改配置的入口
+
+- 页面：`/config` 只读脱敏视图；`/config/write` 全部写操作（表单 preview → confirm →
+  apply，带 `csrf`/`plan_token`/`plan_hash`，字段或目标 revision 变化需要重新预览）；
+  `/config/credentials` 项目凭据（只写不读回）。
+- 磁盘：直接编辑 `engine.json` / `config/agent.json` / `allowlist.json` /
+  `allowlist.local.json` / `config/gh_projects.json` / 模型画像表 / 角色表 /
+  `config/workbench_ui.json`。合法键见 `docs/config.md`；未知键、类型错、越界端口一律
+  拒绝并带点路径报错。
+- 生效：`allowlist` 每轮热重载；`engine.json` / `config/agent.json` 修改后重启；
+  模型/角色/`gh_projects`/`workbench_ui` 按各自读取路径生效。页面写操作标明立即生效／
+  需重启／下次调度生效／只读。
+- 核对：`python -m super_agent.cli inspect --root <root>` 看解析与来源；
+  `python -m super_agent.cli doctor` 看运行面；`python -m super_agent.bootstrap check
+  --root <root>` 做完整链路只读预检。
+- 旧键迁移：`workbench_ui` 三键（N-05）用 `workbench_ui_legacy preview/apply` 或网页
+  `legacy_ui_keys_migrate`；agent `display_tz` 用 `workbench_config_display --set
+  display_tz=<zone> --confirm` 或网页 `display_tz_update`（`docs/config.md` §11）。
+
+### 6.2 配置包（`workbench_config_cli`，schema v3 JSON）
+
+```bash
+# 源机导出（普通包剥离 auth/ 与密码哈希；敏感包加 --include-sensitive）
+python -m super_agent.workbench_config_cli export --root <root> --out <package.json>
+# 目标机预览（零写入；外部成员必须 --remap KIND=PATH，也收 OLD=NEW）
+python -m super_agent.workbench_config_cli preview --root <root> --package <package.json> \
+  [--remap <kind>=<path> ...] [--deletions <点路径> ...]
+# 用预览打印的 plan_hash 应用（缺 --confirm 非零退出；任何漂移 plan_hash_mismatch）
+python -m super_agent.workbench_config_cli apply --root <root> --package <package.json> \
+  --plan-hash <plan_hash> --confirm [--remap ...]
+```
+
+- 普通包不含 `auth/` 与 `workbench_ui.password_hash`（UI 其他字段保留）；敏感包顶部带
+  敏感横幅，apply 需 `--include-sensitive`，覆盖已有哈希需
+  `--confirm-sensitive-overwrite`，凭据指针变更需 `--confirm-credential-change`。
+- 旧 v2 包只能预览，apply 需 `--allow-legacy-v2`；未知版本 `unsupported_package_version`。
+- 预算：整包 4 MiB、单成员 512 KiB、成员 500、单层规则 200、单规则 512 KiB。
+- 包内 `readme` 列出真实命令、敏感说明与恢复后检查；完整字段见 `docs/config.md` §12。
+- 网页同一能力走 `/config/write` 的 `config_import`/−导出操作；上传走
+  `/config/import/upload`（multipart，`kind=config|ledger|rules`），导出下载走
+  `POST /config/export/<config_export|ledger_export>`（固定附件名）。
+
+### 6.3 完整迁移（`python -m super_agent.migration` 与页面 `/migration`）
+
+**同机/跨机共用两阶段**：源机导出 → 可信通道复制包 → 目标机恢复。方案不内置网络
+传输；包目录由用户通过可信通道复制到目标机允许的 `<bootstrap>/incoming/<name>` 或
+`<root>/backups/<name>`。
+
+1. **源机导出**
+   - CLI：`python -m super_agent.migration export --root <source> --out <dir> [--include-auth] [--json]`
+     （`--mode` 只收 `full`；默认剥离 UI 密码哈希与 auth，`--include-auth` 才含明文
+     base64 auth 与密码哈希）。`--out` 是输出目录，实际包目录在其下生成
+     `<root名>-deploy-<时间>-<id>`，路径见 stdout/JSON 的 `evidence.package`。
+   - 网页：`/migration` 选「源机导出」预览并确认；后台 worker 先
+     `launcher_stop.stop()` 停源引擎（或源未运行），导出 full 包并校验 manifest。
+   - 包位于 controller 运行态根 `migration-jobs/<job_id>/package`；状态文件给出
+     `package_ref`/`package_hash`。源引擎停止后源页面不可访问，用
+     `python -m super_agent.migration status --root <source> --job <job_id> [--json]`
+     读源 controller 权威状态（`migration-jobs/<job_id>/status.json` 与 `events.jsonl`）。
+2. **跨机传输**：用户自行把整个包目录复制到目标机允许的 incoming/backups 路径。
+3. **完全干净目标机（CLI，推荐）**：不要先 `init` 目标根。
+
+   ```bash
+   python -m super_agent.migration restore --package <包目录> --target <空或新根> --dry-run
+   python -m super_agent.migration restore --package <包目录> --target <同一新根> --yes [--remap ...]
+   ```
+
+   dry-run 展示 `conflicts`/`unresolved`/`rewritten_files` 且不创建目标根；restore 成功
+   输出 `start_spec`（`argv`/`env`/`display_command`），按它启动后检查 `health.json`、
+   `code_commit`、有效 engine 配置、`workbench_ui.url` 与页面可访问性。
+4. **使用网页的干净目标机**：先 `init` 并启动一个独立 **bootstrap** 工作台根，打开
+   `/migration`，选 incoming 包、空/不存在 target 与 remap 预览，确认后 worker 后台恢复
+   并启动 target；完成回执写 target 运行态根的只读 `migration-receipt.json`（最终状态、
+   job_id、包哈希、脱敏后的目标页面地址、postcheck），页面地址去掉 `?t=` 令牌。target
+   只读取该完成副本，不写 job 状态。不要把 target 根先 `init`（先 `init` 产生的同名
+   冲突会逐个列出并拒绝整单）。
+5. **同机新根/clone**：`/migration` 的 clone（controller_root = source），target 必须
+   为空或不存在；源停止、export、restore、启动 target 在同一 job 完成，支持
+   `cwd`/`rules_root`/`source.options` 与 allowlist/overlay/gh/模型/角色 remap，以及端口
+   dotted remap（如 `workbench_ui.port=59001`、`readapi.port=...`、`bus.port=...`、
+   `engine.at_question_port=...`）。源根不删除；成功后源保持停止，失败回滚时尽量重启源
+   并报告 `manual_needed=true`。
+
+**外部成员与 remap**：根外 allowlist/overlay/`gh_projects`/模型画像/角色表作为
+`control/external/<kind>.json` 成员，用 `--remap allowlist=<path>`、`overlay=`、
+`gh_projects=`、`model_profiles=`、`roles=` 指定落点并同步改写 `config/agent.json`
+（及 engine 中存在时的声明）。路径改写覆盖 allowlist 项目的 `cwd`、`rules_root`、
+provider 注册表中声明为路径的 `source.options`；`credential`/`credential_ref` 不按路径
+猜测，旧路径→新路径与 `alpha.cwd=` 形式都接受。
+
+**任务状态、锁与 worker**：
+
+- 独立后台 worker：`python -m super_agent.migration_worker --root <controller> --job <id>
+  [--runtime-root <dir>]`（网页 confirm 后自动 detached 启动）。
+- 状态机：`previewed → confirmed → stopping → exporting/restoring → starting →
+  completed/failed`；唯一权威文件在 controller 解析运行态根（优先 `--state-dir`，否则
+  有效 `state_dir`，不硬编码 `data/`）下 `migration-jobs/<job_id>/status.json` 与
+  `events.jsonl`。
+- 锁：job 锁、controller 单任务锁、source 维护锁、target 父目录路径锁
+  `.safkc-target-<hash>.lock`（不为放锁创建 target 根）与 target 运行态维护锁；获锁后
+  重算 plan 与 revisions，不一致 `plan_stale`。
+- 停止只调 `launcher_stop.stop()`；启动只调 `start_spec()`，`argv` 固定为
+  `<sys.executable> -m super_agent.launcher --config <恢复后 engine> --state-dir
+  <恢复后运行态根> --allowlist <恢复后 allowlist> run`，`env` 设
+  `SAFKC_WORKBENCH`/`SAFKC_AGENT_CONFIG`/`SAFKC_ALLOWLIST`（有角色表时附
+  `SAFKC_ROLES_FILE`），先移除继承的 `agent_config_keys.ENV` 路径覆盖；凭据环境变量值
+  与 token/密码哈希不写入 display/日志/任务状态。
+- 普通完整迁移包剥离 `workbench_ui.password_hash`（保留其他 UI 字段）；敏感才带哈希与
+  auth base64。
+
+### 6.4 备份与旧备份迁移
+
+```bash
+python -m super_agent.cli backup --root <root> [--out <dir>] \
+  [--backup-mode {auto,full,config_only}] [--json]     # 快照工作台为可校验目录包
+python -m super_agent.cli backup-verify --package <包目录> [--json]  # 结构、哈希、schema
+python -m super_agent.cli backup-prune --root <root> [--package <包名> ... --confirm] [--json]
+python -m super_agent.cli migration-preview --package <备份包> --target <root> \
+  [--remap OLD=NEW ...] [--plan-out <plan.json>] [--json]   # 旧 #81 备份导入预览
+python -m super_agent.cli migration-apply --plan <plan.json> [--json]  # 应用预览计划（回滚保护）
+```
+
+`backup --backup-mode`：`auto` 在引擎存活时回退 `config_only`；`full` 在引擎存活时拒绝；
+`config_only` 只备份配置。备份包与 §6.3 的完整迁移包结构不同，跨机整机迁移用 `migration`。
