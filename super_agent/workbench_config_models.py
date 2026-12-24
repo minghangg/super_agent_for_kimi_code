@@ -137,11 +137,14 @@ def model_update(root, doc: dict, body: dict) -> dict:
                     errors=[(f"角色只能是 {', '.join(role_config.BUILTIN_ROLES)}，"
                              f"实际 {role!r}")])
     if role == "worker":
+        detail = ("worker 的模型来自轮换（rotation），不是 profiles："
+                  "写 profiles.worker 是没有调用方的死键。"
+                  "轮换不分项目，改它请编辑画像表的 rotation 数组"
+                  "（网页操作为 model_rotation_update）")
+        if project:
+            detail += "；项目级 worker rotation 不支持（projects.<项目>.rotation 被拒）"
         return plan(target=target, document=got["table"], restart=RESTART,
-                    code="worker_not_a_profile",
-                    errors=[("worker 的模型来自轮换（rotation），不是 profiles："
-                             "写 profiles.worker 是没有调用方的死键。"
-                             "轮换不分项目，改它请编辑画像表的 rotation 数组")])
+                    code="worker_not_a_profile", errors=[detail])
     current = json.loads(json.dumps(got["table"] or _fresh()))
     if project:
         entry = current.setdefault("projects", {}).setdefault(project, {})

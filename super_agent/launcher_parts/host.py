@@ -150,19 +150,21 @@ def register_readapi(cfg, store, rn, *, runner_mod, budget, enable,
     """The read-only API: a service that binds before it reports ready."""
     from . import readapi
 
-    api_cfg = cfg.get("readapi") or {}
-    enabled_cfg = str(api_cfg.get("enabled") or "on").lower() not in (
-        "off", "none", "0", "false")
-    if enable is False or not enabled_cfg:
+    from .. import listener_config
+
+    on, reason = listener_config.leg_enabled(cfg, "readapi")
+    if enable is False or not on:
         row = rn.register("readapi", _null_service, kind=runner_mod.SERVICE,
                           budget=budget, enabled=False)
-        row.health.last_error = "disabled"
+        row.health.last_error = reason or "disabled"
         return
-    host = str(api_cfg.get("host") or "127.0.0.1")
-    try:
-        port = int(api_cfg.get("port") or 58732)
-    except (TypeError, ValueError):
-        port = 58732
+    host, port, problem = listener_config.section_settings(
+        cfg, "readapi", 58732, loopback_hosts=readapi.LOOPBACK_HOSTS)
+    if problem:
+        row = rn.register("readapi", _null_service, kind=runner_mod.SERVICE,
+                          budget=budget, enabled=False)
+        row.health.last_error = problem
+        return
 
     async def readapi_body(stop_event) -> None:
         from . import backends

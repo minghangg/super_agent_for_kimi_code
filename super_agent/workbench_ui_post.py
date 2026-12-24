@@ -22,6 +22,7 @@ header at all, so the questionnaire carries its value in the body.
 """
 from __future__ import annotations
 
+from . import workbench_ui_config_route as config_route
 from . import workbench_ui_questions_write as questions_write
 from . import workbench_ui_write as write_mod
 
@@ -34,6 +35,16 @@ def dispatch(handler) -> None:
     that guessed wrong needs the list rather than a sentence saying "no".
     """
     path = handler.path.split("?", 1)[0]
+    found = config_route.route(path)
+    if found is not None:
+        config_route.handle_write_post(handler, found)
+        return
+    if config_route.upload_route(path):
+        config_route.handle_upload(handler)
+        return
+    if config_route.export_route(path):
+        config_route.export_post(handler)
+        return
     found = write_mod.route(path)
     if found is not None:
         config_write(handler, found)
@@ -64,7 +75,8 @@ def config_write(handler, found: tuple[str, str]) -> None:
     except write_mod.WriteError as exc:
         handler._json(exc.status, {"error": exc.code, "detail": exc.detail})
         return
-    out = write_mod.dispatch(handler.server.inspection(), operation, suffix, body)
+    out = write_mod.dispatch(handler.server.inspection(), operation, suffix, body,
+                             runtime_root=getattr(handler.server, "runtime_root", None))
     handler._json(write_mod.status_for(out), out)
 
 

@@ -44,7 +44,7 @@ PROJECT_FIELDS = frozenset({
     "repo", "cwd", "mode", "creation_mode", "issues", "actions", "roles",
     "at_mode", "credentials", "max_active_writers",
     # ProjectSpec inputs.
-    "rules_root", "source", "credential", "model_profile",
+    "rules_root", "source", "credential", "model_profile", "agent_runtime",
 })
 
 
@@ -202,7 +202,7 @@ def _spec_fields(name: str, raw: dict) -> dict:
             _require(isinstance(source, str) and source.strip(),
                      f"project {name!r}: source 必须是 provider 名或 {{provider, options}}")
         out["source"] = copy.deepcopy(source)
-    for field in ("credential", "model_profile"):
+    for field in ("credential", "model_profile", "agent_runtime"):
         value = raw.get(field)
         if value in (None, ""):
             continue

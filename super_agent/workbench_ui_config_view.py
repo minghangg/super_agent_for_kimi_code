@@ -30,7 +30,6 @@ count, whether it is configured.
 from __future__ import annotations
 
 import json
-import socket
 from pathlib import Path
 
 from . import allowlist, config_defaults, workbench_trash
@@ -57,24 +56,41 @@ PATHS = (
 )
 
 
-def ports(doc: dict, effective: dict | None = None) -> list[dict]:
-    """P1: each port's config key, declared flag, current value and listening.
+def ports(doc: dict, effective: dict | None = None, *, root=None) -> list[dict]:
+    """P1: the four ports with validation, occupancy and conflict verdicts.
 
-    ``doc`` is the **raw engine document** (what the operator declared);
-    ``effective`` is the merged config (defaults + document) supplying the
-    current value. ``listening`` is only "something accepts a TCP connection on
-    loopback" — it never claims the listening process belongs to this deployment.
+    Shared rules live in :mod:`super_agent.listener_config`; ``doc`` supplies
+    the declared flag, ``effective`` the values in force. A listening port is
+    classified as self (held by this process), external (occupied by another
+    process) or pending-restart (an old port this process still holds).
     """
+    from . import listener_config
+
     merged = effective if effective is not None else doc
-    out = []
-    for name, key, default, role in PORTS:
-        declared = _get(doc, key)
-        current = _get(merged, key)
-        value = int(current) if isinstance(current, int) and not isinstance(current, bool)             else default
-        out.append({"name": name, "key": key, "value": value, "default": default,
-                    "declared": declared is not None, "role": role,
-                    "listening": _listening(value)})
-    return out
+    bound = _bound_ports(root, doc) if root is not None else {}
+    rows = listener_config.rows(merged or {}, bound_ports=bound)
+    for row in rows:
+        row["declared"] = _get(doc if isinstance(doc, dict) else {}, row["key"]) is not None
+    return rows
+
+
+def _bound_ports(root, doc) -> dict:
+    """Port the running page published (``workbench_ui.url``) as a hint."""
+    if root is None:
+        return {}
+    try:
+        from urllib.parse import urlsplit
+
+        from . import workbench_ui_config as ui_config
+
+        path = ui_config.runtime_file(
+            root, doc, Path(root) / "config" / "agent.json", "workbench_ui.url")
+        if path is None:
+            return {}
+        port = urlsplit(path.read_text(encoding="utf-8").strip()).port
+        return {"workbench_ui": port} if port else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def paths(doc: dict, root) -> list[dict]:
@@ -198,18 +214,12 @@ def _available(catalog=None) -> dict:
 
 
 def thresholds(doc: dict) -> dict:
-    """T2/T3: the ctx-gate lines in force, plus growth/config numbers.
-
-    Since #173 the six ctx-gate numbers are **configuration**
-    (``ctx_gate.thresholds.*``), so the rows come from the one parser that also
-    feeds the gate: what this page shows is what the gate applies, with the
-    built-in default beside it and the source spelled out. ``editable`` stays
-    false -- this page is the read-only half; a wrong value is fixed in the file,
-    where the gate's WARN already points.
-    """
+    """T2/T3: the ctx-gate lines in force; ctx_gate rows are writable now."""
     from . import ctx_gate_thresholds, decide_watch
 
     entries = ctx_gate_thresholds.page_rows(doc)
+    for row in entries:
+        row["editable"] = True
     entries.append(
         {"group": "delivery", "name": "max_per_day",
          "value": decide_watch.DELIVERY_MAX_PER_DAY,
@@ -218,7 +228,8 @@ def thresholds(doc: dict) -> dict:
          "editable": False})
     return {"rows": entries,
             "note": "ctx_gate 六项取自 agent.json 的 ctx_gate.thresholds；"
-                    "未配置即默认值，非法值启动时 WARN 并回退。本页只读。"}
+                    "可用 ctx_gate_update 写入（已有 schema/校验器）；"
+                    "delivery.max_per_day 为代码只读。"}
 
 
 def charters(doc: dict) -> dict:
@@ -319,13 +330,6 @@ def operations(root) -> dict:
         {"name": "config_import", "kind": "io",
          "note": "成员白名单与逐类校验、逐成员 diff、整批回滚；auth/密码哈希需敏感确认"},
     ], "root": str(root)}
-
-
-def _listening(port: int) -> bool:
-    """Whether something accepts a connection on ``127.0.0.1:port`` right now."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.3)
-        return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
 def _get(doc: dict, dotted: str):

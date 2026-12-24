@@ -6,11 +6,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import workbench_config_charter as charters_ops
+from . import workbench_maintenance as maintenance
 from . import workbench_config_credential as credential_op
 from . import workbench_config_diff as diff
 from . import workbench_config_display as display_ops
+from . import workbench_config_engine as engine_ops
+from . import workbench_config_gh as gh_ops
 from . import workbench_config_imports as imports_ops
 from . import workbench_config_models as models
+from . import workbench_config_rotation as rotation_ops
+from . import workbench_config_thresholds_ops as threshold_ops
 from . import workbench_config_multiwrite as multiwrite
 from . import workbench_config_ops as ops
 from . import workbench_config_password as password_op
@@ -36,10 +41,14 @@ OPERATIONS = {
     "project_update": projects.project_update,
     "role_update": ops.role_update,
     "display_tz_update": display_ops.display_tz_update,
+    "engine_update": engine_ops.engine_update,
+    "gh_projects_update": gh_ops.gh_projects_update,
+    "ctx_gate_update": threshold_ops.ctx_gate_update,
     # #180: the model table gained a project layer, so its two operations live
     # beside the reader that shows all three layers.
     "model_update": models.model_update,
     "model_project_clear": models.model_project_clear,
+    "model_rotation_update": rotation_ops.model_rotation_update,
     "trash_root_update": ops.trash_root_update,
     "config_import": imports_ops.config_import,
     "ledger_import": imports_ops.ledger_import,
@@ -134,7 +143,7 @@ def plan(root, doc: dict, operation: str, body: dict, *, engine=None,
                                      engine_mod.EXTERNAL_LABEL)
     from . import workbench_root
     raw = workbench_root.revision(abs_target) if abs_target.is_file() else ""
-    made["revision_before"] = raw or ("" if engine_target else _revision(current))
+    made["revision_before"] = raw
     made["revision_after"] = _revision(made.get("document") or {})
     made["summary"] = diff.describe(made["rows"])
     if made.get("append"):
@@ -150,15 +159,26 @@ def plan(root, doc: dict, operation: str, body: dict, *, engine=None,
                   warnings=made["warnings"])
 
 
-def preview(root, doc: dict, operation: str, body: dict, *, engine=None) -> dict:
+def preview(root, doc: dict, operation: str, body: dict, *, engine=None,
+            runtime_root=None, _bind: dict | None = None,
+            _skip_lock: bool = False) -> dict:
     """``plan`` plus the zero-write proof (root tree + external metadata)."""
     ctx = engine_mod.context(root, engine)
+    if not _skip_lock:
+        busy = maintenance.config_busy(root, doc, engine_ctx=ctx,
+                                       runtime_root=runtime_root)
+        if busy:
+            return result("config_preview", ok=False, code="maintenance_busy",
+                          errors=[busy])
     ext_path = str(ctx.get("abs_path") or "")
     external = bool(ext_path) and not external_proof.within_root(root, ext_path) \
         and operation in ("display_tz_update", "legacy_ui_keys_migrate")
     before = plan_base.tree_state(root)
     ext_before = external_proof.snapshot(ext_path) if external else None
     made = plan(root, doc, operation, body, engine=ctx, _raw=True)
+    if _bind is not None:
+        _bind["ok"] = bool(made.get("ok"))
+        _bind["evidence"] = dict(made.get("evidence") or {})
     after = plan_base.tree_state(root)
     ext_after = external_proof.snapshot(ext_path) if external else None
     if before != after:
@@ -187,123 +207,25 @@ def preview(root, doc: dict, operation: str, body: dict, *, engine=None) -> dict
     return made
 
 
-def apply(root, doc: dict, operation: str, body: dict, *, engine=None) -> dict:
-    """Execute the plan for ``operation``; ``body`` must carry ``confirm: true``.
-
-    The order is the discipline: confirm first (nothing read, nothing written),
-    then the plan, then the transaction. A plan that refuses never reaches a file.
-    """
+def apply(root, doc: dict, operation: str, body: dict, *, engine=None,
+          runtime_root=None) -> dict:
+    """Execute a confirmed write under the shared maintenance lock."""
     if not isinstance(body, dict) or body.get(CONFIRM_KEY) is not True:
         return result("config_apply", ok=False, code="confirm_required",
                       errors=[(f"写操作必须在请求体里带 \"{CONFIRM_KEY}\": true；"
                                "只接受 JSON 布尔 true，不接受字符串")])
-    plan_input = dict(body) if isinstance(body, dict) else body
-    if operation == "config_import" and isinstance(plan_input, dict):
-        plan_input["_phase"] = "apply"
-    made = plan(root, doc, operation, plan_input, engine=engine, _raw=True)
-    if not made.get("ok"):
-        refusal = result("config_apply", ok=False, code=made["code"],
-                         evidence=made.get("evidence") or {}, errors=made["errors"])
-        return refusal
-    body_plan = made["evidence"]
-    if _is_credential_plan(made):
-        return credential_op.apply_plan(root, body_plan,
-                                        restart=body_plan["restart"],
-                                        warnings=list(made.get("warnings") or []))
-    if body_plan.get("rules_files") and not body_plan.get("extra_files"):
-        # A layer is a directory, so the transaction is the multiwriter's: per-file
-        # rollback would leave half a layer new.
-        return multiwrite.apply_rules(root, body_plan,
-                                      restart=plan_base.NEEDS_RESTART)
-    target = Path(body_plan.get("abs_path") or body_plan["path"])
-    restart = body_plan["restart"]
-    warnings = list(made.get("warnings") or [])
-    appending = bool(body_plan.get("append"))
-    # An append never rewrites: the caller hands the exact bytes the exporter
-    # produced, and a read-modify-write of a JSONL file is how an append-only
-    # record loses the rows it was asked to keep.
-    expected = (body_plan.get("append_text") or "").encode("utf-8") if appending \
-        else writer.dumps(body_plan["document"])
-    made_batch = None
+    ctx = engine_mod.context(root, engine)
     try:
-        needs_batch = bool(body_plan.get("extra_files")
-                           or body_plan.get("rules_files"))
-        if not appending and needs_batch:
-            # #179 第 3 项: a package carries several files. Writing only the one
-            # whose diff was rendered is what 「导入配置包」 used to do; the batch is
-            # preflighted first, so a package with one unwritable home writes none.
-            made_batch = multiwrite.write_many(
-                multiwrite.package_batch(body_plan), root=root,
-                label=_label(operation))
-            if not made_batch.get("ok"):
-                errors = engine_mod.guard_errors(made_batch.get("errors"),
-                                       engine_mod.context(root, engine))
-                errors.append(engine_mod.write_hint(root, operation, engine))
-                return result("config_apply", ok=False, code=made_batch["code"],
-                              evidence={"target": body_plan["target"],
-                                        "restart": restart},
-                              errors=errors)
-            journal = None
-        else:
-            with writer.transaction(target, root=root,
-                                    label=_label(operation)) as made_journal:
-                if appending:
-                    made_journal.append(expected)
-                else:
-                    made_journal.write(expected)
-                journal = made_journal
-    except writer.WriteError as exc:
-        ctx = engine_mod.context(root, engine)
-        return result("config_apply", ok=False, code="write_failed",
-                      evidence={"target": body_plan["target"], "restart": restart},
-                      errors=[engine_mod.redact_text(str(exc), ctx),
-                              engine_mod.write_hint(root, operation, engine)])
-    facts = multiwrite.batch_facts(made_batch or {"ok": True})
-    batch_evidence = (made_batch.get("evidence") if made_batch else None) or {}
-    warnings.extend(facts["warnings"])
-    label = journal.snapshot_label() if journal is not None         else str(batch_evidence.get("snapshot") or "")
-    operation_id = journal.operation_id if journal is not None         else str((made_batch or {}).get("operation_id") or "")
-    if not appending and not writer.same_bytes(target, expected):
-        return result("config_apply", ok=False, code="verify_failed",
-                      evidence={"target": body_plan["target"], "snapshot": label},
-                      errors=[(f"{body_plan['target']} 写入后字节与计划不符："
-                               "以快照为准，请人工核对")])
-    from . import workbench_root
+        with maintenance.acquire_config_lock(
+                root, doc, engine_ctx=ctx, runtime_root=runtime_root,
+                job_id=str(body.get("job_id") or ""),
+                purpose=operation, allow_reentrant=True):
+            from . import workbench_config_apply as apply_mod
 
-    evidence = {
-        "target": body_plan["target"],
-        "path": body_plan["target"],
-        "restart": restart,
-        "revision_before": body_plan.get("revision_before", ""),
-        "revision_after": workbench_root.revision(target),
-        "rows": len(body_plan.get("rows") or []),
-        "summary": body_plan.get("summary", ""),
-        "snapshot": label,
-        # The diff rides in the answer so a caller sees what it changed; a
-        # masked field's before/after are replaced here, because an apply's
-        # response is read and screenshotted too (#176).
-        "diff": _mask_rows(body_plan.get("rows") or []),
-    }
-    if facts["written"]:
-        evidence["written"] = facts["written"]
-    # #179 第 4 项: the post-move checklist, when this operation was a move.
-    charters_ops.attach_migration(evidence, root, operation)
-    if operation == "display_tz_update":
-        from . import workbench_config_display
-
-        evidence.update(workbench_config_display.after_apply(
-            root, engine_mod.context(root, engine)))
-    if appending:
-        evidence["appended"] = body_plan.get("appended", 0)
-        evidence["duplicates"] = body_plan.get("duplicates", 0)
-        warnings.append("台账只追加：原有行数不减（判据 11）")
-    if restart != plan_base.IMMEDIATE:
-        warnings.append("改动**需重启引擎**才生效（档 B）；当前进程仍按旧值运行")
-    evidence = response.sanitize_paths(
-        evidence, body_plan.get("_redact_paths") or [], root=root)
-    return result("config_apply", evidence=evidence, warnings=warnings,
-                  operation_id=operation_id)
-
+            return apply_mod.apply_core(root, doc, operation, body, engine=ctx)
+    except maintenance.LockBusy as exc:
+        return result("config_apply", ok=False, code="maintenance_busy",
+                      errors=[str(exc)])
 
 def _revision(document: dict) -> str:
     """The revision the document's bytes would have, computed without writing."""
@@ -332,38 +254,10 @@ _is_credential_plan = response.is_credential_plan
 
 
 def export(root, doc: dict, operation: str, body: dict, *, engine=None) -> dict:
-    """C1/G1: build an export's text. Reads only — no preview/apply pair.
+    """Build one export's text; see :mod:`workbench_config_exports`."""
+    from . import workbench_config_exports as export_mod
 
-    An export is a read whose result is a file the operator saves; there is
-    nothing to confirm and nothing to roll back. It still reports what it skipped:
-    the ledger's undecodable line (判据 10) and the config's dropped pointers.
-    """
-    if operation == "ledger_export":
-        from . import workbench_ledger_io as ledger_io
-        from . import workbench_ui_config as ui_config
-
-        path = ui_config.runtime_file(root, doc, _config_path(root), ledger_io.LEDGER_NAME)
-        if path is None:
-            return result("ledger_export", ok=False, code="ledger_missing",
-                          errors=[f"找不到 {ledger_io.LEDGER_NAME}"])
-        return ledger_io.export(path, repo=str(body.get("repo") or ""),
-                               since=str(body.get("since") or ""),
-                               until=str(body.get("until") or ""))
-    if operation == "config_export":
-        from . import workbench_config_io as cfg_io
-
-        with engine_mod.use(engine_mod.context(root, engine)):
-            return cfg_io.export(
-                root, doc,
-                include_sensitive=(isinstance(body, dict)
-                                   and body.get("include_sensitive") is True))
-    if operation == "charter_layers_view":
-        from . import workbench_config_charter as charter_ops
-
-        return charter_ops.read_layers(root, doc)
-    return result("config_export", ok=False, code="unknown_operation",
-                  errors=[f"没有这个导出操作 {operation!r}"])
-
+    return export_mod.export(root, doc, operation, body, engine=engine)
 
 def _config_path(root) -> Path:
     return Path(root) / "config" / "agent.json"

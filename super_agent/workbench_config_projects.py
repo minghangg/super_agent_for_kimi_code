@@ -27,21 +27,20 @@ from pathlib import Path
 
 from . import allowlist
 from .workbench_config_plan import IMMEDIATE, plan, rel, rooted
+from .workbench_config_project_fields import (
+    as_ints as _as_ints,
+    as_list as _as_list,
+    credential_problem as _credential_problem,
+    credential_warning as _credential_warning,
+)
 from .workbench_config_registry import project_problems
 
 #: Fields D3 may change. ``repo`` is absent on purpose: changing a repository is
 #: removing one project and adding another, and an edit that silently moves a
 #: project's identity is how #140's "no frames arrive" happens.
-EDITABLE_PROJECT_FIELDS = ("mode", "creation_mode", "cwd")
-
-
-
-class TableShapeError(ValueError, TypeError):
-    """The project table parsed as JSON but is not an object.
-
-    Two bases, one class: the callers that catch this are written for
-    ``ValueError`` and the reason it happened is a type.
-    """
+EDITABLE_PROJECT_FIELDS = (
+    "mode", "creation_mode", "cwd", "issues", "actions", "roles", "at_mode",
+    "rules_root", "agent_runtime", "source", "credential", "model_profile")
 
 
 def allowlist_path(root, doc: dict) -> Path:
@@ -122,10 +121,19 @@ def project_add(root, doc: dict, body: dict) -> dict:
              "cwd": str(body.get("cwd") or "").strip() or ".",
              "mode": str(body.get("mode") or "observe"),
              "creation_mode": str(body.get("creation_mode") or "pm_created"),
-             "issues": list(body.get("issues") or []),
-             "actions": list(body.get("actions") or list(allowlist.DEFAULT_ACTIONS)),
-             "roles": list(body.get("roles") or ["worker", "qa"]),
+             "issues": _as_ints(body.get("issues") or []),
+             "actions": _as_list(body.get("actions") or list(allowlist.DEFAULT_ACTIONS)),
+             "roles": _as_list(body.get("roles") or ["worker", "qa"]),
              "at_mode": bool(body.get("at_mode"))}
+    for field in ("rules_root", "source", "credential", "model_profile",
+                  "agent_runtime"):
+        if field in body and body[field] not in (None, ""):
+            entry[field] = body[field]
+    pointer_error = _credential_problem(entry.get("credential"))
+    if pointer_error:
+        return plan(target=target, document=table, restart=IMMEDIATE,
+                    code="invalid_entry",
+                    errors=[f"新增 {name!r}：{pointer_error}"])
     candidate = json.loads(json.dumps(table))
     candidate["projects"][name] = entry
     normalised, problem = _gate(candidate)
@@ -135,6 +143,13 @@ def project_add(root, doc: dict, body: dict) -> dict:
                     errors=[f"新增 {name!r} 未通过 allowlist 校验：{problem}"])
     warnings = [f"新增后 {name} → {entry['repo']}，引擎**下一轮**即可见（无需重启）",
                 _credential_hint(name)]
+    if entry.get("credential"):
+        warnings.append(_credential_warning(entry["credential"]))
+        if body.get("_phase") == "apply" and body.get("confirm_credential_change") is not True:
+            return plan(target=target, document=table, restart=IMMEDIATE,
+                        code="confirm_credential_change_required",
+                        errors=["新增项目带 credential 指针需显式 "
+                                "confirm_credential_change=true"])
     if str(body.get("trash_root") or "").strip():
         warnings.append("回收站地址是全局配置（paths.trash_root），不属于单个项目："
                         "本字段被忽略，请到路径配置里改")
@@ -227,10 +242,33 @@ def project_update(root, doc: dict, body: dict) -> dict:
                              "改 repo 等于换项目，请移除后新增")])
     candidate = json.loads(json.dumps(table))
     changed = {}
+    credential_changed = False
     for field in EDITABLE_PROJECT_FIELDS:
-        if field in body and body[field] != candidate["projects"][name].get(field):
-            candidate["projects"][name][field] = body[field]
-            changed[field] = body[field]
+        if field not in body:
+            continue
+        value = body[field]
+        if field == "issues":
+            value = _as_ints(value)
+        elif field in ("actions", "roles"):
+            value = _as_list(value)
+        elif field == "at_mode":
+            value = bool(value)
+        if field == "credential":
+            if value in (None, ""):
+                if "credential" in candidate["projects"][name]:
+                    candidate["projects"][name].pop("credential", None)
+                    changed[field] = ""
+                    credential_changed = True
+                continue
+            problem = _credential_problem(value)
+            if problem:
+                return plan(target=target, document=table, restart=IMMEDIATE,
+                            code="invalid_entry", errors=[problem])
+        if value != candidate["projects"][name].get(field):
+            candidate["projects"][name][field] = value
+            changed[field] = value
+            if field == "credential":
+                credential_changed = True
     if not changed:
         return plan(target=target, document=table, restart=IMMEDIATE,
                     code="no_change",
@@ -241,8 +279,14 @@ def project_update(root, doc: dict, body: dict) -> dict:
         return plan(target=target, document=table, restart=IMMEDIATE,
                     code="invalid_entry",
                     errors=[f"{name} 改后未通过 allowlist 校验：{problem}"])
+    warnings = []
+    if credential_changed:
+        warnings.append(_credential_warning(changed.get("credential") or "（清除）"))
+        if body.get("_phase") == "apply" and body.get("confirm_credential_change") is not True:
+            return plan(target=target, document=table, restart=IMMEDIATE,
+                        code="confirm_credential_change_required", errors=warnings)
     return plan(target=target, document=normalised, restart=IMMEDIATE,
-                extra={"project": name, "changed": changed})
+                warnings=warnings, extra={"project": name, "changed": changed})
 
 
 def _gate(candidate: dict) -> tuple[dict, str]:

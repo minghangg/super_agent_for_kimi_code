@@ -152,7 +152,8 @@ def render(data: dict) -> str:
                       empty="没有轮换档位"))
     body.append('<p class="hint">worker 的模型来自轮换而不是角色画像：轮换在会话之间平摊'
                 '同一模型的日额度，<strong>按项目拆开会破坏这个目的</strong>，'
-                '所以 #162 禁止 projects.&lt;项目&gt;.rotation。本页对它只读。</p>')
+                '所以 #162 禁止 projects.&lt;项目&gt;.rotation。'
+                '可在下方「改轮换档位」表单提交全局 rotation；项目级仍拒绝。</p>')
     projects = data.get("project_names") or []
     if not projects:
         body.append(warnings([("没有可覆盖的项目：allowlist 里还没有项目，"

@@ -33,7 +33,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import deployment_export, deployment_preview
+from . import deployment_export, deployment_preview, workbench_maintenance
 from . import migration_restore as write_phase
 from . import workbench_migration_commit as commit
 from .workbench_backup_create import live_engine
@@ -100,13 +100,24 @@ def restore(package, target, *, dry_run: bool = False, yes: bool = False,
     if holder:
         return _refused("engine_live", preview, shown, errors=[
             f"目标根有引擎在跑（pid={holder['pid']}）：先停引擎再 restore"])
+    problem = workbench_maintenance.target_problem(target)
+    if problem:
+        return _refused("target_unusable", preview, shown, errors=[problem])
     if not yes:
         return _refused("confirmation_required", preview, shown, errors=[
             "restore 会改写目标根：看上面预览后加 --yes 确认"])
-    return write_phase.import_package(
-        Path(package), Path(target), shown, remaps=remaps,
-        session_root=session_root, move_in=commit.move_in,
-        reconcile=_reconcile)
+    try:
+        with workbench_maintenance.target_locks(
+                target, job_id=str(shown.get("package_hash") or ""),
+                purpose="migration") as normalized:
+            return write_phase.import_package(
+                Path(package), normalized, shown, remaps=remaps,
+                session_root=session_root, move_in=commit.move_in,
+                reconcile=_reconcile)
+    except ValueError as exc:
+        return _refused("target_unusable", preview, shown, errors=[str(exc)])
+    except workbench_maintenance.LockBusy as exc:
+        return _refused("maintenance_busy", preview, shown, errors=[str(exc)])
 
 
 def _reconcile(stage: Path, manifest: dict, plan: dict) -> None:

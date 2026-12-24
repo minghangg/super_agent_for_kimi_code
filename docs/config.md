@@ -280,3 +280,77 @@ python -m super_agent.workbench_config_cli apply --root <root> --package <packag
 `forbidden_member`；外部声明指向根外且 basename 有歧义时报
 `legacy_external_ambiguous`。v2 包只能预览并需显式 `allow_legacy_v2` 才能 apply；
 其它版本号报 `unsupported_package_version`。
+
+## 10. 网页配置闭环、签名计划与维护锁（M3）
+
+### 10.1 页面与路由
+
+- `GET /config/write`：配置与写操作页。能力注册表（来源、当前有效值、重启级别、
+  待重启状态、只读项）与四端口表由同一注册表驱动；每个写/导入/导出操作都有真实
+  `<form method="post">` 与提交按钮，无 JavaScript 即可完成 preview → confirm →
+  apply。表单带隐藏 `csrf` 字段（`workbench_ui_csrf.value/matches`），action 与
+  API 示例由当前请求 origin 生成。
+- `POST /config/write/<operation>/preview`：按字段类型解析表单（逗号列表→数组、
+  布尔/整数/浮点转换、JSON 对象），返回规范化 plan、逐文件 diff、`plan_hash` 与
+  签名 `plan_token`；预览页只显示成员/差异/哈希/敏感掩码，不把上传正文或密钥放进
+  隐藏字段。
+- `POST /config/write/<operation>/apply`：需隐藏 `csrf`、`plan_token` 与
+  `confirm=true`；校验 HMAC 与有效期，重读目标并重算计划；字段/operation/目标
+  revision/包哈希不一致返回 `plan_stale`，要求重新预览。项目凭据的明文只在服务端
+  内存中从 preview 暂存到 apply 一次性使用，不落盘、不回显。
+- 既有 JSON API `/api/config/<operation>/preview.json|apply.json` 与
+  `X-SAFKC-WRITE` 保持不变。
+- `GET /config/credentials`：独立受保护的项目凭据页面，提供
+  `project_credential_set/clear` 表单；预览只显示项目、目标路径与掩码。
+- `POST /config/import/upload`：`multipart/form-data` 上传（标准库解析），字段
+  `kind=config|ledger|rules`、`file`。上传只做校验与暂存，与 preview 分离。
+- `POST /config/export/<config_export|ledger_export>`：返回附件下载（固定文件名
+  `safkc-config-package.json`、`safkc-config-package-sensitive.json`、
+  `safkc-ledger-export.jsonl`）；敏感导出必须 POST＋CSRF＋`confirm=true`，GET
+  敏感导出返回 `post_required`。
+
+### 10.2 上传、下载与路径边界
+
+- 暂存目录由解析后的运行态根派生：`<state-dir>/config-import-staging/<16位hex>`，
+  目录权限 `0700`、`payload.bin`/`meta.json` 权限 `0600`；state_dir 依次取
+  `--state-dir`（`store.root`）、agent `paths.engine_state_dir/state_dir`、engine
+  `state_dir`，最后 `<root>/data`。
+- 预算：multipart 段落/文件数/单文件 4 MiB/总包 4 MiB+64 KiB 均先校验
+  `Content-Length` 再累计正文；超限返回 413。
+- 上传成功后 preview 失败或 apply 结束立即清理暂存；未引用且超过 24 小时的暂存项
+  在下一次上传或服务启动时清理，仅处理 `config-import-staging` 下符合 id 形状且
+  `meta.json` 自证的登记成员。
+- 磁盘包只接受 import roots（默认 `<root>/backups` 与 `<root>/incoming`，环境变量
+  `SAFKC_CONFIG_IMPORT_ROOTS` 可覆盖）内 resolve 后仍在根内的文件；拒绝任意绝对
+  路径与 `..`，错误只给安全标签与原因。
+
+### 10.3 端口与能力
+
+- 共享模块 `super_agent/listener_config.py` 定义四个 loopback 端口
+  （`bus.port` 58800、`engine.at_question_port` 58731、`readapi.port` 58732、
+  `workbench_ui.port` 58733）的 host/port/enabled 规则；`config_validation`、
+  `workbench_leg`、`readapi` 与 AT 服务共用。端口必须为 1–65535 整数（bool 拒绝）；
+  `readapi`/`workbench_ui` host 只允许 loopback，enabled 保留
+  `off/none/0/false` 词汇。非法 readapi/AT 端口进入禁用健康行，不静默回退默认。
+- 冲突分 `config_duplicate`（配置内启用腿重复）与 `port_in_use`（只读 TCP 探测
+  被其他进程占用，不杀进程）；当前进程合法持有（`note_bound`）不算外部冲突；
+  重启前旧端口标为待重启；关闭腿只显示状态不阻断。
+- 可写操作覆盖：`engine_update`（display_tz、四端口与其它已验证运行配置）、项目
+  增改删（cwd/mode/creation_mode/issues/actions/roles/at_mode/rules_root/
+  agent_runtime/source/credential 指针，credential 变更需
+  `confirm_credential_change=true`）、`gh_projects_update`（跨源 repo 冲突检查）、
+  模型全局/项目覆盖/清除/worker rotation（项目级拒绝）、`ctx_gate_update`、
+  `role_update`、导入导出与项目凭据。角色动作策略为代码只读。
+
+### 10.4 同根维护锁
+
+- 运行态根下 `maintenance.lock` 记录 `job_id`/所有者 pid 与 cmdline hash/时间；
+  配置 preview/apply/import、凭据 set/clear、迁移恢复与迁移 apply 都检查该锁，
+  占用时返回 `maintenance_busy`。异常退出的残留锁按现有进程身份规则识别，不直接
+  删除未知锁。
+- 迁移准备：target 父目录必须存在、可写且在允许迁移目的地（环境变量
+  `SAFKC_MIGRATION_DESTINATIONS` 可扩展）内；空/不存在 target 在父目录使用
+  `.safkc-target-<规范化目标路径哈希>.lock`，不为放锁创建目标根；目标已有运行态时
+  同时持路径锁与目标运行态维护锁；恢复确认后持锁直至完成或失败回滚。
+- 网页 apply 在获取维护锁后再次校验 plan token/hash 与所有原始 revision，漂移即
+  返回 `plan_stale`。

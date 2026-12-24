@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import threading
 
+from .. import listener_config
 from . import workbench_config_root as config_root_mod
 
 #: The resident page's port. Fourth of the four loopback ports this launcher
@@ -43,7 +44,7 @@ URL_FILE = "workbench_ui.url"
 
 #: Same vocabulary ``readapi.enabled`` accepts. ``"on"`` when the key is absent:
 #: the page is resident by default (user, 2026-11-29).
-OFF_VALUES = ("off", "none", "0", "false")
+OFF_VALUES = listener_config.OFF_VALUES
 
 
 class WorkbenchLegError(RuntimeError):
@@ -57,7 +58,7 @@ class WorkbenchLegError(RuntimeError):
 
 def enabled(value) -> bool:
     """``"on"`` unless the value is one of :data:`OFF_VALUES`."""
-    return str(value if value is not None else "on").strip().lower() not in OFF_VALUES
+    return listener_config.enabled(value)
 
 
 def settings(cfg: dict, *, loopback_hosts) -> tuple[str, int]:
@@ -67,29 +68,24 @@ def settings(cfg: dict, *, loopback_hosts) -> tuple[str, int]:
     ``workbench_ui_serve.LOOPBACK_HOSTS``: a second copy of "which addresses are
     loopback" is the two-answers failure, so this module holds no list of its own.
     """
-    section = cfg.get(SECTION) or {}
-    if not isinstance(section, dict):
-        raise WorkbenchLegError(f"{SECTION} 应是对象，实际 {type(section).__name__}")
-    host = str(section.get("host") or "127.0.0.1")
-    if host not in loopback_hosts:
-        raise WorkbenchLegError(
-            f"{SECTION}.host 只允许 loopback（{', '.join(sorted(loopback_hosts))}），"
-            f"实际 {host!r}")
-    raw = section.get("port")
-    if raw in (None, ""):
-        return host, DEFAULT_PORT
-    try:
-        port = int(raw)
-    except (TypeError, ValueError):
-        raise WorkbenchLegError(f"{SECTION}.port 不是整数：{raw!r}") from None
-    if not 0 < port < 65536:
-        raise WorkbenchLegError(f"{SECTION}.port 越界（1-65535）：{port}")
+    host, port, problem = listener_config.section_settings(
+        cfg, SECTION, DEFAULT_PORT, loopback_hosts=loopback_hosts)
+    if problem:
+        raise WorkbenchLegError(problem)
     return host, port
 
 
 def url_path(store) -> object:
     """``<state_dir>/workbench_ui.url`` — the one place the address is published."""
     return store.root / URL_FILE
+
+
+def clear_url(store) -> None:
+    """Remove a stale address file so it never advertises a dead listener."""
+    try:
+        url_path(store).unlink()
+    except OSError:
+        pass
 
 
 def write_url(store, url: str) -> str:
@@ -172,7 +168,8 @@ async def serve(host: str, port: int, store, *, token: str | None = None,
                 inferred=store.root, engine_config=engine_config,
                 engine_config_source=engine_config_source),
             allow_fixed_port=True, log_error=report,
-            config=(config_root, config_problem), transport=transport)
+            config=(config_root, config_problem), transport=transport,
+            runtime_root=store.root)
     except OSError as exc:
         raise WorkbenchLegError(
             f"端口 {host}:{port} 被占用，工作台页面未启动：{exc}") from None
@@ -215,15 +212,17 @@ def register_workbench_ui(cfg, store, rn, *, runner_mod, budget, enable,
     from .host import _null_service
 
     if enable is False:
+        clear_url(store)
         row = rn.register(SECTION, _null_service, kind=runner_mod.SERVICE,
                           budget=budget, enabled=False)
         row.health.last_error = "disabled"
         return
-    section = cfg.get(SECTION) or {}
-    if not enabled((section or {}).get("enabled") if isinstance(section, dict) else None):
+    on, reason = listener_config.leg_enabled(cfg, SECTION)
+    if not on:
+        clear_url(store)
         row = rn.register(SECTION, _null_service, kind=runner_mod.SERVICE,
                           budget=budget, enabled=False)
-        row.health.last_error = "disabled"
+        row.health.last_error = reason or "disabled"
         return
 
     from .. import workbench_ui_serve as serve_mod
@@ -278,6 +277,7 @@ async def _body(stop_event, *, host, port, store, keep, rn, transport=None,
                              engine_config_source=("argument"
                                                    if engine_config else "default"))
     except WorkbenchLegError as exc:
+        clear_url(store)
         health.last_error = str(exc)
         health.enabled = False
         raise

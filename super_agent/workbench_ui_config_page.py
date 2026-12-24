@@ -16,10 +16,9 @@ Three deliberate absences, each a decision:
   reads before confirming. A confirm step that needed JavaScript to appear would
   be a confirm step that silently disappears when a script fails.
 * **no token in a form.** The access token is in the cookie after the first
-  visit, so a form posts with no credential visible; the CSRF header a plain form
-  cannot set is the reason the confirm step is rendered as a **copyable command**
-  rather than only as a button. A button that cannot carry the header would fail
-  with 403 and read as a bug.
+  visit, so a form posts with no credential visible; CSRF travels in a hidden
+  field and the preview page confirms with a signed ``plan_token`` + confirm —
+  no JavaScript and no custom header are required.
 * **no invented fields.** Every row comes from a view function; a table with no
   rows prints the view's own ``problem`` sentence instead of an empty body.
 
@@ -32,6 +31,8 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
+from . import workbench_config_capabilities as caps
+from . import workbench_ui_config_capabilities_view as caps_section
 from . import workbench_ui_config_forms as forms
 from . import workbench_ui_config_layers as layer_section
 from . import workbench_ui_config_models as model_section
@@ -42,43 +43,12 @@ from .workbench_ui_write import CSRF_HEADER
 #: Labels for the six writable operations, in the order a person reads them:
 #: projects (the riskiest), then roles, then display, then model, then the bin,
 #: then the two imports.
-OPERATION_LABELS = {
-    "project_add": ("新增项目", "D2",
-                    {"name": "项目短名", "repo": "owner/repo", "cwd": "项目工作目录"}),
-    "project_remove": ("移除项目", "D4", {"name": "项目短名"}),
-    "project_update": ("改项目配置", "D3",
-                       {"name": "项目短名", "mode": "observe / assist"}),
-    "role_update": ("改角色前缀／别名", "R1",
-                    {"role": "角色名", "aliases": "别名（逗号分隔）"}),
-    "display_tz_update": ("改显示时区", "T1", {"display_tz": "时区名"}),
-    # #180: 全局角色模型与项目×角色覆盖是同一张表的两个落点，所以是两个操作：
-    # 给 project 就写到该项目，不给就写全局；清覆盖是第三种意图，单独一条。
-    "model_update": ("改角色模型", "M3",
-                     {"role": "角色名", "project": "项目短名（留空＝全局）",
-                      "model": "模型", "effort": "effort"}),
-    "model_project_clear": ("清除项目覆盖（回到继承全局）", "M5",
-                            {"project": "项目短名", "role": "角色名"}),
-    "trash_root_update": ("改回收站地址", "P3", {"trash_root": "绝对路径"}),
-    # #179's two root writes are in this table rather than beside it: both are
-    # 「set one declared path」, which is the subject this table is a list of.
-    "charter_repo_root_update": ("改工作仓层根", "L1", {"repo_root": "绝对路径"}),
-    "charter_project_root_update": ("改项目层根", "L2",
-                                    {"project_root": "绝对路径"}),
-    "legacy_ui_keys_migrate": ("迁移 engine 历史 UI 键", "N-05",
-                               {"overwrite_ui": "冲突时显式覆盖（true）"}),
-}
+OPERATION_LABELS = caps.labels("form")
 
-#: The two imports, which take a body from a file rather than from fields. The
-#: rule import is here with them: its body is an exported ``rules`` object, and a
-#: form of fields would misrepresent a whole directory as one value.
-IMPORT_LABELS = {
-    "config_import": ("导入配置", "C2", "粘贴导出的 JSON（files 对象）"),
-    "ledger_import": ("导入台账", "G2", "粘贴导出的 JSONL 文本"),
-    "rules_import": ("导入规则层", "C3", "粘贴导出包的 rules 对象（只导两层）"),
-}
+#: The imports keep their own table for callers that list them separately.
+IMPORT_LABELS = caps.labels("import")
 
-
-def view(insp: dict) -> dict:
+def view(insp: dict, *, csrf: str = "", origin: str = "") -> dict:
     """Everything this page renders: the seventeen rows and the forms.
 
     Split from the renderer for the same reason every other page is: the view is
@@ -109,13 +79,29 @@ def view(insp: dict) -> dict:
             warnings.append(line)
     if engine_ctx.get("problem"):
         warnings.append(engine_ctx["problem"])
+    from . import workbench_ui_restart
+
+    restart = restart_classes(doc)
+    restart_state = workbench_ui_restart.restart_state(insp)
+    engine_public = engine_mod.public(engine_ctx)
+    capability_rows = [row for row in caps.capability_rows(
+        root, doc, engine_doc, restart_map=restart,
+        pending_restart=restart_state.get("restart_pending"),
+        engine_label=str(engine_public.get("label") or "engine"))
+        if row.get("operation") != "password_set"]
+    try:
+        from . import workbench_config_import_paths as import_paths
+
+        packages = import_paths.list_disk_packages(root)
+    except OSError:
+        packages = []
     return {
         "ok": True,
         "warnings": warnings,
         "document_problem": problem,
         "root": root,
         "engine_config": engine_mod.public(engine_ctx),
-        "ports": cv.ports(engine_doc, effective),
+        "ports": cv.ports(engine_doc, effective, root=root),
         "legacy_ui": legacy_ops.page_section(root, engine_doc),
         "paths": cv.paths(doc, root),
         "trash": cv.trash(doc, root),
@@ -137,8 +123,13 @@ def view(insp: dict) -> dict:
         # The class is a property of the plan, so it is read from the planner
         # rather than typed beside the label: a table of labels cannot drift from
         # what an apply actually reports.
-        "restart": restart_classes(doc),
+        "restart": restart,
+        "restart_state": restart_state,
+        "capabilities": capability_rows,
+        "upload_packages": packages,
         "csrf": CSRF_HEADER,
+        "csrf_value": csrf,
+        "origin": origin,
         # Only the two families with a closed value set get a dropdown; every
         # other field is a free string (a path, a zone, an alias list). The
         # catalog is read **once** (in ``model_section.view``) and shared, so the
@@ -211,7 +202,9 @@ def render(data: dict) -> str:
         body.append(warnings([data["document_problem"]], level="配置"))
     body.append('<p class="hint">写操作一律 preview → 看 diff → 带 confirm:true 再 apply；'
                 '写前自动备份，失败按字节回滚。GET 仍然零写入。</p>')
-    body.append(_ports(data["ports"]))
+    body.append(caps_section.ports(data["ports"]))
+    body.append(caps_section.render(data.get("capabilities") or [],
+                                    data.get("restart_state") or {}))
     from . import workbench_ui_legacy as legacy_ops
 
     body.append(legacy_ops.render(data.get("legacy_ui") or {}))
@@ -224,6 +217,8 @@ def render(data: dict) -> str:
     body.append(_auth(data["auth"]))
     body.append(credential_view.render(data.get("project_credentials") or {},
                                        table=table, warnings=warnings))
+    body.append('<p class="hint"><a href="/config/credentials">项目凭据设置'
+                '（独立受保护页面，副本不回显）→</a></p>')
     body.append(_permissions(data["permissions"]))
     body.append(_ledger(data["ledger"], data["operations"]))
     body.append(forms.render(data))
@@ -231,18 +226,6 @@ def render(data: dict) -> str:
 
 
 # ---------------------------------------------------------------- read sections
-def _ports(rows: list[dict]) -> str:
-    body = ["<h2>端口（P1，只读）</h2>"]
-    body.append(table(
-        ["名称", "配置键", "当前值", "默认", "来源", "本机是否在监听", "用途"],
-        [[html.escape(r["name"]), html.escape(r["key"]), str(r["value"]),
-          str(r["default"]), "配置" if r["declared"] else "默认",
-          "是" if r["listening"] else "否", html.escape(r["role"])] for r in rows],
-        caption="四个 loopback 端口", empty="没有端口"))
-    body.append('<p class="hint">「在监听」只是本地 TCP 握手成功，不等于本部署在监听；'
-                '改端口归 #156 与各单自身配置节。</p>')
-    return "".join(body)
-
 
 def _paths(rows: list[dict], trash: dict) -> str:
     body = ["<h2>路径（P2／P3）</h2>"]
@@ -295,7 +278,7 @@ def _models(models: dict) -> str:
 
 
 def _thresholds(data: dict) -> str:
-    body = ["<h2>阈值（T2／T3，只读）</h2>"]
+    body = ["<h2>阈值（T2／T3；ctx_gate 可写，delivery 只读）</h2>"]
     body.append(table(
         ["组", "名称", "值", "默认", "来源", "说明"],
         [[html.escape(r["group"]), html.escape(r["name"]), str(r["value"]),

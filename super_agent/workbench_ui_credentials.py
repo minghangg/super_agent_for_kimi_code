@@ -26,15 +26,19 @@ import html
 from pathlib import Path
 
 
-def rows(root, projects) -> dict:
+def rows(root, projects, doc=None) -> dict:
     """``{"ok", "problem", "rows"}``: one row per project, mask and path only."""
+    if doc is None:
+        from . import workbench_ui_config
 
+        doc, _problem = workbench_ui_config.document(
+            Path(root) / "config" / "agent.json")
     entries = []
     problems = []
     for name in sorted(str(x or "").strip() for x in (projects or [])):
         if not name:
             continue
-        entry = _one(root, name)
+        entry = _one(root, name, doc)
         if entry.get("problem"):
             problems.append(f"{name}: {entry['problem']}")
         entries.append(entry)
@@ -42,27 +46,35 @@ def rows(root, projects) -> dict:
             "note": "只显示掩码尾 4 位；值在 auth/projects/<项目键>.env，页面不回显"}
 
 
-def _one(root, name: str) -> dict:
+def _one(root, name: str, doc=None) -> dict:
     from .github import credential as credential_mod
+    from . import workbench_config_credential as writer
 
-    state = credential_mod.describe(root, name)
-    row = {"project": state.get("project") or name,
-           "configured": bool(state.get("configured")),
-           "mask": state.get("mask") or "",
-           "path": state.get("path") or "",
-           "problem": state.get("problem") or "",
-           "fallback": ""}
+    path = writer.project_file(root, doc or {}, name)
+    env_name = str(((doc or {}).get("github") or {}).get("token_env")
+                   or "GITHUB_TOKEN")
+    found, problem = credential_mod.probe(path, env_name) if path.is_file() \
+        else ("", "")
+    try:
+        label = Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+    except (ValueError, OSError):
+        label = str(path)
+    row = {"project": name, "configured": bool(found),
+           "mask": credential_mod.mask(found), "path": label,
+           "problem": problem or "", "fallback": ""}
     if not row["problem"] and not row["configured"]:
-        env_file, env_name = _global_sources()
+        env_file, env_name = _global_sources(doc)
         row["fallback"] = f"{env_file or '未配置 github.token_file'} → ${env_name}"
-    # A row with a problem keeps its **path**: the operator needs to see that
-    # ``auth/projects/a.env`` exists and is the thing that is wrong. Rendering
-    # ``fallback`` in that case hid the file entirely (#182 QA r2 P1).
     return row
 
 
-def _global_sources() -> tuple[str, str]:
+def _global_sources(doc=None) -> tuple[str, str]:
     """Where a project without its own credential would read from (never the value)."""
+    github = (doc.get("github") or {}) if isinstance(doc, dict) else {}
+    if github.get("token_env") or github.get("token_file"):
+        file_text = str(github.get("token_file") or "")
+        env_name = str(github.get("token_env") or "GITHUB_TOKEN")
+        return (str(Path(file_text).name) if file_text else ""), env_name
     from . import agent_config
 
     env_name, env_file = agent_config.token_source()
@@ -81,13 +93,14 @@ def _state_word(row: dict) -> str:
     return "文件在但无效" if row["problem"] else "未配置"
 
 
-def directory_label(root) -> str:
+def directory_label(root, doc=None) -> str:
     """The credential directory as the page should name it (relative, no deployment path)."""
-    from .github import credential as credential_mod
+    from . import workbench_config_credential as writer
 
-    base, reason = credential_mod.project_dir()
-    if base is None:
-        return f"无法确定（{reason}）"
+    try:
+        base = writer.project_dir(root, doc or {})
+    except (OSError, ValueError) as exc:
+        return f"无法确定（{exc}）"
     try:
         return Path(base).resolve().relative_to(Path(root).resolve()).as_posix()
     except (ValueError, OSError):
@@ -120,17 +133,15 @@ def git_references(rows) -> list[dict]:
 
 
 def section(root) -> dict:
-    """Everything the page's A3 section shows, read in one place (#182).
-
-    Names come from the allowlist the page is already reading for its other
-    sections, so this adds no second project table.
-    """
+    """Everything the page's A3 section shows, read in one place (#182)."""
     from . import workbench_ui_config
 
-    listed = workbench_ui_config.projects(root)
+    doc, _problem = workbench_ui_config.document(
+        Path(root) / "config" / "agent.json")
+    listed = workbench_ui_config.projects(root, doc)
     names = [str(row.get("name") or "") for row in listed.get("rows") or []]
-    out = rows(root, names)
-    out["directory"] = directory_label(root)
+    out = rows(root, names, doc)
+    out["directory"] = directory_label(root, doc)
     out["git"] = git_references(listed.get("rows") or [])
     return out
 

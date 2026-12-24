@@ -50,6 +50,8 @@ from pathlib import Path
 
 from . import (
     workbench_backup_create,
+    workbench_maintenance,
+
     workbench_backup_plan,
     workbench_migration_commit,
     workbench_migration_plan,
@@ -70,6 +72,26 @@ ERROR_CAP = 20
 
 
 def apply(plan) -> dict:
+    """Import a previewed plan while holding the target locks (V4 §6.6)."""
+    if not isinstance(plan, dict) or not plan.get("package") or not plan.get("target"):
+        return _apply(plan)
+    target = str(plan["target"])
+    job_id = str(plan.get("job_id") or plan.get("operation_id")
+                 or plan.get("digest") or "")
+    try:
+        with workbench_maintenance.target_locks(
+                target, job_id=job_id, purpose="migration") as normalized:
+            plan = {**plan, "target": str(normalized)}
+            return _apply(plan)
+    except ValueError as exc:
+        return result("migration_apply", ok=False, code="target_unusable",
+                      evidence={"target": target}, errors=[str(exc)])
+    except workbench_maintenance.LockBusy as exc:
+        return result("migration_apply", ok=False, code="maintenance_busy",
+                      evidence={"target": target}, errors=[str(exc)])
+
+
+def _apply(plan) -> dict:
     """Import the plan ``migration_preview`` produced. Returns the one shape.
 
     ``plan`` carries the rewritten documents, so what is written is exactly what
@@ -239,4 +261,4 @@ def _cap(lines: list[str]) -> list[str]:
     return lines[:ERROR_CAP] + [f"…另有 {len(lines) - ERROR_CAP} 项，见 evidence.residual"]
 
 
-__all__ = ["ERROR_CAP", "MARKER_REL", "apply"]
+__all__ = ["ERROR_CAP", "MARKER_REL", "_apply", "apply"]

@@ -45,7 +45,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from .. import health_projection, loopback_bind, pidlock
+from .. import health_projection, listener_config, loopback_bind, pidlock
 from ..engine_parts.round import ROUND_FIELDS
 
 #: Every field ``/healthz`` may publish, per component. Anything else stays home.
@@ -67,7 +67,7 @@ OPTIONAL_COMPONENT_FIELDS = health_projection.OPTIONAL_COMPONENT_FIELDS
 TOP_FIELDS = ("pid", "running", "phase", "started_at", "stalled",
               "last_round_at", "round_seq")
 
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+LOOPBACK_HOSTS = listener_config.LOOPBACK_HOSTS
 
 #: Keys that must never appear in a rendered config, whatever their nesting.
 SECRET_MARKERS = ("token", "secret", "password", "passwd", "credential",
@@ -79,20 +79,15 @@ class HostRefused(RuntimeError):
 
 
 def host_allowed(host_header, *, allow=LOOPBACK_HOSTS) -> bool:
-    """``Host`` -> bool. A port is allowed and ignored; a name must be loopback.
-
-    An empty ``Host`` is refused as well: HTTP/1.1 requires the header, so its
-    absence means a hand-written request, and "no header" must not be the way
-    past a header check.
-    """
+    """``Host`` -> bool; the loopback vocabulary is :mod:`listener_config`'s."""
     raw = str(host_header or "").strip().lower()
     if not raw:
         return False
-    if raw.startswith("["):                       # [::1]:8080
+    if raw.startswith("["):
         name = raw.split("]", 1)[0].lstrip("[")
     else:
         name = raw.rsplit(":", 1)[0] if raw.count(":") == 1 else raw
-    return name in allow
+    return name in {str(item).lower() for item in allow}
 
 
 def redact_config(value, *, depth: int = 0):
@@ -271,6 +266,12 @@ class ReadApiServer(ThreadingHTTPServer):
         self._issues = issues
         super().__init__(address, _Handler)
 
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            listener_config.note_released(self.server_address[1])
+
     def snapshot(self) -> dict:
         return health_payload(self._snapshot())
 
@@ -321,8 +322,15 @@ def serve(*, host: str, port: int, snapshot, sessions=None, issues=None,
     joins. The thread is a daemon: a stuck request must not keep the process
     alive past its stop budget.
     """
+    problem = listener_config.port_problem("readapi.port", port)
+    if problem:
+        raise ValueError(problem)
+    problem = listener_config.host_problem("readapi.host", host)
+    if problem:
+        raise ValueError(problem)
     server = ReadApiServer((host, int(port)), snapshot=snapshot, sessions=sessions,
                            issues=issues)
+    listener_config.note_bound(server.server_address[1])
     thread = threading.Thread(target=server.serve_forever, name="readapi",
                               daemon=True)
     thread.start()

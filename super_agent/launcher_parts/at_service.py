@@ -51,21 +51,26 @@ class AtService:
     _thread: threading.Thread | None = None
 
     def bind(self) -> None:
-        from .. import at_serve
+        from .. import at_serve, listener_config
 
         self._server = at_serve.serve(
             root=self.root, port=self.port, transport=self.transport,
             requirement_resolver=self.requirement_resolver,
             binding_resolver=self.binding_resolver)
+        listener_config.note_bound(self._server.server_address[1])
         self._thread = threading.Thread(target=self._server.serve_forever,
                                         name="at-serve", daemon=True)
         self._thread.start()
 
     def shutdown(self) -> None:
+        from .. import listener_config
+
         server, self._server = self._server, None
         if server is not None:
+            port = server.server_address[1]
             server.shutdown()
             server.server_close()
+            listener_config.note_released(port)
         thread, self._thread = self._thread, None
         if thread is not None:
             thread.join(timeout=5.0)
@@ -84,15 +89,21 @@ class AtService:
 
 def build_at_service(cfg: dict, store, *, transport=None):
     """The AT service, or ``(None, reason)`` when the config turns it off."""
-    from .. import at_serve
+    from .. import at_serve, listener_config
 
     engine_cfg = cfg.get("engine") or {}
-    try:
-        port = int(engine_cfg.get("at_question_port") or at_serve.DEFAULT_PORT)
-    except (TypeError, ValueError):
-        port = at_serve.DEFAULT_PORT
-    if str(engine_cfg.get("at_service") or "on").lower() in ("off", "none", "0", "false"):
+    switch = engine_cfg.get("at_service")
+    bad = listener_config.enabled_problem("engine.at_service", switch)
+    if bad:
+        return None, bad
+    if not listener_config.enabled(switch):
         return None, "at_service=off"
+    raw_port = engine_cfg.get("at_question_port")
+    port = at_serve.DEFAULT_PORT if raw_port in (None, "") else raw_port
+    problem = listener_config.port_problem("engine.at_question_port", port)
+    if problem:
+        return None, problem
+    port = int(port)
     transport = send_transport(engine_cfg, transport)
     service = AtService(root=Path(store.root), port=port, transport=transport,
                         requirement_resolver=_deployment_resolver(store, "requirement"),

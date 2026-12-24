@@ -22,7 +22,11 @@ BODIES = {
     "project_update": {"name": "demo", "mode": "assist"},
     "role_update": {"role": "worker", "aliases": ["wk2"]},
     "display_tz_update": {"display_tz": "UTC"},
+    "engine_update": {"bus.port": 58901},
+    "gh_projects_update": {"project": "demo", "repo": "owner/demo"},
+    "ctx_gate_update": {"refuse": 0.65},
     "model_update": {"role": "qa", "model": "m", "effort": "high"},
+    "model_rotation_update": {"rotation": "m,high"},
     # #180: the two model operations now have a project dimension. The clear one
     # names a project that has no override — a refused plan still carries its
     # restart class, which is all this table is asked for.

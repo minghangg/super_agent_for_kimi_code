@@ -113,9 +113,12 @@ class TestRows(_Base):
         self.assertEqual(values["oneshot_refuse"],
                          ctx_gate_thresholds.DEFAULTS["oneshot_refuse"])
         self.assertEqual(values["max_per_day"], decide_watch.DELIVERY_MAX_PER_DAY)
-        self.assertFalse(any(row["editable"]
-                             for row in self.data()["thresholds"]["rows"]),
-                         "T2/T3 只展示：阈值只在文件里改")
+        rows = self.data()["thresholds"]["rows"]
+        self.assertTrue(all(row["editable"] for row in rows
+                            if row["group"] == "ctx_gate"),
+                        "ctx_gate 六项由 ctx_gate_update 可写")
+        self.assertFalse([row for row in rows
+                          if row["group"] != "ctx_gate" and row["editable"]])
 
     def test_a_configured_threshold_shows_as_configured(self):
         (self.root / "config" / "agent.json").write_text(json.dumps(
@@ -233,9 +236,11 @@ class TestForms(_Base):
         self.assertNotIn("password", page.lower())
 
     def test_every_field_is_labelled(self):
-        """A cell input without a label is invisible to a screen reader."""
+        """A visible input without a label is invisible to a screen reader."""
         page = self.render()
         for chunk in page.split("<input ")[1:]:
+            if 'type="hidden"' in chunk.split(">", 1)[0]:
+                continue
             ident = chunk.split('id="', 1)[1].split('"', 1)[0]
             self.assertIn(f'for="{ident}"', page, f"{ident} 没有 label")
 
@@ -255,7 +260,8 @@ class TestQaReturn(_Base):
         field the operator is about to change.
         """
         page = self.render()
-        inputs = [chunk for chunk in page.split("<input ")[1:]]
+        inputs = [chunk for chunk in page.split("<input ")[1:]
+                  if 'type="hidden"' not in chunk.split(">", 1)[0]]
         self.assertGreaterEqual(len(inputs), 9, "可写字段少于 9 个操作")
         for chunk in inputs:
             ident = chunk.split('id="', 1)[1].split('"', 1)[0]

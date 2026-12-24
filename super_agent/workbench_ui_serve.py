@@ -38,8 +38,10 @@ import json
 import secrets
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import listener_config
 from . import loopback_bind
 from . import workbench_ui_cookie as cookie_mod
 from . import workbench_ui_gate as gate_mod
@@ -115,8 +117,10 @@ class _Server(ThreadingHTTPServer):
         super().server_bind()
 
     def __init__(self, address, *, token: str, inspect=None, log_error=None,
-                 config=None, gate=None, transport=None) -> None:
+                 config=None, gate=None, transport=None,
+                 runtime_root=None) -> None:
         self.token = str(token or "")
+        self.runtime_root = Path(runtime_root) if runtime_root else None
         self._inspect = inspect or view_mod.inspect
         #: How a submitted answer reaches the AT session (#181), or ``None`` for
         #: "this deployment wired no send". The same opt-in rule as
@@ -135,6 +139,12 @@ class _Server(ThreadingHTTPServer):
         #: (#194 QA P0-2).
         self.gate = gate if gate is not None else gate_mod.Gate(config)
         super().__init__(address, _Handler)
+        listener_config.note_bound(self.server_address[1])
+
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally: listener_config.note_released(self.server_address[1])
 
     def inspection(self) -> dict:
         return self._inspect()
@@ -202,6 +212,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._answer(refused)
             return
         path = parts.path
+        from . import workbench_ui_config_route as cfg_route
+
+        if cfg_route.handle_get(self, path, parts.query):
+            return
         row = registry.find("path", path)
         if row is not None:
             self._html(200, self._render(row.name, parts.query),
@@ -315,7 +329,7 @@ _verify_name = paths_mod.verify_name
 
 def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
                 inspect=None, allow_fixed_port: bool = False, log_error=None,
-                config=None, transport=None):
+                config=None, transport=None, runtime_root=None):
     """Bind loopback now; return ``(server, token)``. The token is new unless given.
 
     ``host`` must be one of :data:`LOOPBACK_HOSTS` — the caller may name one
@@ -353,9 +367,18 @@ def make_server(*, host: str = HOST, port: int = PORT, token: str | None = None,
                 f"端口不可固定：只接受 {PORT}（由系统分配），实际 {port}")
     elif not 0 <= port < 65536:
         raise ValueError(f"端口越界（0-65535）：{port}")
+    if config or runtime_root:
+        try:
+            from . import workbench_config_transfer as transfer
+
+            root = config[0] if isinstance(config, tuple) else config
+            transfer.startup_cleanup(root, runtime_root=runtime_root)
+        except OSError:
+            pass
     chosen = secrets.token_urlsafe(18) if token is None else token
     server = _Server((host, port), token=chosen, inspect=inspect,
-                     log_error=log_error, config=config, transport=transport)
+                     log_error=log_error, config=config, transport=transport,
+                     runtime_root=runtime_root)
     return server, chosen
 
 

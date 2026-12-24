@@ -45,7 +45,7 @@ _SHELL = """<!doctype html>
 <body>
 <a href="#content" class="skip-link">跳到主要内容</a>
 <header class="bar">
-<p class="eyebrow">safkc 工作台 · 只读</p>
+<p class="eyebrow">safkc 工作台</p>
 <h1>{title}</h1>
 {meta}
 {nav}
@@ -53,7 +53,7 @@ _SHELL = """<!doctype html>
 <main id="content" tabindex="-1">
 {body}
 </main>
-<footer><p class="hint">本地只读页：GET 请求，不写配置、不启停进程、不提供任意文件读取。</p></footer>
+<footer><p class="hint">本地页：读取零写入；写配置走表单 preview → confirm → apply（CSRF 隐藏字段＋签名 plan_token＋维护锁），不启停进程、不提供任意文件读取。</p></footer>
 </body>
 </html>
 """

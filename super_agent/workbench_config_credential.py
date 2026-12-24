@@ -23,8 +23,29 @@ from pathlib import Path
 
 from . import workbench_config_multiwrite as multiwrite
 from . import workbench_config_write as writer
-from .workbench_config_plan import IMMEDIATE, plan
+from .workbench_config_plan import IMMEDIATE, plan, rel
 from .workbench_result import result
+
+
+def project_dir(root, doc: dict) -> Path:
+    """The project-credential directory for ``root``'s deployment document."""
+    github = (doc.get("github") or {}) if isinstance(doc, dict) else {}
+    declared = str(github.get("project_credentials_dir") or "").strip()
+    if declared:
+        path = Path(declared).expanduser()
+        return path if path.is_absolute() else Path(root) / path
+    token_file = str(github.get("token_file") or "").strip()
+    if token_file and Path(token_file).expanduser().is_absolute():
+        return Path(token_file).expanduser().parent / "projects"
+    return Path(root) / "auth" / "projects"
+
+
+def project_file(root, doc: dict, project: str) -> Path:
+    from . import credential_ref
+    from .github import credential as credential_mod
+
+    key = credential_ref.normalize(project)
+    return project_dir(root, doc) / f"{key}.env"
 
 
 def project_credential_set(root, doc: dict, body: dict) -> dict:
@@ -50,24 +71,23 @@ def project_credential_set(root, doc: dict, body: dict) -> dict:
         return _refusal("token_required",
                         [("project_credential_set 需要 token（明文只在这次请求里用一次）；"
                          "要清除项目凭据请用 project_credential_clear")])
-    target = f"auth/{credential_mod.PROJECT_DIR}/{credential_ref.normalize(project)}.env"
+    try:
+        path = project_file(root, doc, project)
+    except credential_ref.CredentialRefError as exc:
+        return _refusal("project_invalid", [str(exc)])
+    target = rel(root, path)
     warnings = ["只写不读回：页面与 API 都只给尾 4 位掩码",
                 "文件落在 auth/ 下（git 不跟踪），权限尝试收紧为 0600",
                 "写入立即生效：下一个 issue_cli／引擎请求就用这把凭据"]
-    existing = credential_mod.describe(root, project)
+    env_name = str(((doc or {}).get("github") or {}).get("token_env")
+                   or "GITHUB_TOKEN")
+    found, _probe = credential_mod.probe(path, env_name) if path.is_file() else ("", "")
+    existing = {"configured": bool(found), "mask": credential_mod.mask(found)}
     if existing.get("configured"):
         warnings.append(
             "该项目已有凭据（尾 "
             f"{existing.get('mask') or '****'}），本次会**覆盖**它")
-    try:
-        path, reason = credential_mod.project_file(project)
-    except credential_ref.CredentialRefError as exc:
-        return _refusal("project_invalid", [str(exc)])
-    if path is None:
-        return _refusal("root_missing", [f"凭据目录无法确定：{reason}"])
-    # The bytes are built by the module that also reads them: one definition of
-    # what a credential file looks like, shared with the reader (#182 QA P1-2).
-    text = credential_mod.file_text(value)
+    text = credential_mod.file_text(value, env_name=env_name)
     return plan(target=target, document={}, restart=IMMEDIATE, warnings=warnings,
                 extra={"project": credential_ref.normalize(project),
                        "mask": credential_mod.mask(value.strip()),
@@ -102,12 +122,10 @@ def project_credential_clear(root, doc: dict, body: dict) -> dict:
     if problem:
         return _refusal("project_invalid", [problem])
     try:
-        path, reason = credential_mod.project_file(project)
+        path = project_file(root, doc, project)
     except credential_ref.CredentialRefError as exc:
         return _refusal("project_invalid", [str(exc)])
-    if path is None:
-        return _refusal("root_missing", [f"凭据目录无法确定：{reason}"])
-    target = f"auth/{credential_mod.PROJECT_DIR}/{path.name}"
+    target = rel(root, path)
     if not path.is_file():
         return plan(target=target, document={}, restart=IMMEDIATE,
                     code="credential_absent",
@@ -215,4 +233,4 @@ def _target_path(root, rel: str) -> Path:
 
 
 __all__ = ["apply_plan", "plan_body", "project_credential_clear",
-           "project_credential_set"]
+           "project_credential_set", "project_dir", "project_file"]

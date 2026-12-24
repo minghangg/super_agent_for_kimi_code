@@ -133,6 +133,9 @@ def validate_numbers(cfg: dict) -> None:
     Every message carries the full path (``github.max_concurrent``) because that
     is the string a reader greps for.
     """
+    from . import listener_config
+
+    listener_config.validate(cfg)
     github = cfg.get("github") or {}
     if not isinstance(github, dict):
         raise ConfigError("github must be an object")

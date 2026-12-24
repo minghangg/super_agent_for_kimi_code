@@ -162,7 +162,7 @@ def drain_body(handler) -> int:
 
 def limit_for(operation: str) -> int:
     """Body cap for one operation: 64 KiB normally, package budget for imports."""
-    if str(operation) == "config_import":
+    if str(operation) in ("config_import", "ledger_import", "rules_import"):
         from . import workbench_config_package as pkg
 
         return int(pkg.HTTP_MAX_BODY)
@@ -238,7 +238,8 @@ def status_for(out: dict) -> int:
     return 409 if out.get("code") == "sources_disagree" else 400
 
 
-def dispatch(insp: dict, operation: str, suffix: str, body: dict) -> dict:
+def dispatch(insp: dict, operation: str, suffix: str, body: dict, *,
+             runtime_root=None) -> dict:
     """Run one preview, apply or export against the deployment ``insp`` describes.
 
     The root and the private document come from the inspection the server was
@@ -271,8 +272,10 @@ def dispatch(insp: dict, operation: str, suffix: str, body: dict) -> dict:
                                 "apply 不重复执行")], "warnings": [], "evidence": {}}
         return service.export(root, doc, operation, body, engine=engine_ctx)
     if suffix == "preview":
-        return service.preview(root, doc, operation, body, engine=engine_ctx)
-    return service.apply(root, doc, operation, body, engine=engine_ctx)
+        return service.preview(root, doc, operation, body, engine=engine_ctx,
+                               runtime_root=runtime_root)
+    return service.apply(root, doc, operation, body, engine=engine_ctx,
+                         runtime_root=runtime_root)
 
 
 __all__ = ["CSRF_HEADER", "DRAIN_TIMEOUT", "MAX_BODY", "MAX_DRAIN", "PREFIX",

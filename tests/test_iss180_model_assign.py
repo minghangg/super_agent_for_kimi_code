@@ -358,7 +358,9 @@ class RestartClass(_Base):
 
     def test_the_badge_is_printed_beside_the_field(self):
         page = page_mod.render(page_mod.view(view.inspect(self.root)))
-        for chunk in page.split("<input ")[1:] + page.split("<select ")[1:]:
+        chunks = [c for c in page.split("<input ")[1:]
+                  if 'type="hidden"' not in c.split(">", 1)[0]]
+        for chunk in chunks + page.split("<select ")[1:]:
             ident = chunk.split('id="', 1)[1].split('"', 1)[0]
             label = page.split(f'for="{ident}"', 1)[1].split("</label>", 1)[0]
             # The three classes print 「立即生效」/「需重启引擎」/「下次派单起生效」;
