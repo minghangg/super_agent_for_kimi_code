@@ -231,7 +231,9 @@ class WorkerIsNotAProfile(_Base):
         self.assertEqual([r["model"] for r in data["rotation"]],
                          ["cb-deepseek-v4.1-flash"])
         page = page_mod.render(page_mod.view(view.inspect(self.root)))
-        self.assertIn("轮换不分项目", page.replace("&lt;", "<"))
+        self.assertIn("全局轮换可用 model_rotation_update 修改",
+                      page.replace("&lt;", "<"))
+        self.assertNotIn("轮换不分项目", page.replace("&lt;", "<"))
 
 
 class InheritanceIsALayer(_Base):
