@@ -159,8 +159,9 @@ READ_ONLY = (
      "note": "动作集合硬编码于代码，不开放为网页写项；角色别名/前缀可写"},
     {"item": "auth 目录清点", "source": "auth/", "note": "只读：名称与字节数，不显示内容"},
     {"item": "章程文件", "source": "rules/charters/", "note": "只读：改章程走提案流程"},
-    {"item": "完整迁移", "source": "migration CLI/worker",
-     "note": "完整迁移包与跨机恢复走独立任务（后续阶段）；配置包请用 config_export/import"},
+    {"item": "完整迁移", "source": "migration CLI/worker · /migration",
+     "note": "完整迁移包、跨机/同机任务与 worker 状态见 /migration 与 "
+             "python -m super_agent.migration；配置包请用 config_export/import"},
 )
 
 

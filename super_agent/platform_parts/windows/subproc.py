@@ -77,6 +77,11 @@ def _console_break(pid) -> tuple[bool, str]:
         return False, "CTRL_BREAK_EVENT/CREATE_NEW_PROCESS_GROUP 不可用"
     try:
         os.kill(int(pid), event)
+    except SystemError as exc:
+        # CPython 3.10 on Windows can raise SystemError after the console event
+        # was delivered; report it as sent and let the caller's wait/deadline
+        # decide whether the process actually stopped.
+        return True, f"CTRL_BREAK_EVENT (SystemError: {exc})"
     except (OSError, ValueError, TypeError) as exc:
         return False, f"CTRL_BREAK_EVENT 投递失败：{type(exc).__name__}: {exc}"
     return True, "CTRL_BREAK_EVENT"

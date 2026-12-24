@@ -19,6 +19,7 @@ exist, or the rollback becomes best-effort at the one moment it must be exact.
 """
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -53,6 +54,20 @@ def move_in(stage: Path, dest: Path, created: list[str]) -> tuple[int, list[str]
         created.append(str(final))
         shutil.move(str(path), str(final))
         moved.append(rel)
+    mapping = stage / "external-targets.json"
+    if mapping.is_file():
+        entries = json.loads(mapping.read_text(encoding="utf-8"))
+        for item in entries or []:
+            source = stage / item["staged_rel"]
+            final = Path(item["target_path"])
+            label = str(item.get("label") or final.name)
+            if final.is_file():
+                skipped.append(label)
+                continue
+            ensure_dir(final.parent, created)
+            created.append(str(final))
+            shutil.move(str(source), str(final))
+            moved.append(label)
     return len(moved), skipped
 
 

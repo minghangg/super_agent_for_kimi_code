@@ -35,6 +35,7 @@ import shutil
 import time
 from pathlib import Path
 
+from . import deployment_export_prep as prep
 from . import deployment_manifest as manifest_mod
 from . import deployment_select as select_mod
 from .workbench_backup_create import live_engine, sha256_file
@@ -156,6 +157,7 @@ def _auth_section(base: Path, stage: Path, include_auth: bool,
 
 
 def _build_stage(base: Path, stage: Path, *, mode: str, include_auth: bool,
+                 include_sensitive: bool = False, env=None,
                  history_days: int, artifact_days: int, history_cutoff: float,
                  artifact_cutoff: float, now: float, op_id: str,
                  warnings: list[str]) -> tuple[dict, dict, list[dict]]:
@@ -166,15 +168,17 @@ def _build_stage(base: Path, stage: Path, *, mode: str, include_auth: bool,
     package that reports success is the one outcome a migration cannot afford.
     """
     stage.mkdir(parents=True)
+    doc = prep.source_doc(base)
+    from . import workbench_engine_config as engine_mod
+
     control, control_excluded = control_files(base)
-    files = select_mod.copy_selected(base, stage / "control", control,
-                                     prefix="control")
-    excluded = [{"path": f"control/{r['path']}", "reason": r["reason"]}
-                for r in control_excluded]
+    files, excluded, active_allow = prep.control_payload(
+        base, stage, control, control_excluded, doc, engine_mod.resolve(base),
+        env=env, include_sensitive=include_sensitive, warnings=warnings)
     try:
         proj_files, proj_excluded, projects = select_mod.projects_section(
             base, stage, mode=mode, history_cutoff=history_cutoff,
-            artifact_cutoff=artifact_cutoff)
+            artifact_cutoff=artifact_cutoff, doc=doc, allowlist=active_allow)
     except ValueError as exc:
         # The project layer refuses with ``ValueError`` (a missing rules_root, a
         # spec that cannot be built). It is a refusal, not a crash: the caller
@@ -283,6 +287,7 @@ def _mode_warnings(mode: str) -> list[str]:
 
 
 def export(root, *, out=None, mode: str = "full", include_auth: bool = False,
+           include_sensitive: bool | None = None, env=None,
            history_days: int = DEFAULT_HISTORY_DAYS,
            artifact_days: int = DEFAULT_ARTIFACT_DAYS,
            clock=time.time) -> dict:
@@ -306,12 +311,16 @@ def export(root, *, out=None, mode: str = "full", include_auth: bool = False,
     if refusal is not None:
         return refusal
 
+    sensitive = bool(include_auth) if include_sensitive is None         else bool(include_sensitive)
+    if sensitive:
+        include_auth = True
     now = float(clock())
     op_id = result("deployment_export")["operation_id"]
     final, stage = _targets(base, out, now, op_id)
     warnings = _mode_warnings(mode)
     failure, built = _write_package(
         base, final, stage, mode=mode, include_auth=include_auth,
+        include_sensitive=sensitive, env=env,
         history_days=history_days, artifact_days=artifact_days,
         history_cutoff=now - int(history_days) * 86400,
         artifact_cutoff=now - int(artifact_days) * 86400,

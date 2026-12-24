@@ -140,6 +140,16 @@ def handle_get(handler, path: str, query: str) -> bool:
         _send_page(handler, 200, render_get(handler, row.name,
                                             handler.server.inspection()))
         return True
+    if row is not None and row.name == "migration":
+        from . import workbench_ui_migration_page as migration_page
+
+        gate = handler.server.gate
+        data = migration_page.view(
+            handler.server.inspection(), query or "",
+            csrf=csrf_mod.value(gate, handler), origin=origin_of(handler),
+            runtime_root=getattr(handler.server, "runtime_root", None))
+        _send_page(handler, 200, migration_page.render(data))
+        return True
     return False
 
 

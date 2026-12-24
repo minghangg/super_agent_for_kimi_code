@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 from . import deployment_export, deployment_preview, workbench_maintenance
+from .migration_cli_args import _full_only, parse_remaps
 from . import migration_restore as write_phase
 from . import workbench_migration_commit as commit
 from .workbench_backup_create import live_engine
@@ -46,6 +47,7 @@ STAGE_PREFIX = write_phase.STAGE_PREFIX
 
 
 def export(root, *, out=None, include_auth: bool = False, mode: str = "full",
+           include_sensitive: bool | None = None, env=None,
            history_days=None, artifact_days=None) -> dict:
     """Take a migration package of ``root``; the exporter does the work.
 
@@ -74,11 +76,13 @@ def export(root, *, out=None, include_auth: bool = False, mode: str = "full",
                                   f"实际 {value!r}"])
         window[name] = value
     return deployment_export.export(
-        root, out=out, mode="full", include_auth=include_auth, **window)
+        root, out=out, mode="full", include_auth=include_auth,
+        include_sensitive=include_sensitive, env=env, **window)
 
 
 def restore(package, target, *, dry_run: bool = False, yes: bool = False,
-            remaps=None, session_root: str = "") -> dict:
+            remaps=None, session_root: str = "", _preview: dict | None = None,
+            _locked: bool = False) -> dict:
     """Import ``package`` into ``target``, in the one order the docstring states.
 
     ``dry_run`` stops after the preview; ``yes`` is required to write and never
@@ -88,8 +92,8 @@ def restore(package, target, *, dry_run: bool = False, yes: bool = False,
     ``evidence`` is what the CLI prints, and it carries counts, the window, the
     conflicts and the rewritten values -- never the ``auth`` body.
     """
-    preview = deployment_preview.preview(package, target, remaps=remaps,
-                                         session_root=session_root)
+    preview = _preview if _preview is not None else deployment_preview.preview(
+        package, target, remaps=remaps, session_root=session_root)
     shown = _shown(preview)
     if not preview["ok"]:
         return _refused("preview_refused", preview, shown)
@@ -107,6 +111,11 @@ def restore(package, target, *, dry_run: bool = False, yes: bool = False,
         return _refused("confirmation_required", preview, shown, errors=[
             "restore 会改写目标根：看上面预览后加 --yes 确认"])
     try:
+        if _locked:
+            return write_phase.import_package(
+                Path(package), Path(str(target)), shown, remaps=remaps,
+                session_root=session_root, move_in=commit.move_in,
+                reconcile=_reconcile)
         with workbench_maintenance.target_locks(
                 target, job_id=str(shown.get("package_hash") or ""),
                 purpose="migration") as normalized:
@@ -216,20 +225,6 @@ def _render_restored(out: dict, ev: dict) -> None:
     print(f"  启动（未执行）：{ev.get('start_command')}")
 
 
-def _full_only(parser) -> None:
-    """Narrow the shared ``--mode`` to ``full`` on the export subcommand.
-
-    ``--mode`` is a common option (``observe``/``assist`` for the engine), so a
-    second ``--mode`` would be a conflicting option string. This re-points the
-    one that exists: a migration needs the runtime state, and ``config_only`` is
-    refused by :func:`export` with the reason rather than by argparse silently.
-    """
-    for action in parser._actions:
-        if "--mode" in action.option_strings:
-            action.choices = ["full"]
-            action.default = "full"
-            action.help = "full only: a migration needs the runtime state"
-            return
 
 
 def register(sub, cli_options) -> None:
@@ -298,26 +293,6 @@ def cmd_restore(args) -> int:
     return render(out, as_json=bool(getattr(args, "json", False)))
 
 
-def parse_remaps(pairs) -> tuple[dict, str]:
-    """``["rust.cwd=D:/x", ...]`` -> ``({"rust.cwd": "D:/x"}, "")``.
-
-    A malformed pair is refused rather than skipped: ``--remap rust.cwd`` doing
-    nothing would leave the preview reporting "unresolved" for a value the
-    operator believes they just placed.
-    """
-    out: dict = {}
-    for raw in pairs or ():
-        text = str(raw or "").strip()
-        if not text:
-            continue
-        key, sep, new = text.partition("=")
-        key, new = key.strip(), new.strip()
-        if not sep or not key or not new:
-            return {}, f"--remap 需要 KEY.DIR=NEW 形式，实际 {text!r}"
-        if "." not in key:
-            return {}, f"--remap 的键要写成 <项目>.<字段>，实际 {key!r}"
-        out[key] = new
-    return out, ""
 
 def main(argv=None) -> int:
     """``python -m super_agent.migration export|restore``: a real entry point.
@@ -331,6 +306,11 @@ def main(argv=None) -> int:
     """
     from . import cli_parser
 
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "status":
+        from . import migration_cli_status
+
+        return migration_cli_status.main(argv[1:])
     parser = cli_parser.build_parser()
     args = parser.parse_args(argv)
     # Compared by **name**, not identity: ``python -m super_agent.migration``

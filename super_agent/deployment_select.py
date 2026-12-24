@@ -39,6 +39,7 @@ from pathlib import Path
 
 from . import deployment_manifest as manifest_mod
 from . import deployment_rules
+from .deployment_identity import source_identity
 from .workbench_backup_plan import is_excluded, scan_file
 
 #: Streams that are history: filtered by ``history_days``.
@@ -173,7 +174,7 @@ def select(runtime, *, history_cutoff: float, artifact_cutoff: float
     return files, excluded
 
 
-def project_roots(root: Path) -> dict[str, Path]:
+def project_roots(root: Path, doc: dict | None = None) -> dict[str, Path]:
     """``{project key: its runtime root}``, one entry per project, never merged.
 
     Read from the project allowlist's keys, falling back to the workbench
@@ -186,13 +187,17 @@ def project_roots(root: Path) -> dict[str, Path]:
     """
     from . import agent_config, allowlist, workbench_config_projects
 
-    doc: dict = {}
+    doc = dict(doc) if isinstance(doc, dict) and doc else {}
     config = root / "config" / "agent.json"
-    if config.is_file():
+    if not doc and config.is_file():
         try:
             doc = agent_config.peek(config)
         except agent_config.AgentConfigError:
-            doc = {}
+            try:
+                data = json.loads(config.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            doc = data if isinstance(data, dict) else {}
     keys: list[str] = []
     table = workbench_config_projects.allowlist_path(root, doc)
     if Path(table).is_file():
@@ -258,7 +263,8 @@ def copy_selected(source_root: Path, target_root: Path, rels,
     return entries
 
 
-def _project_layer(base: Path, stage: Path, key: str) -> tuple[dict, list[dict]]:
+def _project_layer(base: Path, stage: Path, key: str,
+                   allowlist: dict | None = None) -> tuple[dict, list[dict]]:
     """Stage ``projects/<key>/spec.json`` and its rules; ``ValueError`` names the key.
 
     :func:`deployment_rules.export_project` already refuses a missing layer; the
@@ -266,13 +272,14 @@ def _project_layer(base: Path, stage: Path, key: str) -> tuple[dict, list[dict]]
     does not say which project failed sends the operator to the whole table.
     """
     try:
-        return deployment_rules.export_project(base, stage, key)
+        return deployment_rules.export_project(base, stage, key, allowlist=allowlist)
     except ValueError as exc:
         raise ValueError(f"项目 {key!r} 的 spec/rules 导出失败：{exc}") from None
 
 
 def projects_section(base: Path, stage: Path, *, mode: str,
-                     history_cutoff: float, artifact_cutoff: float
+                     history_cutoff: float, artifact_cutoff: float,
+                     doc: dict | None = None, allowlist: dict | None = None
                      ) -> tuple[list[dict], list[dict], list[dict]]:
     """``(files, excluded, projects)`` for every project directory.
 
@@ -289,8 +296,14 @@ def projects_section(base: Path, stage: Path, *, mode: str,
     files: list[dict] = []
     excluded: list[dict] = []
     projects: list[dict] = []
-    for key, runtime in sorted(project_roots(base).items()):
-        spec, layer_files = _project_layer(base, stage, key)
+    roots = project_roots(base, doc)
+    if allowlist is None:
+        try:
+            allowlist = json.loads((Path(base) / "allowlist.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            allowlist = None
+    for key, runtime in sorted(roots.items()):
+        spec, layer_files = _project_layer(base, stage, key, allowlist=allowlist)
         entry = {"key": key, "runtime_root": str(runtime),
                  "source_identity": source_identity(runtime),
                  "spec": f"projects/{key}/spec.json",
@@ -312,22 +325,6 @@ def projects_section(base: Path, stage: Path, *, mode: str,
         excluded.extend({"path": f"projects/{key}/runtime/{row['path']}",
                          "reason": row["reason"]} for row in proj_excluded)
     return files, excluded, projects
-
-
-def source_identity(runtime) -> dict:
-    """The ``source_identity.json`` a runtime root carries, or ``{}``.
-
-    Read, never synthesised: a source without an id mapping has no file, and
-    inventing an empty one would tell a restore "there were no external ids".
-    """
-    path = Path(runtime) / "source_identity.json"
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"problem": "unreadable"}
-    return data if isinstance(data, dict) else {"problem": "not_an_object"}
 
 
 __all__ = [

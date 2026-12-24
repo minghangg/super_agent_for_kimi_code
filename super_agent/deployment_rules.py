@@ -35,8 +35,10 @@ SPEC_NAME = "spec.json"
 RULES_DIR = "rules"
 
 
-def _load_allowlist(base: Path) -> dict:
-    """The parsed ``allowlist.json``; every failure is a ``ValueError``."""
+def _load_allowlist(base: Path, doc: dict | None = None) -> dict:
+    """The parsed allowlist document; every failure is a ``ValueError``."""
+    if isinstance(doc, dict) and doc:
+        return doc
     path = Path(base) / ALLOWLIST_NAME
     try:
         text = path.read_text(encoding="utf-8")
@@ -127,7 +129,8 @@ def _entry(path: Path, rel: str) -> dict:
         raise ValueError(f"{rel} 登记不进 manifest：{type(exc).__name__}: {exc}") from None
 
 
-def export_project(base: Path, stage: Path, key: str) -> tuple[dict, list[dict]]:
+def export_project(base: Path, stage: Path, key: str, *,
+                   allowlist: dict | None = None) -> tuple[dict, list[dict]]:
     """Stage one project: ``spec.json`` plus its rules, and their manifest rows.
 
     Returns ``(spec.to_manifest(), entries)`` -- the manifest entry list covers
@@ -137,7 +140,7 @@ def export_project(base: Path, stage: Path, key: str) -> tuple[dict, list[dict]]
     base = Path(base)
     stage = Path(stage)
     key = _project_key(key)
-    specs = project_spec.specs_from_allowlist(_load_allowlist(base),
+    specs = project_spec.specs_from_allowlist(_load_allowlist(base, allowlist),
                                               workbench_root=base)
     spec = specs.get(key)
     if spec is None:

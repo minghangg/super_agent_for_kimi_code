@@ -23,6 +23,7 @@ header at all, so the questionnaire carries its value in the body.
 from __future__ import annotations
 
 from . import workbench_ui_config_route as config_route
+from . import workbench_ui_migration_route as migration_route
 from . import workbench_ui_questions_write as questions_write
 from . import workbench_ui_write as write_mod
 
@@ -35,6 +36,10 @@ def dispatch(handler) -> None:
     that guessed wrong needs the list rather than a sentence saying "no".
     """
     path = handler.path.split("?", 1)[0]
+    action = migration_route.route(path)
+    if action is not None:
+        migration_route.handle_post(handler, action)
+        return
     found = config_route.route(path)
     if found is not None:
         config_route.handle_write_post(handler, found)

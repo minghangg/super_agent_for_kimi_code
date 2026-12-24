@@ -2993,7 +2993,7 @@ async def _run_daemon(stop: asyncio.Event | None = None) -> int:
     if not acquire_lock():
         return 3
     PATHS.pid.write_text(str(os.getpid()), encoding="utf-8")
-    runner = web.AppRunner(make_app())
+    runner = web.AppRunner(make_app(), shutdown_timeout=1.0)
     await runner.setup()
     site = web.TCPSite(runner, HOST, PORT)
     await site.start()
@@ -3003,18 +3003,19 @@ async def _run_daemon(stop: asyncio.Event | None = None) -> int:
     flush = asyncio.create_task(_flush_loop())
     watch = asyncio.create_task(_watch_files())
     waiter = asyncio.create_task(_await_stop(stop))
+    tasks = (prod, flush, watch, waiter)
     try:
-        await asyncio.gather(prod, flush, watch, waiter)
+        done, _pending = await asyncio.wait(
+            tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            if not task.cancelled() and task.exception() is not None:
+                raise task.exception()
     except asyncio.CancelledError:
         pass
     finally:
-        for t in (prod, flush, watch, waiter):
+        for t in tasks:
             t.cancel()
-        for t in (prod, flush, watch, waiter):
-            try:
-                await t
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+        await asyncio.gather(*tasks, return_exceptions=True)
         _write_cache()               # flush before releasing the lock
         STATE.seq.save()
         await runner.cleanup()

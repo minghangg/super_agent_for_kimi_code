@@ -214,6 +214,12 @@ class RestoreMainPath(_Base):
         command = out["evidence"]["start_command"]
         self.assertIn("run", command)
         self.assertIn(str(self.dest), command)
+        self.assertIn("-m super_agent.launcher", command)
+        self.assertNotIn("super_agent --root", command)
+        spec = out["evidence"]["start_spec"]
+        self.assertEqual(spec["argv"][1:4], ["-m", "super_agent.launcher", "--config"])
+        self.assertIn("-m super_agent.launcher", command)
+        self.assertEqual(spec["env"]["SAFKC_WORKBENCH"], str(self.dest))
         # Nothing started it: there is no engine pid under the new root.
         self.assertFalse((self.dest / "data" / "engine.pid").exists())
 

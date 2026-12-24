@@ -354,3 +354,85 @@ python -m super_agent.workbench_config_cli apply --root <root> --package <packag
   同时持路径锁与目标运行态维护锁；恢复确认后持锁直至完成或失败回滚。
 - 网页 apply 在获取维护锁后再次校验 plan token/hash 与所有原始 revision，漂移即
   返回 `plan_stale`。
+
+
+## 11. 完整迁移任务、跨机/同机流程与真实启动（M4）
+
+完整迁移复用现有 `migration` 服务（`migration.export`/`deployment_export.export`、
+`deployment_preview.preview`、`migration.restore`/`migration_restore.import_package`），
+网页与 CLI 共享 manifest、既有路径绑定/remap、冲突判断与回滚结果；配置包
+`config_export/import` 不是完整迁移器。
+
+### 11.1 包内容增补
+
+- 既有 `control/` 继续覆盖根内 `config/`、engine、tracked allowlist 与根内 overlay、
+  `rules/` 与项目层；新增根外 allowlist/overlay、`gh_projects`、模型画像表与角色表
+  为 manifest 成员（`control/external/<kind>.json`，记录 `kind`/`binding`），按既有
+  规则 `--remap allowlist=<path>`、`overlay=`、`gh_projects=`、`model_profiles=`、
+  `roles=` 落点，并同步改写 `config/agent.json`（及 engine 中存在时的声明）。
+- 路径改写覆盖 allowlist 项目的 `cwd`、`rules_root`、provider 注册表中声明为路径的
+  `source.options`；`credential`/`credential_ref` 不按路径猜测。旧路径到新路径的
+  remap 与 `alpha.cwd=` 形式都接受；项目规则目录随项目 remap 移动。
+- 普通完整迁移包剥离 `workbench_ui.password_hash`（保留其他 UI 字段）；显式
+  `include_sensitive=true`（CLI `--include-auth` 等价敏感）才包含密码哈希与
+  auth base64 载荷。先 `init` 的目标根产生的同名冲突仍逐个列出并拒绝整单。
+
+### 11.2 跨机两阶段与目标机恢复
+
+1. **源机导出**：在源机页面 `/migration` 选「源机导出」预览并确认，或使用
+   `python -m super_agent.migration export --root <source> --out <dir> [--include-auth]`。
+   worker 只在 `launcher_stop.stop()` 成功停止源引擎（或源未运行）后导出 full 包，
+   manifest 校验通过才完成；包位于 controller 运行态根
+   `migration-jobs/<job_id>/package`（状态文件给出 `package_ref`/`package_hash`）。
+   源引擎停止后源页面不可访问，用
+   `python -m super_agent.migration status --root <source> --job <job_id> [--json]`
+   读取源 controller 权威状态。
+2. **可信传输**：用户自行通过可信通道把整个包目录复制到目标机允许的
+   `<bootstrap>/incoming/<name>`（或 `<root>/backups/<name>`）；方案不内置网络传输。
+3. **完全干净目标机（官方 CLI，推荐）**：不先 `init` 目标根：
+
+   ```bash
+   python -m super_agent.migration restore --package <包目录> --target <空或新根> --dry-run
+   python -m super_agent.migration restore --package <包目录> --target <同一新根> --yes [--remap ...]
+   ```
+
+   dry-run 展示 `conflicts`/`unresolved`/`rewritten_files` 且不创建目标根；
+   restore 成功输出 `start_spec`（`argv`/`env`/`display_command`），启动后检查
+   `health.json`、`code_commit`、有效 engine 配置、`workbench_ui.url` 与页面可访问性。
+4. **使用网页的干净目标机**：`init` 并启动一个独立 **bootstrap** 工作台根，打开
+   `/migration`；选 incoming 包、空/不存在的 target 与 remap 预览，确认后 worker
+   在后台恢复并启动 target，结果写入 target 运行态根的只读
+   `migration-receipt.json`（最终状态、job_id、包哈希、脱敏后的目标页面地址、
+   postcheck）。target 根只读取该完成副本，不写 job 状态；bootstrap 页面恢复期间
+   可继续 GET 并读取 controller `status.json`。不要把 target 根先 `init`。
+
+### 11.3 同机新根/remap 与端口调整
+
+同一任务类型 `clone`（controller_root＝source）：target 必须为空或不存在；源停止、
+full export、恢复、启动 target 在同一 job 完成，支持 `cwd`/`rules_root`/
+`source.options` 与 allowlist/overlay/gh/模型/角色 remap，以及 dotted 端口调整
+（如 `workbench_ui.port=59001`、`readapi.port=...`、`bus.port=...`、
+`engine.at_question_port=...`）。源根不删除；成功后源保持停止，失败回滚时尽量重启
+源并报告回滚/重启不完整（`manual_needed=true`）。
+
+### 11.4 任务状态、锁与 worker
+
+- `python -m super_agent.migration_worker --root <controller> --job <id>
+  [--runtime-root <dir>]` 是独立后台 worker；网页 confirm 后自动 detached 启动。
+  状态机：`previewed → confirmed → stopping → exporting/restoring → starting →
+  completed/failed`，唯一权威文件为 controller 解析运行态根（优先实际
+  `--state-dir`，否则有效 `state_dir`，不硬编码 `data/`）下
+  `migration-jobs/<job_id>/status.json` 与 `events.jsonl`。
+- 锁：job 锁、controller 单任务锁、source 维护锁、target 父目录路径锁
+  （`.safkc-target-<hash>.lock`）与 target 运行态维护锁；获锁后重算 plan 与
+  revisions，不一致返回 `plan_stale`；target restore 前再次确认非存活与干净。
+- worker 停止只调用 `launcher_stop.stop()`（不按提交 pid/命令行杀进程）；启动只调用
+  `start_spec()`（不执行浏览器文本，不依赖包内 scripts）：`argv` 固定为
+  `<sys.executable> -m super_agent.launcher --config <恢复后 engine> --state-dir
+  <恢复后运行态根> --allowlist <恢复后 allowlist> run`，`env` 设置
+  `SAFKC_WORKBENCH`/`SAFKC_AGENT_CONFIG`/`SAFKC_ALLOWLIST`（有角色表 remap 时附
+  `SAFKC_ROLES_FILE`），先移除继承的 `agent_config_keys.ENV` 路径覆盖；凭据环境变量
+  值不写入 display/日志/任务状态。
+- 任务文件不记录访问 token、登录密码哈希或 auth 正文；`plan.json`/`request.json`
+  只含执行所需的路径引用、布尔选项与 plan 哈希，`status.json`/events 使用安全标签，
+  completion receipt 的页面地址已去除 `?t=` 令牌。

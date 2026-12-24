@@ -137,7 +137,7 @@ class TheMatrixRenders(unittest.TestCase):
         #: refusal box when ``index.json`` is absent and a real table when it is
         #: present, so their two states differ — that difference is the evidence
         #: this case exists to check.
-        independent = {"backups", "search", "config-credentials"}
+        independent = {"backups", "search", "config-credentials", "migration"}
         same = {name for name in set(pages()) | set(DETAIL_PAGES)
                 if self.pages["empty"][name] == self.pages["populated"][name]}
         self.assertEqual(same, independent,
